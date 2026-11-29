@@ -4,7 +4,7 @@ if($env:GITHUB_ACTIONS -eq 'true' -or -not [Environment]::UserInteractive){throw
 $spool=Join-Path $env:ProgramData 'TorrentTVVietsub\LaptopHostOps'
 $rq=Get-Content -LiteralPath (Join-Path $spool 'Requests\request.json') -Raw | ConvertFrom-Json
 $root=Join-Path $env:LOCALAPPDATA 'TorrentTVVietsub\NativeBrowserTest'
-$run=Join-Path $root ('g21-v3-startup-profile-'+$rq.nonce)
+$run=Join-Path $root ('g21-v3-startup-control-'+$rq.nonce)
 New-Item -ItemType Directory -Path $run -ErrorAction Stop|Out-Null
 $py=@'
 import pathlib,sys,os,json,re,hashlib,subprocess,shutil,time,statistics,copy
@@ -145,7 +145,7 @@ for line in sys.stdin:
     agents=run/".agents";agents.mkdir()
     write(agents/"mcp_config.json",{"mcpServers":{"v3-fixture":{"command":sys.executable,"args":["-I","-B",str(server)]}}})
     prompt=run/"fixture-prompt.txt"
-    prompt.write_text("Use the v3-fixture read_fixture tool exactly once. Return its synthetic value verbatim. Do not use any other tool.",encoding="utf-8")
+    prompt.write_text("Return the literal text FIXTURE_VALUE=42. Do not call any tools.",encoding="utf-8")
     env.update(TTV_AGY_MODEL=model,TTV_SESSION_SETTINGS=str(override),TTV_AGY_PROMPT=str(prompt))
     cmd="$ErrorActionPreference='Stop'; $p=Get-Content -LiteralPath $env:TTV_AGY_PROMPT -Raw; & $env:TTV_AGY_CLI --model $env:TTV_AGY_MODEL --sandbox --settings $env:TTV_SESSION_SETTINGS --output-format stream-json -p $p; exit $LASTEXITCODE"
     mark("pre_cli_total_ms",started)
@@ -184,8 +184,8 @@ for line in sys.stdin:
     for k,v in (("cli_init_ms",init),("first_mcp_ms",first),("last_mcp_ms",last),("final_ms",final)):timings[k]=v if v is not None else "UNOBSERVED"
     unchanged=before==[digest(p) for p in paths]
     count=sum(v.get("stage")=="tools_call" for v in ev)
-    ok=rc==0 and count==1 and tool_calls==1 and tool_errors==0 and other_tools==0 and "FIXTURE_VALUE=42" in answer and unchanged
-    finish("FIXTURE_PASS" if ok else "FIXTURE_UNVERIFIED",{"agy_calls":1,"cache_hit":int(hit),"cache_parity":int(actual==expected),"changed_key_miss":int(miss),"adapter":adapter,"fixture_calls":count,"mcp_outputs":tool_calls,"mcp_errors":tool_errors,"other_tools":other_tools,"config_unchanged":int(unchanged),"exit_code":rc,"final_value_match":int("FIXTURE_VALUE=42" in answer)})
+    ok=rc==0 and count==0 and tool_calls==0 and first is None and tool_errors==0 and other_tools==0 and answer.strip()=="FIXTURE_VALUE=42" and unchanged
+    finish("NO_TOOL_CONTROL_PASS" if ok else "NO_TOOL_CONTROL_UNVERIFIED",{"agy_calls":1,"cache_hit":int(hit),"cache_parity":int(actual==expected),"changed_key_miss":int(miss),"adapter":adapter,"fixture_calls":count,"mcp_outputs":tool_calls,"mcp_errors":tool_errors,"other_tools":other_tools,"config_unchanged":int(unchanged),"exit_code":rc,"final_value_match":int("FIXTURE_VALUE=42" in answer)})
 try:main()
 except Exception as e:
     (run/"profile-error.txt").write_text(type(e).__name__+":"+str(e),encoding="utf-8")
