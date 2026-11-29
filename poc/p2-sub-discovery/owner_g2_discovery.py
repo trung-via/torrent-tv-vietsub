@@ -654,7 +654,7 @@ def discover_movie_batch(profile, queries, cache_root, *, source_url, authorized
         raise ValueError("G2_BATCH_LIMIT")
     if any(q.select_release for q in queries) and len(queries) != 1:
         raise ValueError("G2_SINGLE_SELECTION_REQUIRED")
-    if cold_metadata and (browser_port != 9555 or len(queries) != 1 or queries[0].select_release):
+    if cold_metadata and (browser_port != 9556 or len(queries) != 1 or queries[0].select_release or queries[0].play):
         raise ValueError("G2_METADATA_ONLY_REQUIRED")
     if not queries:
         return []
