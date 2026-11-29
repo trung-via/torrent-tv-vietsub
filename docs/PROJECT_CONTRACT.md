@@ -10,7 +10,7 @@
 
 Xây dựng ứng dụng giải trí gia đình trên Android TV/Google TV tương thích, phát media từ magnet/.torrent và các nguồn người dùng **có quyền truy cập/sử dụng**, ưu tiên tiếng Việt, D-pad, resume và trải nghiệm ổn định. Windows PC chạy TorrServer là host mặc định; NAS là lựa chọn khác. TV là client, không phải torrent engine.
 
-**North Star được Human chấp thuận làm hướng nghiên cứu/phát triển, chưa phải tính năng đã nghiệm thu:** người dùng yêu cầu bằng ngôn ngữ tự nhiên, ví dụ “tìm video A khoảng 2K, 8–12 GB, seeders >= 300, phát trên TV, ưu tiên audio/thuyết minh tiếng Việt”; hệ thống chỉ tìm trong nguồn được phép, giải thích chất lượng dữ liệu và xin xác nhận trước khi thêm torrent hoặc chạy xử lý AI. Không cam kết tìm được bản phù hợp, số peer thực, điều khiển TV, hay thuyết minh thời gian thực trước PoC.
+**North Star được Human chấp thuận làm hướng nghiên cứu/phát triển, chưa phải tính năng đã nghiệm thu:** người dùng yêu cầu bằng ngôn ngữ tự nhiên, ví dụ “tìm video A khoảng 2K, 8–12 GB, seeders >= 300, phát trên TV, ưu tiên audio/thuyết minh tiếng Việt”; hệ thống chỉ tìm trong nguồn được phép, giải thích chất lượng dữ liệu và dùng lệnh Human rõ ràng hoặc phạm vi đã ủy quyền theo C5, không xin xác nhận lặp lại. Không cam kết tìm được bản phù hợp, số peer thực, điều khiển TV, hay thuyết minh thời gian thực trước PoC.
 
 **Báo cáo Deep Research ngày 2026-10-28 đã hoàn thành và được đối chiếu** tại RESEARCH_ALIGNMENT_2026-10-28.md, ADR-0008. Các module Gateway/Verifier/AI voice là kiến trúc được đề xuất, không phải code hay E2E đã hoàn tất. Báo cáo đề xuất app Kotlin/Media3 mới nhưng đề xuất ấy **không áp dụng**: Human đã chốt OMP-first.
 
@@ -103,6 +103,8 @@ AIOS repositories ── optional audited source/template reference only
 - **PUBLIC CI:** coi fork PR, issue/comment content và mọi input bên ngoài là untrusted. Không checkout/chạy PR lạ trên self-hosted Windows có quyền host/secrets; trusted branch/ref + review/least-privilege cho host workflow. Bảo đảm workflow và artifacts không rò rỉ credential.
 - LAN-only mặc định; không public gateway/TorrServer/ADB, không UPnP/port forwarding, không bypass DRM. Bảo vệ API bằng auth/allowlist/rate limit/CSRF phù hợp; credential không xuất hiện trong stream URL/log/redirect.
 - AI xử lý audio/subtitle chỉ với nội dung được phép, consent theo phạm vi Human đã phê duyệt một lần, policy retention/xóa dữ liệu và ước tính chi phí trước khi chạy.
+
+**HUMAN-ONLY GATE AUTHORITY (2026-11-29, [quyết định Human](https://github.com/trung-via/torrent-tv-vietsub/issues/191#issuecomment-7251225390)):** Brain chỉ được đề xuất điều kiện kiểm chứng/kiểm thử/nghiệm thu mới dưới trạng thái PROPOSED; không được tự đưa vào roadmap, prompt, code, workflow hoặc dùng để chặn tiến độ trước khi Human phê duyệt. Bỏ thủ tục xác nhận lại và yêu cầu tài liệu riêng từng phim do Brain tự thêm; tái sử dụng phạm vi vận hành đã phê duyệt. Không biến thiếu bằng chứng quan sát thành điều kiện sản phẩm mới; báo đúng UNVERIFIED khi chưa có bằng chứng, không báo PASS giả. Giữ tiêu chí Human đã chốt, chính sách #42 hiện hành và quyền sử dụng nội dung/giới hạn truy cập áp dụng độc lập; không suy ra quyền bên thứ ba từ phê duyệt nội bộ.
 
 ## C6 — Acceptance gates và evidence
 
