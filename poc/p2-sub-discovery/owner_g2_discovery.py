@@ -516,13 +516,19 @@ def _decode_cold_metadata_outcome(output):
     """Decode a single complete structured value, not arbitrary text fragments.
 
     Accept a JSON value, an explicit JSON fence, or a single MCP text-content
-    envelope. The caller still binds the outcome to the current request/page
+    envelope or the explicit Chrome DevTools script-result wrapper. The caller still binds the outcome to the current request/page
     and the metadata-only field contract. Unknown formats remain unverified.
     """
     def parse(value):
         if not isinstance(value, str):
             return value
         value = value.strip()
+        # Chrome DevTools MCP evaluate_script wraps its JSON result in a fence.
+        prefix = "Script ran on page and returned:"
+        if value.startswith(prefix):
+            value = value[len(prefix):].lstrip()
+            if not value.startswith("\x60\x60\x60json"):
+                return None
         fence = re.fullmatch(r"\x60{3}(?:json)?\s*(.*?)\s*\x60{3}", value, re.S)
         if fence:
             value = fence.group(1)
