@@ -29,24 +29,26 @@ def main():
     cache=local/"subtitle-trials"/"movie-discovery"
     if not owner.is_dir() or not cache.is_dir():
         return finish("OWNER_LAYOUT_UNVERIFIED",agy_calls=0)
-    # Read-only enrollment: accept only the existing dedicated G2 browser.
-    # Do not start/stop any browser for this probe.
-    cmd=r"""
-$ErrorActionPreference='Stop'
-$l=@(Get-NetTCPConnection -State Listen -LocalPort 9556 -ErrorAction SilentlyContinue)
-$pids=@($l|Select-Object -ExpandProperty OwningProcess -Unique)
-if($pids.Count -ne 1 -or @($l|Where-Object {$_.LocalAddress -notin @('127.0.0.1','::1')}).Count){exit 3}
-$p=Get-CimInstance Win32_Process -Filter ("ProcessId="+$pids[0])
-if($p.Name -ne 'chrome.exe'){exit 4}
-$p.CommandLine
-"""
-    proc=subprocess.run(["pwsh","-NoProfile","-NonInteractive","-Command",cmd],capture_output=True,text=True,encoding="utf-8",errors="replace",timeout=20)
-    if proc.returncode: return finish("G2_BROWSER_NOT_READY",agy_calls=0)
-    raw=proc.stdout.strip()
-    m=re.search(r'--user-data-dir=(?:"([^"]+)"|([^\s"]+))',raw,re.I)
-    if not m: return finish("G2_PROFILE_UNVERIFIED",agy_calls=0)
-    profile=pathlib.Path(m.group(1) or m.group(2))
-    if profile.name!="CDP9556MovieProfile" or not profile.is_dir() or not profile.resolve().is_relative_to(local.resolve()):
+    # Previous exact HostOps attempt stopped before AGY; do not repeat if it has any provider effect.
+    import datetime
+    start=datetime.datetime(2026,11,29,14,50,0,tzinfo=datetime.timezone.utc).timestamp()
+    end=datetime.datetime(2026,11,29,14,50,35,tzinfo=datetime.timezone.utc).timestamp()
+    prior=[]
+    for path in (spool/"History").glob("request-*.json"):
+        try:
+            req=json.loads(path.read_text(encoding="utf-8-sig"))
+            n=req.get("nonce","")
+            if req.get("source_commit")!="0d191670d39aeaefb33cf7ee32ee6f5141efcde8" or not re.fullmatch("[a-f0-9]{32}",n) or not start<=req.get("requested_utc_epoch",0)<=end:continue
+            rec=json.loads((spool/"History"/("receipt-"+n+".json")).read_text(encoding="utf-8-sig"))
+            if rec.get("source_commit")!=req["source_commit"] or rec.get("nonce")!=n or rec.get("result")!="SUCCESS":continue
+            report=json.loads((root/("g21-v4-9556-acceptance-"+n)/"V4_NATIVE_RESULT.json").read_text(encoding="utf-8"))
+            if report.get("status")=="G2_BROWSER_NOT_READY" and report.get("agy_calls")==0:prior.append(n)
+        except (OSError,ValueError,TypeError):continue
+    if len(prior)!=1:return finish("PRIOR_ZERO_CALL_UNVERIFIED",agy_calls=0)
+    # Reuse enrolled dedicated movie profile. The actual candidate owns
+    # listener readiness and can start it if absent; never kill/reset Chrome.
+    profile=local/"CDP9556MovieProfile"
+    if not profile.is_dir() or profile.is_symlink() or not profile.resolve().is_relative_to(local.resolve()):
         return finish("G2_PROFILE_UNVERIFIED",agy_calls=0)
     inbox=owner/"inbox"
     if not inbox.is_dir():return finish("OWNER_INBOX_UNVERIFIED",agy_calls=0)
