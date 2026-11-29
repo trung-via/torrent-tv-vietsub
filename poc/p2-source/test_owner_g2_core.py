@@ -13,7 +13,7 @@ import sys
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / 'p2-sub-discovery'))
 
 from agy_owner_warm_session import OwnerAgyWarmSession, WarmSessionError, _source_page
-from owner_g2_discovery import MovieQuery, _metadata, discover_movie_batch, G2BatchReview, TURN_SECONDS, _selected_metadata, _prompt
+from owner_g2_discovery import MovieQuery, _metadata, discover_movie_batch, G2BatchReview, TURN_SECONDS, _selected_metadata, _prompt, review_cold_selection
 
 
 class FakePipe:
@@ -181,6 +181,64 @@ class WarmTests(unittest.TestCase):
             self.assertEqual(decide([exact],observed=[])["status"],"SELECTED_LOCATOR_UNVERIFIED")
             self.assertEqual(decide([exact],status="ACCESS_BLOCKED")["status"],"ACCESS_BLOCKED")
             self.assertIn("Never reject an exact-film release solely", _prompt(q,"https://example.org","turn"))
+
+
+    def test_cold_selection_reuses_authorized_selector_with_single_final(self):
+        with tempfile.TemporaryDirectory() as d:
+            trace = Path(d) / "cold.jsonl"
+            q = MovieQuery("Synthetic licensed fixture", 2026,
+                           select_release=True, media_authorized=True)
+            def row(name, seeds, resolution="1080p", title=q.title):
+                return {"title": title, "year": 2026, "resolution": resolution,
+                        "size_mb": 8000, "seeds": seeds, "release_name": name,
+                        "link": "magnet:?xt=urn:btih:" + name[0].lower()*40}
+            low = row("A", 10)
+            best = row("B", 90, "2160p")
+            other = row("C", 900, title="Different synthetic fixture")
+            unobserved = row("D", 999)
+            rows = [low, best, other, unobserved]
+            def write(status="MATCH_FOUND", request="cold", duplicate=False):
+                payload = {"request_id": request, "status": status,
+                           "candidates": rows, "selected": low}
+                def event(info):
+                    return {"step_update": {"tool_name": "call_mcp_tool", "tool_info": info}}
+                events = [
+                    event({"parameters": {"ToolName": "list_pages", "ServerName": "ttv-browser"}}),
+                    event({"output": "1: https://example.org/releases"}),
+                    event({"parameters": {"ToolName": "evaluate_script",
+                                          "ServerName": "ttv-browser",
+                                          "Arguments": {"pageId": 1}}}),
+                    event({"output": json.dumps([low, best, other])}),
+                    {"event": "result", "result": {"response": json.dumps(payload)}},
+                ]
+                if duplicate:
+                    events.append(events[-1])
+                trace.write_text("\n".join(json.dumps(e) for e in events), encoding="utf-8")
+            def review(**kw):
+                return review_cold_selection(trace, q, "cold",
+                    **{"source_url": "https://example.org", "authorized_source": True,
+                       "process_state": "EXITED", **kw})
+            write()
+            result = review()
+            self.assertEqual(result["status"], "SELECTION_READY")
+            self.assertEqual(result["release_name"], "B")
+            self.assertEqual(result["cold_review"], {"reported_count": 4,
+                "exact_identity_count": 3, "model_nomination_matches_owner": False})
+            self.assertEqual(result["selection"]["expected_hash"], "b"*40)
+            with self.assertRaisesRegex(ValueError, "AUTHORITY_REQUIRED"):
+                review(authorized_source=False)
+            with self.assertRaisesRegex(WarmSessionError, "PROCESS_UNVERIFIED"):
+                review(process_state="TIMEOUT")
+            write(status="ACCESS_BLOCKED")
+            self.assertNotIn("selection", review())
+            write(status="NO_MATCH")
+            self.assertNotIn("selection", review())
+            write(request="other")
+            with self.assertRaisesRegex(WarmSessionError, "REQUEST_MISMATCH"):
+                review()
+            write(duplicate=True)
+            with self.assertRaisesRegex(WarmSessionError, "FINAL_AMBIGUOUS"):
+                review()
 
     def test_metadata_exact_identity_soft_size_and_resolution(self):
         q = MovieQuery("Example", 2026)
