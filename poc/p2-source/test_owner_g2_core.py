@@ -223,7 +223,12 @@ class WarmTests(unittest.TestCase):
             self.assertEqual(result["status"], "SELECTION_READY")
             self.assertEqual(result["release_name"], "B")
             self.assertEqual(result["cold_review"], {"reported_count": 4,
-                "exact_identity_count": 3, "model_nomination_matches_owner": False})
+                "exact_identity_count": 3, "model_nomination_matches_owner": False,
+                "candidate_dispositions": [
+                    {"index": 0, "metadata_identity": "MATCH"},
+                    {"index": 1, "metadata_identity": "MATCH"},
+                    {"index": 2, "metadata_identity": "MISMATCH"},
+                    {"index": 3, "metadata_identity": "MATCH"}]})
             self.assertEqual(result["selection"]["expected_hash"], "b"*40)
             # Same label, distinct synthetic identity must not count as agreement.
             write(nomination=dict(best, link=low["link"]))
@@ -359,6 +364,7 @@ class WarmTests(unittest.TestCase):
             review, data = prepare()
             self.assertEqual(review["status"], "SELECTION_READY")
             self.assertEqual(data, reference)
+            self.assertIsNone(review["cold_review"]["model_nomination_matches_owner"])
             self.assertIsNotNone(data)
             self.assertEqual(list(Path(d).glob("*.selected.json")), [])
             for status in ("NO_MATCH", "ACCESS_BLOCKED", "UNKNOWN"):
@@ -428,6 +434,38 @@ class WarmTests(unittest.TestCase):
             capture.write_text("{", encoding="utf-8")
             with self.assertRaisesRegex(WarmSessionError, "CAPTURE_INVALID"):
                 prepare()
+
+    def test_fresh_cold_metadata_capture_boundary(self):
+        # Generic local fixture; no discovery, locator or media actions.
+        from owner_g2_discovery import run_cold_metadata_capture
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            request_id = "4" * 32
+            q = MovieQuery("Synthetic licensed fixture", 2026)
+            def producer(run):
+                self.assertEqual(list(run.iterdir()), [])
+                payload = {"request_id": request_id, "status": "MATCH_FOUND",
+                           "candidates": [{"title": q.title, "year": q.year}]}
+                (run / "captured-snapshot.json").write_text(json.dumps(payload), encoding="utf-8")
+                (run / "agy-stdout.jsonl").write_text(json.dumps(
+                    {"event": "result", "result": {"response": "SNAPSHOT_RECEIVED"}}),
+                    encoding="utf-8")
+                return 0
+            capture = Mock(side_effect=producer)
+            result = run_cold_metadata_capture(root, q, request_id, capture=capture)
+            self.assertEqual(result["status"], "MATCH_FOUND")
+            self.assertEqual(result["candidates"][0]["title"], q.title)
+            self.assertNotIn("selection", result)
+            self.assertEqual(list(root.rglob("*.selected.json")), [])
+            with self.assertRaises(FileExistsError):
+                run_cold_metadata_capture(root, q, request_id, capture=capture)
+            self.assertEqual(capture.call_count, 1)
+            with self.assertRaisesRegex(WarmSessionError, "PROCESS_UNVERIFIED"):
+                run_cold_metadata_capture(root, q, "5" * 32, capture=lambda _: 1)
+            with self.assertRaisesRegex(ValueError, "METADATA_ONLY_REQUIRED"):
+                run_cold_metadata_capture(root, MovieQuery(q.title, q.year, select_release=True,
+                                          media_authorized=True), "6" * 32, capture=capture)
+            self.assertEqual(capture.call_count, 1)
 
     def test_metadata_exact_identity_soft_size_and_resolution(self):
         q = MovieQuery("Example", 2026)
