@@ -507,6 +507,95 @@ def run_cold_metadata_capture(root, query, request_id, *, capture):
     return _metadata(payload, query, request_id)
 
 
+def _capture_cold_metadata(run, query, request_id, *, ps, env, source_url):
+    """One cold CLI invocation for an authorized, metadata-only task tab.
+
+    The snapshot comes from a structured tool outcome, never the model's
+    acknowledgement. No source-specific extraction, locator or media action.
+    """
+    import subprocess
+    from agy_owner_warm_session import _page_argument, _source_page, _DENIAL
+    source_host = _source(source_url)
+    prompt = _prompt(query, source_url, request_id) + (
+        "\nFor this metadata-only capture, the fresh authorized page read must "
+        "return one JSON object with request_id, status, candidates using the "
+        "metadata schema above. Do not invent records. After the structured "
+        "tool outcome is available, return only SNAPSHOT_RECEIVED instead of "
+        "rewriting the JSON. If unavailable, report UNKNOWN. No other source "
+        "or file writes.")
+    prompt_path = run / "capture-prompt.txt"
+    prompt_path.write_text(prompt, encoding="utf-8")
+    child_env = dict(env, TTV_AGY_PROMPT=str(prompt_path))
+    cmd = ("$ErrorActionPreference='Stop'; $p=Get-Content -LiteralPath "
+           "$env:TTV_AGY_PROMPT -Raw; & $env:TTV_AGY_CLI --model "
+           "$env:TTV_AGY_MODEL --sandbox --settings $env:TTV_SESSION_SETTINGS "
+           "--output-format stream-json -p $p; exit $LASTEXITCODE")
+    trace = run / "agy-stdout.jsonl"
+    with trace.open("x", encoding="utf-8") as stdout, \
+            (run / "agy-stderr.txt").open("x", encoding="utf-8") as stderr:
+        proc = subprocess.run([ps, "-NoProfile", "-NonInteractive", "-Command", cmd],
+                              env=child_env, cwd=Path(env["TTV_SESSION_SETTINGS"]).parent,
+                              stdout=stdout, stderr=stderr, check=False)
+    if proc.returncode != 0:
+        return proc.returncode
+    # The existing final reader checks complete JSONL and a unique final.
+    if _cold_final(trace).strip() != "SNAPSHOT_RECEIVED":
+        raise WarmSessionError("G2_COLD_SNAPSHOT_ACK_INVALID")
+    page = None
+    pending = None
+    snapshot = None
+    with trace.open(encoding="utf-8") as stream:
+        for line in stream:
+            event = json.loads(line)
+            step = event.get("step_update") if isinstance(event, dict) else None
+            if not isinstance(step, dict) or step.get("tool_name") != "call_mcp_tool":
+                continue
+            info = step.get("tool_info")
+            if not isinstance(info, dict):
+                continue
+            params = info.get("parameters")
+            if isinstance(params, dict) and params.get("ToolName"):
+                pending = (params["ToolName"], next(
+                    (params[k] for k in ("ServerName", "Server", "serverName", "server")
+                     if isinstance(params.get(k), str)), None), _page_argument(params))
+            if "output" not in info and not info.get("error"):
+                continue
+            call, pending = pending, None
+            if not call or call[1] != "ttv-browser" or info.get("error") or step.get("error"):
+                continue
+            output = info.get("output")
+            if _DENIAL.search(str(output)):
+                raise WarmSessionError("AGY_STREAM_ACCESS_BLOCKED")
+            if call[0] == "list_pages":
+                page = _source_page(output, source_host)
+                snapshot = None
+            elif call[0] in ("evaluate_script", "take_snapshot") and page is not None and call[2] == page:
+                # No search/extraction heuristic: accept only the exact
+                # structured metadata contract already returned by the tool.
+                snapshot = None
+                if not isinstance(output, str):
+                    continue
+                try:
+                    candidate = json.loads(output)
+                except ValueError:
+                    continue
+                if (isinstance(candidate, dict)
+                        and set(candidate) == {"request_id", "status", "candidates"}
+                        and candidate.get("request_id") == request_id
+                        and isinstance(candidate.get("candidates"), list)
+                        and all(isinstance(row, dict) and set(row) <=
+                                {"title", "year", "resolution", "size_mb", "seeds", "codec"}
+                                for row in candidate["candidates"])):
+                    snapshot = candidate
+    if snapshot is None:
+        raise WarmSessionError("G2_COLD_STRUCTURED_METADATA_UNOBSERVED")
+    # Validate the existing metadata contract before writing the same bytes.
+    _metadata(snapshot, query, request_id)
+    with (run / "captured-snapshot.json").open("x", encoding="utf-8") as stream:
+        json.dump(snapshot, stream, ensure_ascii=False, allow_nan=False)
+    return proc.returncode
+
+
 def _prompt(query, source_url, request_id):
     if query.select_release:
         return (
@@ -610,6 +699,9 @@ def discover_movie_batch(profile, queries, cache_root, *, source_url, authorized
     baseline = {}
     browser_identity = None
     session = None
+    cold_metadata = (browser_port == 9555 and len(queries) == 1 and not queries[0].select_release)
+    cold_invoked = False
+    cold_complete = False
     effects_started = False
     restored = False
     finished = False
@@ -700,24 +792,37 @@ def discover_movie_batch(profile, queries, cache_root, *, source_url, authorized
             current = next((p for p in pages() if p.get("id") == target), {})
             if urlsplit(current.get("url", "")).hostname != source_host:
                 raise WarmSessionError("G2_TASK_SOURCE_UNVERIFIED")
-        session = session_factory(ps=ps, env=env, root=run)
-        with session:
+        from contextlib import nullcontext
+        if not cold_metadata:
+            session = session_factory(ps=ps, env=env, root=run)
+        with (nullcontext() if cold_metadata else session):
             for index, q in enumerate(queries):
                 if rows and should_yield():
                     break
-                session.timeout = TURN_SECONDS
                 task_page()
                 request_id = uuid.uuid4().hex
-                result = session.turn(_prompt(q, source_url, request_id), run / request_id,
-                                      source_host=source_host)
-                task_page()
-                row = (_selected_metadata(result.response, q, request_id, source_host,
-                                          run / request_id / "agy-stdout.jsonl")
-                       if q.select_release else _metadata(result.response, q, request_id))
-                row["timing"] = {"first_mcp_ms": result.first_mcp_ms,
-                                 "final_ms": result.final_ms,
-                                 "mcp_outcomes": result.mcp_outcomes,
-                                 "mcp_errors": result.mcp_errors}
+                if cold_metadata:
+                    cold_invoked = True
+                    started = time.monotonic()
+                    row = run_cold_metadata_capture(
+                        run, q, request_id,
+                        capture=lambda work: _capture_cold_metadata(
+                            work, q, request_id, ps=ps, env=env, source_url=source_url))
+                    cold_complete = True
+                    task_page()
+                    row["timing"] = {"cold_total_ms": round((time.monotonic() - started) * 1000)}
+                else:
+                    session.timeout = TURN_SECONDS
+                    result = session.turn(_prompt(q, source_url, request_id), run / request_id,
+                                          source_host=source_host)
+                    task_page()
+                    row = (_selected_metadata(result.response, q, request_id, source_host,
+                                              run / request_id / "agy-stdout.jsonl")
+                           if q.select_release else _metadata(result.response, q, request_id))
+                    row["timing"] = {"first_mcp_ms": result.first_mcp_ms,
+                                     "final_ms": result.final_ms,
+                                     "mcp_outcomes": result.mcp_outcomes,
+                                     "mcp_errors": result.mcp_errors}
                 row["owner_request_id"] = owner_request_id
                 row["turn_index"] = index
                 row["turn_request_id"] = request_id
@@ -733,7 +838,9 @@ def discover_movie_batch(profile, queries, cache_root, *, source_url, authorized
         failure = warm_reason(exc)
     finally:
         # Only close this job's temporary tab after the owned CLI is known exited.
-        if target is not None and (session is None or not session.started or session.clean_exit):
+        safe_exit = ((not cold_invoked or cold_complete) if cold_metadata else
+                     (session is None or not session.started or session.clean_exit))
+        if target is not None and safe_exit:
             try:
                 if browser_id() == browser_identity:
                     current = snapshot()
@@ -748,7 +855,7 @@ def discover_movie_batch(profile, queries, cache_root, *, source_url, authorized
             failure = failure or cleanup_reason
         try:
             if finished and restored and failure is None:
-                _write(run / "completed.json", {"owner_request_id": owner_request_id, "results": rows, "clean_exit": session.clean_exit,
+                _write(run / "completed.json", {"owner_request_id": owner_request_id, "results": rows, "clean_exit": (cold_complete if cold_metadata else session.clean_exit),
                       "status": "COMPLETE" if len(rows) == len(queries) else "PARTIAL"})
             elif failure is not None and run.is_dir():
                 _write(run / "terminal.json", {"status": "REVIEW_REQUIRED", "reason": failure,
