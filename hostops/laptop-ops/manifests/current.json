@@ -1,9 +1,9 @@
 {
   "schema": "TTV-LAPTOP-HOSTOPS-OPERATION-V1",
   "operation": "agy-native-browser-readout-1124",
-  "category": "diagnostics",
+  "category": "owner-maintenance",
   "risk": "ROUTINE",
   "script_path": "hostops/laptop-ops/operations/g21-student-v2-readout.ps1",
-  "script_sha256": "10006f73c51f884b6425a41c40c731beb5f98f8c4d26912b2c37bd701c814c02",
+  "script_sha256": "73ba13fc57932584006017773f39f352fbc907a1aae8a95ac40b89b4129daf75",
   "arguments": []
 }
