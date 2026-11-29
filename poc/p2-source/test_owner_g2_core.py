@@ -13,7 +13,7 @@ import sys
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / 'p2-sub-discovery'))
 
 from agy_owner_warm_session import OwnerAgyWarmSession, WarmSessionError, _source_page
-from owner_g2_discovery import MovieQuery, _metadata, discover_movie_batch, G2BatchReview, TURN_SECONDS, _selected_metadata, _prompt, review_cold_selection, prepare_cold_selection_output
+from owner_g2_discovery import MovieQuery, _metadata, discover_movie_batch, G2BatchReview, TURN_SECONDS, _selected_metadata, _prompt, review_cold_selection, prepare_cold_selection_output, prepare_cold_snapshot_output
 
 
 class FakePipe:
@@ -320,6 +320,67 @@ class WarmTests(unittest.TestCase):
                 prepare(authorized_source=False)
             with self.assertRaisesRegex(WarmSessionError, "PROCESS_UNVERIFIED"):
                 prepare(process_state="TIMEOUT")
+
+    def test_cold_snapshot_output_reuses_existing_contract(self):
+        # Invented authorized fixture; no network, provider or playback.
+        with tempfile.TemporaryDirectory() as d:
+            trace = Path(d) / "cold.jsonl"
+            request_id = "2" * 32
+            q = MovieQuery("Synthetic licensed fixture", 2026,
+                           select_release=True, media_authorized=True)
+            row = {"title": q.title, "year": 2026, "resolution": "1080p",
+                   "size_mb": 8000, "seeds": 5, "release_name": "Fixture",
+                   "link": "magnet:?xt=urn:btih:" + "a" * 40}
+            payload = {"request_id": request_id, "status": "MATCH_FOUND",
+                       "candidates": [row]}
+            def event(info):
+                return {"step_update": {"tool_name": "call_mcp_tool", "tool_info": info}}
+            def write(answer, duplicate=False, observed=True):
+                events = [
+                    event({"parameters": {"ToolName": "list_pages", "ServerName": "ttv-browser"}}),
+                    event({"output": "1: https://example.org/fixture"}),
+                    event({"parameters": {"ToolName": "evaluate_script",
+                                          "ServerName": "ttv-browser",
+                                          "Arguments": {"pageId": 1}}}),
+                    event({"output": json.dumps([row] if observed else [])}),
+                    {"event": "result", "result": {"response": answer}},
+                ]
+                if duplicate:
+                    events.append(events[-1])
+                trace.write_text("\n".join(json.dumps(e) for e in events), encoding="utf-8")
+            kw = {"source_url": "https://example.org", "authorized_source": True,
+                  "process_state": "EXITED"}
+            write(json.dumps(payload))
+            _, reference = prepare_cold_selection_output(trace, q, request_id, **kw)
+            write("SNAPSHOT_RECEIVED")
+            def prepare(snapshot=payload, **overrides):
+                return prepare_cold_snapshot_output(
+                    trace, q, request_id, snapshot=snapshot, **{**kw, **overrides})
+            review, data = prepare()
+            self.assertEqual(review["status"], "SELECTION_READY")
+            self.assertEqual(data, reference)
+            self.assertIsNotNone(data)
+            self.assertEqual(list(Path(d).glob("*.selected.json")), [])
+            for status in ("NO_MATCH", "ACCESS_BLOCKED", "UNKNOWN"):
+                result, output = prepare(dict(payload, status=status))
+                self.assertEqual(result["status"], status)
+                self.assertIsNone(output)
+            with self.assertRaisesRegex(WarmSessionError, "REQUEST_MISMATCH"):
+                prepare(dict(payload, request_id="other"))
+            with self.assertRaisesRegex(WarmSessionError, "SNAPSHOT_INVALID"):
+                prepare(None)
+            with self.assertRaisesRegex(ValueError, "AUTHORITY_REQUIRED"):
+                prepare(authorized_source=False)
+            with self.assertRaisesRegex(WarmSessionError, "PROCESS_UNVERIFIED"):
+                prepare(process_state="TIMEOUT")
+            write("SNAPSHOT_RECEIVED", observed=False)
+            self.assertIsNone(prepare()[1])
+            write("SNAPSHOT_RECEIVED", duplicate=True)
+            with self.assertRaisesRegex(WarmSessionError, "FINAL_AMBIGUOUS"):
+                prepare()
+            write("unverified")
+            with self.assertRaisesRegex(WarmSessionError, "ACK_INVALID"):
+                prepare()
 
     def test_metadata_exact_identity_soft_size_and_resolution(self):
         q = MovieQuery("Example", 2026)
