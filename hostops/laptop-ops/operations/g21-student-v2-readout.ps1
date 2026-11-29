@@ -107,11 +107,57 @@ for l,t in zip(raw,ts):
     counts[kind]=counts.get(kind,0)+1
 for i,kind in enumerate(sorted(first),1):
     lines.append(f"G21_FULL_R1_C{i}=EVENT:{kind},FIRST_MS:{first[kind]},COUNT:{counts[kind]}")
+# Offline startup audit: only counts, fixed categories and timing. Never export raw messages,
+# model reasoning, configuration values, commands, URLs, or user files.
+audit=obj(d/"config-audit.json")
+settings=obj(d/"session-settings.json")
+mcp=obj(d/".agents"/"mcp_config.json")
+perms=settings.get("permissions",{})
+if not isinstance(perms,dict):perms={}
+servers=mcp.get("mcpServers",{})
+if not isinstance(servers,dict):servers={}
+def countlist(x):return len(x) if isinstance(x,list) else -1
+def num(x):return x if type(x) is int and 0<=x<=1000000 else -1
+lines.append(f"G21_FULL_R1_C10=GLOBAL_MCP_COUNT:{num(audit.get('global_mcp_count'))},LOCAL_MCP_COUNT:{len(servers)},ALLOW_COUNT:{countlist(perms.get('allow'))},DENY_COUNT:{countlist(perms.get('deny'))},ASK_COUNT:{countlist(perms.get('ask'))},RELATIVE_RULE_COUNT:{countlist(audit.get('relative_rule_locations'))},SESSION_FLAG:{int(audit.get('session_settings_flag') is True)}")
+# Presence only; these keys may affect startup, but presence is not attribution.
+groups={"CONTEXT":("context","contextFileName","contextFileNames","memory","memoryFileName","includeDirectories"),"MCP_FILTER":("mcpServers","mcp","allowedMcpServers","excludedMcpServers"),"EXTENSIONS":("extensions","plugins","skills","enabledExtensions"),"MODEL":("model","models","modelConfig"),"TOOLS":("tools","toolConfig","allowedTools","excludeTools"),"TELEMETRY":("telemetry","debug","logging")}
+def keys(v,depth=0):
+    if depth>8:return set()
+    if isinstance(v,dict):
+        return {str(k).casefold() for k in v}|set().union(*(keys(x,depth+1) for x in v.values()))
+    if isinstance(v,list):return set().union(*(keys(x,depth+1) for x in v))
+    return set()
+ks=keys(settings)
+lines.append("G21_FULL_R1_C11="+",".join(k+":"+str(int(any(a.casefold() in ks for a in names))) for k,names in groups.items()))
+# Classify structured event labels only, not content or thoughts.
+allowed={"call_mcp_tool":"MCP","think":"THINK","thinking":"THINK","reasoning":"THINK","thought":"THINK","read_file":"FILE_READ","list_files":"FILE_LIST","list_directory":"FILE_LIST","search_files":"FILE_SEARCH","glob":"FILE_SEARCH","grep":"FILE_SEARCH","list_tools":"TOOL_DISCOVERY","discover_tools":"TOOL_DISCOVERY","initialize":"INITIALIZE","init":"INITIALIZE","load_context":"CONTEXT","load_memory":"CONTEXT","load_skills":"CONTEXT","model_call":"MODEL_CALL","generate_content":"MODEL_CALL","request":"REQUEST","response":"RESPONSE","retry":"RETRY","auth":"AUTH","error":"ERROR","text":"TEXT","message":"MESSAGE"}
+buckets={}
+for l,t in zip(raw,ts):
+    if t["elapsed_ms"]>=report["first_mcp_ms"]:break
+    try:e=json.loads(l)
+    except ValueError:continue
+    if not isinstance(e,dict):continue
+    st=e.get("step_update")
+    if not isinstance(st,dict):continue
+    labels=[st.get(k) for k in ("tool_name","type","step_type","status","event")]
+    categories={allowed.get(str(x).casefold(),"OTHER") for x in labels if isinstance(x,str)}
+    if not categories:categories={"UNLABELED"}
+    for category in categories:
+        if category not in buckets:buckets[category]=[0,t["elapsed_ms"],t["elapsed_ms"]]
+        b=buckets[category];b[0]+=1;b[2]=t["elapsed_ms"]
+for i,(category,b) in enumerate(sorted(buckets.items()),12):
+    if i>30:break
+    lines.append(f"G21_FULL_R1_C{i}=PRE_MCP:{category},COUNT:{b[0]},FIRST_MS:{b[1]},LAST_MS:{b[2]}")
+# stderr is captured without timestamps; only fixed diagnostic flag counts are reported.
+err=read(d/"agy-stderr.txt")
+patterns={"MCP":r"\bmcp\b","NPM":r"\bnpm\b|\bnpx\b","AUTH":r"oauth|authenticat|credential","RETRY":r"retry|backoff","TIMEOUT":r"timeout|timed out","NETWORK":r"network|connection|socket|\bfetch\b","RATE_LIMIT":r"429|rate.limit|quota","CONTEXT":r"context|memory|skill|extension","SANDBOX":r"sandbox","WARN":r"warn","ERROR":r"error"}
+lines.append("G21_FULL_R1_C31="+",".join(k+":"+str(sum(bool(re.search(pat,line,re.I)) for line in err.splitlines())) for k,pat in patterns.items()))
+lines.append(f"G21_FULL_R1_C32=STDERR_LINES:{len(err.splitlines())},STDERR_TIMESTAMPS:{sum(bool(re.search(r'\\b\\d{2}:\\d{2}:\\d{2}',line)) for line in err.splitlines())},CONFIG_AUDIT_PRESENT:{int(bool(audit))},SESSION_SETTINGS_PRESENT:{int(bool(settings))}")
 (run/"snapshot-diagnostic.json").write_text(json.dumps(private,indent=2),encoding="utf-8")
 nonce=sys.argv[4]
 assert re.fullmatch("[a-f0-9]{32}",nonce)
 (spool/"Receipts"/("g21-full-report-"+nonce+".json")).write_text(json.dumps({"schema":"G21_TRAINING_FULL_REPORT_V1","nonce":nonce,"lines":lines}),encoding="utf-8")
-print("G21_EXTTO_STEPS_READOUT_READY")
+print("G21_EXTTO_STEPS_STARTUP_AUDIT_READY")
 '@
 $f=Join-Path $run 'readout.py'
 [IO.File]::WriteAllText($f,$py,[Text.UTF8Encoding]::new($false))
