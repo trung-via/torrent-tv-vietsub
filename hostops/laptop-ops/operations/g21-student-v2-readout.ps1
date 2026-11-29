@@ -105,6 +105,37 @@ for i,name in enumerate(("AGY_REPORT.txt","AGY_REPORT_EARLY.txt","BRAIN_RESULT.j
     present=p.is_file() and not p.is_symlink()
     label=name.upper().replace(".","_").replace("-","_")
     lines.append(f"G21_FULL_R1_C{i}=FILE:{label},PRESENT:{int(present)},BYTES:{p.stat().st_size if present else 0}")
+# Reconcile prior write side effect; export only counts and whether a file exists in the isolated run.
+write_calls=write_out=write_err=0
+path_candidates=[]
+def collect_paths(v):
+    if isinstance(v,dict):
+        for k,x in v.items():
+            if k.lower().replace("_","") in ("path","filepath","filename","absolutepath","targetpath") and isinstance(x,str):path_candidates.append(x)
+            elif isinstance(x,(list,dict)):collect_paths(x)
+    elif isinstance(v,list):
+        for x in v:collect_paths(x)
+for l in raw:
+    e=json.loads(l)
+    st=e.get("step_update")
+    if not isinstance(st,dict) or st.get("tool_name")!="write_file":continue
+    info=st.get("tool_info") or {}
+    if not isinstance(info,dict):continue
+    if info.get("error") or st.get("error"):write_err+=1
+    elif "output" in info:write_out+=1
+    else:
+        write_calls+=1
+        collect_paths(info.get("parameters") or {})
+inside=outside=exists=0
+for x in set(path_candidates):
+    try:
+        p=pathlib.Path(x)
+        p=(p if p.is_absolute() else d/p).resolve()
+        if not p.is_relative_to(d.resolve()):outside+=1;continue
+        inside+=1
+        if p.is_file() and not p.is_symlink():exists+=1
+    except (OSError,ValueError):continue
+lines.append(f"G21_FULL_R1_C46=WRITE_CALLS:{write_calls},WRITE_OUTPUTS:{write_out},WRITE_ERRORS:{write_err},PATHS_IN_RUN:{inside},PATHS_OUTSIDE_RUN:{outside},FILES_PRESENT:{exists}")
 assert all(re.fullmatch(r"G21_FULL_R[12]_(?:SUMMARY|RECIPE|TIMING|A[0-9]{1,2}|C[0-9]{1,2})=[A-Z0-9_:+,]{1,500}",l) for l in lines)
 nonce=sys.argv[4]
 assert re.fullmatch("[a-f0-9]{32}",nonce)
