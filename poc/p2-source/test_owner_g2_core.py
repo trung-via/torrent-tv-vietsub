@@ -467,6 +467,77 @@ class WarmTests(unittest.TestCase):
                                           media_authorized=True), "6" * 32, capture=capture)
             self.assertEqual(capture.call_count, 1)
 
+    def test_owner_cold_metadata_actual_entrypoint_uses_capture(self):
+        # Entire normal discovery entrypoint, with fake local browser/CLI.
+        from owner_g2_discovery import _capture_cold_metadata
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            profile = root / "profile"
+            profile.mkdir()
+            baseline = {"id": "a"*32, "url": "about:blank", "type": "page"}
+            task = {"id": "b"*32, "url": "https://example.org/fixture", "type": "page"}
+            pages = [baseline]
+            def open_cdp(request, timeout):
+                url = request.full_url
+                if "/json/version" in url:
+                    value = {"Browser": "Chrome/1", "webSocketDebuggerUrl":
+                             "ws://127.0.0.1:9555/devtools/browser/fixture"}
+                elif "/json/list" in url:
+                    value = pages
+                elif "/json/new?" in url:
+                    pages.append(task)
+                    value = task
+                elif "/json/close/" in url:
+                    pages.remove(task)
+                    value = {}
+                else:
+                    self.fail("unexpected CDP request")
+                return io.BytesIO(json.dumps(value).encode())
+            def write(path, payload):
+                Path(path).write_text(json.dumps(payload), encoding="utf-8")
+            def settings(run, home):
+                path = run / "session-settings.json"
+                write(path, {})
+                return path
+            support = SimpleNamespace(_ensure_browser_listener=Mock(), _session_settings=settings,
+                                      _write=write, preflight_antigravity=lambda: "agy",
+                                      _validated_antigravity_alias=lambda *_: "fixture-model")
+            q = MovieQuery("Synthetic licensed fixture", 2026)
+            def cold_process(args, *, env, cwd, stdout, stderr, check):
+                request_id = Path(env["TTV_AGY_PROMPT"]).parent.name
+                payload = {"request_id": request_id, "status": "MATCH_FOUND",
+                           "candidates": [{"title": q.title, "year": q.year}]}
+                def event(info):
+                    return {"step_update": {"tool_name": "call_mcp_tool", "tool_info": info}}
+                events = [
+                    event({"parameters": {"ToolName": "list_pages", "ServerName": "ttv-browser"}}),
+                    event({"output": "1: https://example.org/fixture"}),
+                    event({"parameters": {"ToolName": "evaluate_script", "ServerName": "ttv-browser",
+                                          "Arguments": {"pageId": 1}}}),
+                    event({"output": json.dumps(payload)}),
+                    {"event": "result", "result": {"response": "SNAPSHOT_RECEIVED"}},
+                ]
+                stdout.write("\n".join(json.dumps(e) for e in events))
+                return SimpleNamespace(returncode=0)
+            cold = Mock(side_effect=cold_process)
+            warm = Mock(side_effect=AssertionError("warm session not expected"))
+            with patch("owner_g2_discovery.os", SimpleNamespace(name="nt", environ={}, fsync=os.fsync)), \
+                 patch("owner_g2_discovery.shutil.which", return_value="pwsh"), \
+                 patch("owner_g2_discovery.build_opener", return_value=SimpleNamespace(open=open_cdp)), \
+                 patch.dict(sys.modules, {"owner_g2_support": support}), \
+                 patch("subprocess.run", cold):
+                rows = discover_movie_batch(profile, [q], root/"cache",
+                            source_url="https://example.org/fixture", authorized_source=True,
+                            session_factory=warm, owner_request_id="7"*32)
+            self.assertEqual(rows[0]["status"], "MATCH_FOUND")
+            self.assertEqual(rows[0]["candidates"][0]["title"], q.title)
+            self.assertNotIn("selection", rows[0])
+            self.assertEqual(cold.call_count, 1)
+            warm.assert_not_called()
+            self.assertEqual(pages, [baseline])
+            self.assertEqual(len(list(root.rglob("captured-snapshot.json"))), 1)
+            self.assertEqual(len(list(root.rglob("completed.json"))), 1)
+
     def test_metadata_exact_identity_soft_size_and_resolution(self):
         q = MovieQuery("Example", 2026)
         def row(title="Example", year=2026, resolution="1080p", size=8000, seeds=1):
