@@ -15,7 +15,7 @@ Khi nhận được tên phim và năm phát hành, thực hiện workflow sau.
 2. Sử dụng cùng `pageId` dạng số cho mọi thao tác trên trang.
 3. Áp dụng phương pháp đọc DOM ngắn gọn bằng `evaluate_script` đã training.
 4. Nhập tên phim và năm phát hành vào ô tìm kiếm và bấm tìm kiếm, chọn 1 ứng viên phù hợp nhất theo tiêu chí xếp hạng trong phạm vi nội dung được phép sử dụng.
-5. Lưu magnet của ứng viên được chọn vào thư mục cục bộ của nhiệm vụ.
+5. Lưu thông tin cần thiết của ứng viên được chọn vào thư mục cục bộ của nhiệm vụ để chuyển giao cho TorrServer.
 6. Kết thúc phiên.
 
 ## 3. Tiêu chí lựa chọn
@@ -27,6 +27,6 @@ Khi nhận được tên phim và năm phát hành, thực hiện workflow sau.
 
 ## 4. Đầu ra
 
-Kết quả lựa chọn được lưu cục bộ để Owner tiếp nhận và chuyển giao cho TorrServer.
+Một tệp chứa thông tin cần thiết của ứng viên được chọn để TorrServer tiếp nhận và xử lý.
 
 Không yêu cầu báo cáo bằng văn bản.
