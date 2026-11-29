@@ -56,7 +56,10 @@ def main():
     cfg=read(paths[0]) if paths[0].is_file() else {}
     if not isinstance(cfg,dict):return finish("CONFIG_UNKNOWN",{})
     global_servers=read(paths[2]).get("mcpServers",{}) if paths[2].is_file() else {}
-    if not isinstance(global_servers,dict) or global_servers:return finish("GLOBAL_MCP_PRESENT",{})
+    if not isinstance(global_servers,dict) or "v3-fixture" in global_servers:return finish("GLOBAL_MCP_SCHEMA_OR_CONFLICT",{})
+    timings["global_mcp_count"]=len(global_servers)
+    # Preserve the existing global configuration; restrict this synthetic run to its single fixture tool.
+    if any(not isinstance(k,str) or not re.fullmatch(r"[A-Za-z0-9_-]+",k) for k in global_servers):return finish("GLOBAL_MCP_NAME_UNVERIFIED",{})
     # Preserve explicit denies/asks; never modify the installed configuration.
     def render(source,work):
         obj=copy.deepcopy(source)
@@ -71,6 +74,10 @@ def main():
         if any(isinstance(v,str) and (v=="mcp(*)" or v.startswith("mcp(v3-fixture")) for k in ("deny","ask") for v in perms.get(k,[])):raise ValueError("EXISTING_RESTRICTION")
         allow=perms.setdefault("allow",[])
         if "mcp(v3-fixture/read_fixture)" not in allow:allow.append("mcp(v3-fixture/read_fixture)")
+        deny=perms.setdefault("deny",[])
+        for name in global_servers:
+            rule="mcp("+name+"/*)"
+            if rule not in deny:deny.append(rule)
         obj.pop("agentMode",None)
         return obj
     expected=render(cfg,run)
@@ -156,6 +163,10 @@ for line in sys.stdin:
             st=e.get("step_update") or {};info=st.get("tool_info") or {} if isinstance(st,dict) else {}
             if isinstance(st,dict) and st.get("tool_name"):
                 if st["tool_name"]=="call_mcp_tool":
+                    params=info.get("parameters") or {} if isinstance(info,dict) else {}
+                    if isinstance(params,dict):
+                        tn=params.get("ToolName")
+                        if tn is not None and tn!="read_fixture":other_tools+=1
                     if first is None:first=ms
                     last=ms
                     if isinstance(info,dict) and "output" in info:tool_calls+=1
