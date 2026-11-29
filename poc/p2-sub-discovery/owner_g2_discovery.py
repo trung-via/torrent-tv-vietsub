@@ -438,6 +438,37 @@ def prepare_cold_snapshot_output(trace, query, request_id, *, snapshot,
     return _cold_output(request_id, review)
 
 
+def prepare_cold_captured_output(run, query, request_id, *, source_url,
+                                 authorized_source, process_exit_code):
+    """Read the completed capture producer's private run artifacts.
+
+    The Owner supplies the observed exit code, request-specific run directory,
+    and existing source/content authority. Acknowledgement alone is not data.
+    Never start a provider, publish a handoff or add media from this adapter.
+    """
+    if type(process_exit_code) is not int or process_exit_code != 0:
+        raise WarmSessionError("G2_COLD_PROCESS_UNVERIFIED")
+    _cold_output_request_id(request_id)
+    run = Path(run)
+    if not run.is_dir() or run.is_symlink():
+        raise WarmSessionError("G2_COLD_CAPTURE_INVALID")
+    snapshot = run / "captured-snapshot.json"
+    trace = run / "agy-stdout.jsonl"
+    try:
+        if snapshot.is_symlink() or not snapshot.is_file():
+            raise ValueError
+        with snapshot.open("rb") as stream:
+            raw = stream.read(16 * 1024 * 1024 + 1)
+        if not raw or len(raw) > 16 * 1024 * 1024:
+            raise ValueError
+        payload = json.loads(raw)
+    except (OSError, ValueError) as exc:
+        raise WarmSessionError("G2_COLD_CAPTURE_INVALID") from exc
+    return prepare_cold_snapshot_output(
+        trace, query, request_id, snapshot=payload, source_url=source_url,
+        authorized_source=authorized_source, process_state="EXITED")
+
+
 def _prompt(query, source_url, request_id):
     if query.select_release:
         return (
