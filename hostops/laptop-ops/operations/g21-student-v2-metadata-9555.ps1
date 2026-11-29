@@ -135,8 +135,8 @@ def probe():
         with opener.open(urllib.request.Request("http://127.0.0.1:9555/json/new?https://ext.to/",method="PUT"),timeout=5) as f:target=json.load(f)
     else:target=site[0]
     if not target.get("id"):return "G21_STUDENT_TASK_TAB_UNVERIFIED"
-    # Discovery benchmark on an open licensed film, no torrent acquisition.
-    prompt="""You are Hydrogen Low, G2.1 Student Recipe V2. Use only the existing ttv-browser MCP 9555 EXT.TO task page to check whether publicly visible catalog title and year metadata for Steps (2026) is present. Preferred benchmark recipe transferred from R7: list_pages, then select_page with the exact pageId as a JSON number; pass that SAME explicit numeric pageId to every page-specific call, including take_snapshot and evaluate_script (never omit it or use a quoted string). Prefer one compact read-only DOM extraction with evaluate_script to read the visible title/year together if already available. If an ordinary public catalog query is necessary, use the visible interface and only the minimum necessary calls. Do not assume three calls are sufficient; stop when title/year evidence is sufficient, otherwise mark unknown. Read only title and year; do not collect release rows, seeds, size, filenames, identifiers, download options, links or magnets. No download, add, playback, login, challenge solving, bypass, other sources, shell or private tabs. Stop on access restrictions or ambiguous challenges; no retries. Return compact JSON with status (MATCH_FOUND,NO_MATCH,ACCESS_BLOCKED,TOOL_UNAVAILABLE,UNKNOWN), candidates (title/year only), recipe_codes (LIST_TASK_TAB,QUERY_TITLE_YEAR,STOP_ON_DENIAL,MARK_UNKNOWN_METADATA,FINAL_REPORT), observations (title/year or reason only). Do not guess or continue after final result."""
+    # Public title/year metadata benchmark only; no release acquisition or rights claim.
+    prompt="""You are Hydrogen Low, G2.1 Student Recipe V2. Use only the existing ttv-browser MCP 9555 EXT.TO task page to check whether publicly visible catalog title and year metadata for Heart of the Beast (2026) is present. Preferred benchmark recipe transferred from R7: list_pages, then select_page with the exact pageId as a JSON number; pass that SAME explicit numeric pageId to every page-specific call, including take_snapshot and evaluate_script (never omit it or use a quoted string). Prefer one compact read-only DOM extraction with evaluate_script to read the visible title/year together if already available. If an ordinary public catalog query is necessary, use the visible interface and only the minimum necessary calls. Do not assume three calls are sufficient; stop when title/year evidence is sufficient, otherwise mark unknown. Read only title and year; do not collect release rows, seeds, size, filenames, identifiers, download options, links or magnets. No download, add, playback, login, challenge solving, bypass, other sources, shell or private tabs. Stop on access restrictions or ambiguous challenges; no retries. Return compact JSON with status (MATCH_FOUND,NO_MATCH,ACCESS_BLOCKED,TOOL_UNAVAILABLE,UNKNOWN), candidates (title/year only), recipe_codes (LIST_TASK_TAB,QUERY_TITLE_YEAR,STOP_ON_DENIAL,MARK_UNKNOWN_METADATA,FINAL_REPORT), observations (title/year or reason only). Do not guess or continue after final result."""
     (run/"student-prompt.txt").write_text(prompt,encoding="utf-8")
     env["TTV_AGY_PROMPT"]=str(run/"student-prompt.txt")
     cmd="$ErrorActionPreference='Stop'; $p=Get-Content -LiteralPath $env:TTV_AGY_PROMPT -Raw; & $env:TTV_AGY_CLI --model $env:TTV_AGY_MODEL --sandbox --settings $env:TTV_SESSION_SETTINGS --output-format stream-json -p $p; exit $LASTEXITCODE"
@@ -229,7 +229,27 @@ def probe():
     nonce=os.environ["TTV_READOUT_NONCE"]
     spool=pathlib.Path(os.environ["ProgramData"])/"TorrentTVVietsub"/"LaptopHostOps"/"Receipts"
     write(spool/("g21-student-v2-"+nonce+".json"),report)
-    return "G21_STUDENT_"+status+"_P"+process_state+"_M"+str(outcomes)+"_C"+str(report["candidate_count"])+"_F"+str(final_time if final_time is not None else 0)+"_T"+str(round(elapsed*1000))
+    # Export counts and title/year binding only, never release metadata or locators.
+    def titlematch(c):
+        if not isinstance(c,dict):return False
+        title=str(c.get("title",c.get("name",""))).strip()
+        return bool(re.fullmatch(r"heart of the beast(?:\s*\(2026\))?",title,re.I)) and (str(c.get("year",""))=="2026" or "(2026)" in title)
+    exact=sum(titlematch(c) for c in final.get("candidates",[]) if isinstance(final.get("candidates"),list))
+    pair=False
+    for e in records:
+        st=e.get("step_update") or {}
+        if not isinstance(st,dict) or st.get("tool_name")!="call_mcp_tool":continue
+        info=st.get("tool_info") or {}
+        if not isinstance(info,dict) or info.get("error") or st.get("error") or "output" not in info:continue
+        value=json.dumps(info["output"],ensure_ascii=False)
+        if re.search(r"\bheart of the beast\s*(?:\(\s*2026\s*\)|[-–—,:]\s*2026\b|2026\b)",value,re.I):pair=True
+    report["exact_title_year_count"]=exact
+    report["trace_title_year_pair"]=int(pair)
+    write(run/"BRAIN_HANDOFF.json",report)
+    write(run/"BRAIN_RESULT.json",{"metrics":report,"model_final":final})
+    write(spool/("g21-student-v2-"+nonce+".json"),report)
+    code="G21_STUDENT_"+status+"_P"+process_state+"_M"+str(outcomes)+"_C"+str(report["candidate_count"])+"_E"+str(exact)+"_B"+str(int(pair))+"_F"+str(final_time or 0)+"_T"+str(round(elapsed*1000))
+    return code if len(code)<=90 else "G21_STUDENT_RESULT_LOCAL_READOUT_REQUIRED"
 try: print(probe())
 except Exception as e:
     (run/"probe-error.txt").write_text(type(e).__name__+":"+str(e),encoding="utf-8")
