@@ -479,13 +479,38 @@ def _read_cold_capture(run):
     return payload
 
 
-def run_cold_metadata_capture(root, query, request_id, *, capture):
-    """Run one caller-supplied, authorized metadata-only capture in a fresh directory.
+def _autonomous_metadata(payload, query, request_id):
+    """Validate the AI's final metadata report without deciding or ranking candidates."""
+    if not isinstance(payload, dict) or payload.get("request_id") != request_id:
+        raise WarmSessionError("G2_RESULT_REQUEST_MISMATCH")
+    if set(payload) != {"request_id", "status", "candidates"}:
+        raise WarmSessionError("G2_COLD_FINAL_INVALID")
+    status, rows = payload["status"], payload["candidates"]
+    if status not in ("MATCH_FOUND", "NO_MATCH", "ACCESS_BLOCKED", "UNKNOWN"):
+        raise WarmSessionError("G2_RESULT_STATUS_INVALID")
+    if not isinstance(rows, list) or len(rows) > 100 or bool(rows) != (status == "MATCH_FOUND"):
+        raise WarmSessionError("G2_RESULT_CANDIDATES_INVALID")
+    allowed = {"title", "year", "resolution", "size_mb", "seeds", "codec"}
+    for row in rows:
+        if (not isinstance(row, dict) or not set(row) <= allowed
+                or not isinstance(row.get("title"), str) or not row["title"].strip()
+                or len(row["title"]) > 300 or "year" not in row):
+            raise WarmSessionError("G2_RESULT_ROW_INVALID")
+        year = row["year"]
+        if year is not None and (type(year) is not int or not 1900 <= year <= 2100):
+            raise WarmSessionError("G2_RESULT_ROW_INVALID")
+        for k in ("size_mb", "seeds"):
+            v = row.get(k)
+            if v is not None and (type(v) is not int or v < 0):
+                raise WarmSessionError("G2_RESULT_ROW_INVALID")
+        if row.get("resolution") not in (None, "720p", "1080p", "2160p") or row.get("codec") not in (None, "H264", "H265", "AV1", "VP9"):
+            raise WarmSessionError("G2_RESULT_ROW_INVALID")
+    # Preserve the model's decision, metadata and ordering, including uncertainty.
+    return {"status": status, "candidates": rows, "evidence": "MODEL_REPORTED_METADATA"}
 
-    The caller owns the provider invocation and source authority. This boundary
-    never chooses a source, writes a media handoff, or retries a capture.
-    The callback returns the observed subprocess exit code after stdout closes.
-    """
+
+def run_cold_metadata_capture(root, query, request_id, *, capture):
+    """One cold invocation; consume the unique final AI JSON, never a DOM snapshot."""
     query = _query(query)
     if query.select_release or query.play:
         raise ValueError("G2_METADATA_ONLY_REQUIRED")
@@ -494,79 +519,51 @@ def run_cold_metadata_capture(root, query, request_id, *, capture):
     if not root.is_dir() or root.is_symlink():
         raise WarmSessionError("G2_COLD_CAPTURE_INVALID")
     run = root / request_id
-    # A request directory already present is not a new invocation.
     run.mkdir(exist_ok=False)
     exit_code = capture(run)
     if type(exit_code) is not int or exit_code != 0:
         raise WarmSessionError("G2_COLD_PROCESS_UNVERIFIED")
-    final = _cold_final(run / "agy-stdout.jsonl").strip()
-    if final == "UNKNOWN":
-        if (run / "captured-snapshot.json").exists() or (run / "captured-snapshot.json").is_symlink():
-            raise WarmSessionError("G2_COLD_SNAPSHOT_CONTRADICTORY")
-        return {"status": "UNKNOWN", "candidates": [], "evidence": "NO_STRUCTURED_SNAPSHOT"}
-    if final != "SNAPSHOT_RECEIVED":
-        raise WarmSessionError("G2_COLD_SNAPSHOT_ACK_INVALID")
-    payload = _read_cold_capture(run)
-    if not isinstance(payload, dict):
-        raise WarmSessionError("G2_COLD_SNAPSHOT_INVALID")
-    return _metadata(payload, query, request_id)
-
-
-def _decode_cold_metadata_outcome(output):
-    """Decode a single complete structured value, not arbitrary text fragments.
-
-    Accept a JSON value, an explicit JSON fence, or a single MCP text-content
-    envelope or the explicit Chrome DevTools script-result wrapper. The caller still binds the outcome to the current request/page
-    and the metadata-only field contract. Unknown formats remain unverified.
-    """
-    def parse(value):
-        if not isinstance(value, str):
-            return value
-        value = value.strip()
-        # Chrome DevTools MCP evaluate_script wraps its JSON result in a fence.
-        prefix = "Script ran on page and returned:"
-        if value.startswith(prefix):
-            value = value[len(prefix):].lstrip()
-            if not value.startswith("\x60\x60\x60json"):
-                return None
-        fence = re.fullmatch(r"\x60{3}(?:json)?\s*(.*?)\s*\x60{3}", value, re.S)
-        if fence:
-            value = fence.group(1)
-        try:
-            return json.loads(value)
-        except ValueError:
-            return None
-
-    value = parse(output)
-    if isinstance(value, dict) and set(value) == {"content"}:
-        blocks = value["content"]
-        if (not isinstance(blocks, list) or len(blocks) != 1
-                or not isinstance(blocks[0], dict)
-                or set(blocks[0]) != {"type", "text"}
-                or blocks[0]["type"] != "text"):
-            return None
-        value = parse(blocks[0]["text"])
-    return value if isinstance(value, dict) else None
+    response = _cold_final(run / "agy-stdout.jsonl").strip()
+    fence = re.fullmatch(r"\x60{3}(?:json)?\s*(.*?)\s*\x60{3}", response, re.S)
+    try:
+        payload = json.loads(fence[1] if fence else response)
+    except ValueError as exc:
+        raise WarmSessionError("G2_COLD_FINAL_INVALID") from exc
+    return _autonomous_metadata(payload, query, request_id)
 
 
 def _capture_cold_metadata(run, query, request_id, *, ps, env, source_url, on_exit):
-    """One cold CLI invocation for an authorized, metadata-only task tab.
-
-    The snapshot comes from a structured tool outcome, never the model's
-    acknowledgement. No source-specific extraction, locator or media action.
-    """
+    """Cold V4: preserve trained search; AI owns all post-search candidate decisions."""
     import subprocess
     from agy_owner_warm_session import _page_argument, _source_page, _DENIAL
     source_host = _source(source_url)
-    prompt = _prompt(query, source_url, request_id).replace(
-        "Return immediately with compact JSON, no prose.",
-        "Use the structured tool outcome and final response contract below.") + (
-        "\nFor this metadata-only capture, the fresh authorized page read must "
-        "return one JSON object with request_id, status, candidates using the "
-        "metadata schema above. Do not invent records. After the structured "
-        "tool outcome is available, return only SNAPSHOT_RECEIVED instead of "
-        "rewriting the JSON. If unavailable, report UNKNOWN. No other source "
-        "or file writes.")
+    prompt = (
+        "You are Hydrogen Low, G2.1 Student V4. Use only the approved ttv-browser "
+        "MCP task page on the dedicated CDP 9556 browser. Trained search recipe: "
+        "list_pages, then select_page with the exact pageId as a JSON number; "
+        "pass that SAME explicit numeric pageId to every page-specific call, "
+        "including take_snapshot and evaluate_script (never omit it or use a quoted string). "
+        "Prefer one compact read-only DOM extraction to read visible title/year together if already available. "
+        "If an ordinary public catalog query is necessary, search by film name using the visible interface "
+        "and only the minimum necessary calls. Do not assume three calls are sufficient. "
+        "After search, autonomously inspect the results, identify the correct film and year, "
+        "evaluate and choose candidates using your judgment and observed metadata. "
+        "Use DOM reads, snapshots or detail pages as needed; no prescribed extraction or matching algorithm. "
+        "Prefer available 1080p or 2160p, higher observed reported seeds, then soft size 5000-12000 MB. "
+        "Never reject a matching candidate solely for quality or size. Report unknown metadata as null. "
+        "Only include candidates you can identify as the requested film; if uncertain, report UNKNOWN. "
+        "Return the chosen candidate first and alternatives in your preferred order; do not merely copy raw rows. "
+        "Return your own final compact JSON, not an acknowledgment of a tool output. "
+        "Read-only public metadata only: no links, identifiers, downloads, add, playback, login, "
+        "challenge solving, bypass, other sources, shell or private tabs. Stop on access restrictions; no retries. "
+        "Query: " + json.dumps(asdict(query), ensure_ascii=False) + ". Source: " +
+        json.dumps(source_url) + ". Request ID: " + request_id + ". "
+        "JSON keys: request_id, status (MATCH_FOUND, NO_MATCH, ACCESS_BLOCKED, UNKNOWN), "
+        "candidates [{title,year,resolution,codec,size_mb,seeds}]. "
+        "Use canonical title, year integer or null, resolution 720p/1080p/2160p or null, "
+        "codec H264/H265/AV1/VP9 or null, nonnegative integers or null for size_mb and seeds. "
+        "Return empty candidates for a non-match status; never invent evidence or imply seeds guarantee speed."
+    )
     prompt_path = run / "capture-prompt.txt"
     prompt_path.write_text(prompt, encoding="utf-8")
     child_env = dict(env, TTV_AGY_PROMPT=str(prompt_path))
@@ -583,13 +580,10 @@ def _capture_cold_metadata(run, query, request_id, *, ps, env, source_url, on_ex
     on_exit()
     if proc.returncode != 0:
         return proc.returncode
-    # The existing final reader checks complete JSONL and a unique final.
-    final = _cold_final(trace).strip()
-    if final not in ("SNAPSHOT_RECEIVED", "UNKNOWN"):
-        raise WarmSessionError("G2_COLD_SNAPSHOT_ACK_INVALID")
+    _cold_final(trace)
     page = None
     pending = None
-    snapshot = None
+    bound_read = False
     with trace.open(encoding="utf-8") as stream:
         for line in stream:
             event = json.loads(line)
@@ -614,29 +608,11 @@ def _capture_cold_metadata(run, query, request_id, *, ps, env, source_url, on_ex
                 raise WarmSessionError("AGY_STREAM_ACCESS_BLOCKED")
             if call[0] == "list_pages":
                 page = _source_page(output, source_host)
-                snapshot = None
+                bound_read = False
             elif call[0] in ("evaluate_script", "take_snapshot") and page is not None and call[2] == page:
-                # No search/extraction heuristic: accept only the exact
-                # structured metadata contract already returned by the tool.
-                snapshot = None
-                candidate = _decode_cold_metadata_outcome(output)
-                if (isinstance(candidate, dict)
-                        and set(candidate) == {"request_id", "status", "candidates"}
-                        and candidate.get("request_id") == request_id
-                        and isinstance(candidate.get("candidates"), list)
-                        and all(isinstance(row, dict) and set(row) <=
-                                {"title", "year", "resolution", "size_mb", "seeds", "codec"}
-                                for row in candidate["candidates"])):
-                    snapshot = candidate
-    if final == "UNKNOWN":
-        # A negative final does not authenticate any candidate or snapshot.
-        return proc.returncode
-    if snapshot is None:
-        raise WarmSessionError("G2_COLD_STRUCTURED_METADATA_UNOBSERVED")
-    # Validate the existing metadata contract before writing the same bytes.
-    _metadata(snapshot, query, request_id)
-    with (run / "captured-snapshot.json").open("x", encoding="utf-8") as stream:
-        json.dump(snapshot, stream, ensure_ascii=False, allow_nan=False)
+                bound_read = True
+    if not bound_read:
+        raise WarmSessionError("AGY_STREAM_SOURCE_PAGE_UNBOUND")
     return proc.returncode
 
 
