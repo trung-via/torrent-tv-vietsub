@@ -312,14 +312,7 @@ def _selected_metadata(payload, query, request_id, source_host, trace):
 
 
 
-def review_cold_selection(trace, query, request_id, *, source_url,
-                          authorized_source, process_state):
-    """Offline consumer for one completed, authorized cold discovery receipt.
-
-    The trusted Owner supplies authority and the independently observed process
-    state. Never call a provider or playback here. Return the existing selector
-    result privately; its metadata is model-reported, not measured throughput.
-    """
+def _cold_context(query, *, source_url, authorized_source, process_state):
     query = _query(query)
     if (authorized_source is not True or not query.select_release
             or query.media_authorized is not True or query.play):
@@ -327,7 +320,10 @@ def review_cold_selection(trace, query, request_id, *, source_url,
     source_host = _source(source_url)
     if process_state != "EXITED":
         raise WarmSessionError("G2_COLD_PROCESS_UNVERIFIED")
-    trace = Path(trace)
+    return query, source_host
+
+
+def _cold_final(trace):
     if not trace.is_file() or trace.is_symlink() or trace.stat().st_size > 16 * 1024 * 1024:
         raise WarmSessionError("G2_COLD_TRACE_INVALID")
     finals = []
@@ -343,17 +339,15 @@ def review_cold_selection(trace, query, request_id, *, source_url,
             response = result.get("response") if isinstance(result, dict) else None
             if not isinstance(response, str):
                 raise WarmSessionError("G2_COLD_FINAL_INVALID")
-            # The selection contract requests a compact JSON object, not prose.
-            try:
-                payload = json.loads(response)
-            except ValueError as exc:
-                raise WarmSessionError("G2_COLD_FINAL_INVALID") from exc
-            if not isinstance(payload, dict):
-                raise WarmSessionError("G2_COLD_FINAL_INVALID")
-            finals.append(payload)
+            finals.append(response)
     if len(finals) != 1:
         raise WarmSessionError("G2_COLD_FINAL_AMBIGUOUS")
-    payload = finals[0]
+    return finals[0]
+
+
+def _review_cold_payload(payload, query, request_id, source_host, trace):
+    if not isinstance(payload, dict):
+        raise WarmSessionError("G2_COLD_FINAL_INVALID")
     # A contradictory NO_MATCH is not authority to select a release.
     if payload.get("status") != "MATCH_FOUND":
         return _metadata(payload, query, request_id)
@@ -374,21 +368,22 @@ def review_cold_selection(trace, query, request_id, *, source_url,
     return result
 
 
-def prepare_cold_selection_output(trace, query, request_id, *, source_url,
-                                  authorized_source, process_state):
-    """Serialize a completed authorized Cold review for the existing G2.2 reader.
 
-    No file publication, discovery, provider call or media action. The caller
-    retains the original private trace and all existing authority checks.
-    Non-ready reviews have no handoff document; never manufacture a selection.
-    The current Cold review contract remains a single completed JSON final.
-    """
-    if not isinstance(request_id, str) or not re.fullmatch(r"[a-f0-9]{32}", request_id):
-        raise ValueError("G2_REQUEST_ID_INVALID")
-    review = review_cold_selection(
-        trace, query, request_id, source_url=source_url,
-        authorized_source=authorized_source, process_state=process_state,
-    )
+def review_cold_selection(trace, query, request_id, *, source_url,
+                          authorized_source, process_state):
+    """Offline consumer for one completed, authorized Cold JSON-final receipt."""
+    query, source_host = _cold_context(
+        query, source_url=source_url, authorized_source=authorized_source,
+        process_state=process_state)
+    trace = Path(trace)
+    try:
+        payload = json.loads(_cold_final(trace))
+    except ValueError as exc:
+        raise WarmSessionError("G2_COLD_FINAL_INVALID") from exc
+    return _review_cold_payload(payload, query, request_id, source_host, trace)
+
+
+def _cold_output(request_id, review):
     if review["status"] != "SELECTION_READY":
         return review, None
     # Reuse the existing selection object and downstream request schema.
@@ -401,6 +396,46 @@ def prepare_cold_selection_output(trace, query, request_id, *, source_url,
     }
     return review, (json.dumps(payload, sort_keys=True, ensure_ascii=True,
                                separators=(",", ":"), allow_nan=False) + "\n").encode("utf-8")
+
+
+def _cold_output_request_id(request_id):
+    if not isinstance(request_id, str) or not re.fullmatch(r"[a-f0-9]{32}", request_id):
+        raise ValueError("G2_REQUEST_ID_INVALID")
+
+
+def prepare_cold_selection_output(trace, query, request_id, *, source_url,
+                                  authorized_source, process_state):
+    """Serialize the existing completed JSON-final contract, without publication."""
+    _cold_output_request_id(request_id)
+    review = review_cold_selection(
+        trace, query, request_id, source_url=source_url,
+        authorized_source=authorized_source, process_state=process_state)
+    return _cold_output(request_id, review)
+
+
+def prepare_cold_snapshot_output(trace, query, request_id, *, snapshot,
+                                 source_url, authorized_source, process_state):
+    """Consume a trusted Owner-captured structured snapshot and a completed ACK.
+
+    Snapshot is supplied by the trusted caller for this exact request, not
+    sourced from model prose or a different run. Existing review/authority and
+    source evidence checks are retained. This function never starts acquisition,
+    publishes a handoff file, or runs a provider. The capture producer remains
+    separate; callers must not convert an ACK into a successful snapshot.
+    """
+    _cold_output_request_id(request_id)
+    query, source_host = _cold_context(
+        query, source_url=source_url, authorized_source=authorized_source,
+        process_state=process_state)
+    trace = Path(trace)
+    if _cold_final(trace).strip() != "SNAPSHOT_RECEIVED":
+        raise WarmSessionError("G2_COLD_SNAPSHOT_ACK_INVALID")
+    if not isinstance(snapshot, dict):
+        raise WarmSessionError("G2_COLD_SNAPSHOT_INVALID")
+    # No model nomination is required in snapshot mode. Preserve the existing
+    # request binding, negative statuses and authority-aware evaluator.
+    review = _review_cold_payload(snapshot, query, request_id, source_host, trace)
+    return _cold_output(request_id, review)
 
 
 def _prompt(query, source_url, request_id):
