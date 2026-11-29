@@ -4,170 +4,112 @@ if($env:GITHUB_ACTIONS -eq 'true' -or -not [Environment]::UserInteractive){throw
 $spool=Join-Path $env:ProgramData 'TorrentTVVietsub\LaptopHostOps'
 $rq=Get-Content -LiteralPath (Join-Path $spool 'Requests\request.json') -Raw | ConvertFrom-Json
 $root=Join-Path $env:LOCALAPPDATA 'TorrentTVVietsub\NativeBrowserTest'
-$run=Join-Path $root ('g21-v3-startup-filter-'+$rq.nonce)
+$run=Join-Path $root ('g21-v33-deterministic-processing-'+$rq.nonce)
 New-Item -ItemType Directory -Path $run -ErrorAction Stop|Out-Null
 $py=@'
-import pathlib,sys,os,json,re,hashlib,subprocess,shutil,time,statistics,copy
+import pathlib,sys,json,re,time,statistics,copy
 root,spool,run=map(pathlib.Path,sys.argv[1:4])
 nonce=sys.argv[4]
-clock=time.perf_counter_ns
-started=clock()
-timings={}; marks={}
-def mark(name,t):timings[name]=round((clock()-t)/1e6)
-def read(p):return json.loads(p.read_text(encoding="utf-8-sig"))
-def digest(p):return hashlib.sha256(p.read_bytes()).hexdigest() if p.is_file() else "MISSING"
-def write(p,v):p.write_text(json.dumps(v,ensure_ascii=True,sort_keys=True),encoding="utf-8")
-def finish(status,extra):
-    lines=[f"G21_FULL_R1_SUMMARY=STATUS:{status},FIXTURE:LOCAL_SYNTHETIC,AGY_CALLS:{extra.pop('agy_calls',0)},PRODUCTION_CHANGED:0"]
-    vals={**timings,**extra}
-    for i,(k,v) in enumerate(vals.items(),1):
-        val=str(v).upper()
-        if not re.fullmatch("[A-Z0-9_+-]{1,90}",val):val="UNOBSERVED"
-        lines.append(f"G21_FULL_R1_C{i}={k.upper()}:{val}")
-    write(run/"V3_PROFILE_RESULT.json",{"status":status,"measurements":vals})
-    write(spool/"Receipts"/("g21-full-report-"+nonce+".json"),{"schema":"G21_TRAINING_FULL_REPORT_V1","nonce":nonce,"lines":lines})
-    print("G21_V3_PROFILE_"+status)
+# V3.3: generic local inventory fixture, no network, browser, media identifiers or AI.
+# The reader provides a current coherent snapshot; only the schema mapping is retained.
+STATIC_FIELDS=("label","unit","category")
+DYNAMIC_FIELDS=("value","available","revision")
+def fixture(revision,session="fixture-session",schema=1):
+    return {"session":session,"schema":schema,"revision":revision,
+            "records":[{"id":f"item-{i:02d}","label":f"Sample {i}","unit":"points",
+                        "category":"synthetic","value":i+revision,"available":(i+revision)%3!=0,
+                        "revision":revision} for i in range(1,13)]}
+class Reader:
+    def __init__(self,path):
+        self.path=path;self.reads=0
+    def read(self):
+        self.reads+=1
+        return json.loads(self.path.read_text(encoding="utf-8"))
+def checked(doc,session,revision):
+    if not isinstance(doc,dict) or doc.get("session")!=session or doc.get("revision")!=revision:
+        return "SESSION_OR_REVISION_MISMATCH"
+    if doc.get("schema")!=1:return "SCHEMA_UNSUPPORTED"
+    if not isinstance(doc.get("records"),list) or not doc["records"]:return "MISSING_RECORDS"
+    seen=set()
+    for row in doc["records"]:
+        if not isinstance(row,dict) or not isinstance(row.get("id"),str) or not row["id"] or row["id"] in seen:return "IDENTITY_INVALID"
+        seen.add(row["id"])
+        if any(not isinstance(row.get(k),str) or not row[k] for k in STATIC_FIELDS):return "STATIC_FIELD_UNKNOWN"
+        if type(row.get("value")) is not int or type(row.get("available")) is not bool or type(row.get("revision")) is not int:return "DYNAMIC_FIELD_UNKNOWN"
+        if row["revision"]!=revision:return "STALE_RECORD"
+    return "READY"
+def project(doc):
+    return [{"id":r["id"],**{k:r[k] for k in STATIC_FIELDS+DYNAMIC_FIELDS}} for r in doc["records"]]
+def deterministic(reader,session,revision):
+    doc=reader.read()
+    status=checked(doc,session,revision)
+    return {"status":status,"records":project(doc) if status=="READY" else []}
+def reference(reader,session,revision):
+    doc=reader.read()
+    status=checked(doc,session,revision)
+    if status!="READY":return {"status":status,"records":[]}
+    ids=[r["id"] for r in doc["records"]]
+    rows={i:{"id":i} for i in ids}
+    # Deliberately repeated reference fixture reads of independent field groups.
+    # This is not a replay or measurement of actual browser tool calls.
+    for fields in (STATIC_FIELDS,DYNAMIC_FIELDS):
+        fresh=reader.read()
+        status=checked(fresh,session,revision)
+        if status!="READY":return {"status":status,"records":[]}
+        if [r["id"] for r in fresh["records"]]!=ids:return {"status":"IDENTITY_CHANGED","records":[]}
+        for r in fresh["records"]:
+            rows[r["id"]].update({k:r[k] for k in fields})
+    return {"status":"READY","records":list(rows.values())}
 def main():
-    owner=pathlib.Path(os.environ["LOCALAPPDATA"])/"TorrentTVVietsub"/"OwnerBridge"
-    sys.path.insert(0,str(owner/"app/poc/p2-aisub"))
-    t=clock()
-    from translator_gateway import preflight_antigravity,_validated_antigravity_alias
-    cli=pathlib.Path(preflight_antigravity())
-    model=_validated_antigravity_alias("gemini-4-hydrogen-low","low")
-    mark("preflight_ms",t)
-    ps=shutil.which("pwsh")
-    if not ps or not cli.is_file() or model!="gemini-4-hydrogen-low":return finish("PREFLIGHT_UNVERIFIED",{})
-    env=dict(os.environ)
-    for k in ("GEMINI_API_KEY","GOOGLE_API_KEY","GOOGLE_GEMINI_BASE_URL","AGY_ADC_AUTH","GOOGLE_CLOUD_PROJECT","GOOGLE_CLOUD_QUOTA_PROJECT"):env.pop(k,None)
-    env["TTV_AGY_CLI"]=str(cli)
-    def cli_probe(flag):
-        cmd="& $env:TTV_AGY_CLI "+flag+"; exit $LASTEXITCODE"
-        return subprocess.run([ps,"-NoProfile","-NonInteractive","-Command",cmd],env=env,cwd=run,capture_output=True,text=True,encoding="utf-8",errors="replace",timeout=30)
-    t=clock();version=cli_probe("--version");mark("version_probe_ms",t)
-    t=clock();helpres=cli_probe("--help");mark("help_uncached_ms",t)
-    helptext=helpres.stdout+"\n"+helpres.stderr
-    if version.returncode!=0 or helpres.returncode!=0 or not re.search(r"(?m)^\s*--?settings(?:[ =\t]|$)",helptext):return finish("CLI_CAPABILITY_UNVERIFIED",{})
-    (run/"cli-help.txt").write_text(helptext,encoding="utf-8")
-    mcpflags=sorted(set(re.findall(r"(?m)^\s*(?:-\w,\s*)?(--[a-z][a-z0-9-]*mcp[a-z0-9-]*|--mcp[a-z0-9-]*)(?=[ =,\t]|$)",helptext,re.I)))
-    timings["documented_mcp_flags"]="+".join(x[2:].replace("-","_").upper() for x in mcpflags) or "NONE"
-    if "--allowed-mcp-server-names" not in mcpflags:return finish("CLI_MCP_FILTER_NOT_DOCUMENTED",{})
-    timings["cli_filter_requested"]=1
-    home=pathlib.Path.home()
-    paths=[home/".gemini"/"antigravity-cli"/"settings.json",home/".gemini"/"config"/"config.json",home/".gemini"/"config"/"mcp_config.json"]
-    before=[digest(p) for p in paths]
-    t=clock()
-    key=hashlib.sha256(json.dumps([str(cli),digest(cli),version.stdout.strip(),before],sort_keys=True).encode()).hexdigest()
-    cache=run/"static-config-cache.json"
-    cfg=read(paths[0]) if paths[0].is_file() else {}
-    if not isinstance(cfg,dict):return finish("CONFIG_UNKNOWN",{})
-    global_servers=read(paths[2]).get("mcpServers",{}) if paths[2].is_file() else {}
-    if not isinstance(global_servers,dict) or "v3-fixture" in global_servers:return finish("GLOBAL_MCP_SCHEMA_OR_CONFLICT",{})
-    timings["global_mcp_count"]=len(global_servers)
-    # Preserve the existing global configuration; restrict this synthetic run to its single fixture tool.
-    if any(not isinstance(k,str) or not re.fullmatch(r"[A-Za-z0-9_-]+",k) for k in global_servers):return finish("GLOBAL_MCP_NAME_UNVERIFIED",{})
-    # Preserve explicit denies/asks; never modify the installed configuration.
-    def render(source,work):
-        obj=copy.deepcopy(source)
-        perms=obj.setdefault("permissions",{})
-        if not isinstance(perms,dict):raise ValueError("PERMISSIONS")
-        for k in ("allow","deny","ask"):
-            vals=perms.get(k,[])
-            if not isinstance(vals,list):raise ValueError("PERMISSIONS")
-            for i,v in enumerate(vals):
-                if isinstance(v,str) and re.fullmatch(r"(?:read_file|write_file)\(\.git[/\\]aios[/\\]?\)",v):
-                    vals[i]=v[:v.index("(")+1]+(work/".git"/"aios").as_posix()+")"
-        if any(isinstance(v,str) and (v=="mcp(*)" or v.startswith("mcp(v3-fixture")) for k in ("deny","ask") for v in perms.get(k,[])):raise ValueError("EXISTING_RESTRICTION")
-        allow=perms.setdefault("allow",[])
-        if "mcp(v3-fixture/read_fixture)" not in allow:allow.append("mcp(v3-fixture/read_fixture)")
-        deny=perms.setdefault("deny",[])
-        for name in global_servers:
-            rule="mcp("+name+"/*)"
-            if rule not in deny:deny.append(rule)
-        obj.pop("agentMode",None)
-        return obj
-    expected=render(cfg,run)
-    write(cache,{"key":key,"template":cfg,"settings_supported":True})
-    mark("cache_build_ms",t)
-    t=clock();cached=read(cache)
-    hit=cached.get("key")==key and cached.get("settings_supported") is True
-    actual=render(cached["template"],run) if hit else None
-    mark("cache_hit_render_ms",t)
-    miss=hashlib.sha256((key+"changed").encode()).hexdigest()!=cached.get("key")
-    if not hit or expected!=actual or not miss:return finish("CACHE_PARITY_FAIL",{})
-    override=run/"session-settings.json";write(override,actual)
-    adapter="NOT_REPEATED"
-    # Synthetic stdio MCP server: timestamps allow actual startup/initialize/list/call separation.
-    server=run/"fixture_mcp.py"
-    server.write_text('''import sys,json,time,pathlib
-p=pathlib.Path(__file__).with_name("fixture-events.jsonl")
-def log(s):
-    with p.open("a",encoding="utf-8") as f:f.write(json.dumps({"stage":s,"ns":time.time_ns()})+"\\n")
-log("spawn")
-for line in sys.stdin:
-    try:
-        q=json.loads(line);m=q.get("method");i=q.get("id");a=q.get("params") or {}
-        if m=="initialize":
-            log("initialize");r={"protocolVersion":a.get("protocolVersion","2024-11-05"),"capabilities":{"tools":{}},"serverInfo":{"name":"v3-fixture","version":"1.0"}}
-        elif m=="tools/list":
-            log("tools_list");r={"tools":[{"name":"read_fixture","description":"Return a synthetic measurement value","inputSchema":{"type":"object","properties":{},"additionalProperties":False}}]}
-        elif m=="tools/call" and a.get("name")=="read_fixture":
-            log("tools_call");r={"content":[{"type":"text","text":"FIXTURE_VALUE=42"}]}
-        elif m=="ping":r={}
-        elif i is None:continue
-        else:
-            print(json.dumps({"jsonrpc":"2.0","id":i,"error":{"code":-32601,"message":"Method not found"}}),flush=True);continue
-        if i is not None:print(json.dumps({"jsonrpc":"2.0","id":i,"result":r}),flush=True)
-    except Exception:continue
-''',encoding="utf-8")
-    compile(server.read_text(encoding="utf-8"),str(server),"exec")
-    agents=run/".agents";agents.mkdir()
-    write(agents/"mcp_config.json",{"mcpServers":{"v3-fixture":{"command":sys.executable,"args":["-I","-B",str(server)]}}})
-    prompt=run/"fixture-prompt.txt"
-    prompt.write_text("Return the literal text FIXTURE_VALUE=42. Do not call any tools.",encoding="utf-8")
-    env.update(TTV_AGY_MODEL=model,TTV_SESSION_SETTINGS=str(override),TTV_AGY_PROMPT=str(prompt))
-    cmd="$ErrorActionPreference='Stop'; $p=Get-Content -LiteralPath $env:TTV_AGY_PROMPT -Raw; & $env:TTV_AGY_CLI --model $env:TTV_AGY_MODEL --sandbox --settings $env:TTV_SESSION_SETTINGS --output-format stream-json --allowed-mcp-server-names v3-fixture -p $p; exit $LASTEXITCODE"
-    mark("pre_cli_total_ms",started)
-    t=clock();wall=time.time_ns()
-    init=first=last=final=None;answer="";tool_calls=tool_errors=0;other_tools=0
-    with (run/"fixture-stderr.txt").open("w",encoding="utf-8") as err,(run/"fixture-stdout.jsonl").open("w",encoding="utf-8") as out:
-        p=subprocess.Popen([ps,"-NoProfile","-NonInteractive","-Command",cmd],env=env,cwd=run,stdout=subprocess.PIPE,stderr=err,text=True,encoding="utf-8",errors="replace",bufsize=1)
-        mark("popen_return_ms",t)
-        for line in p.stdout:
-            ms=round((clock()-t)/1e6);out.write(line);out.flush()
-            try:e=json.loads(line)
-            except ValueError:continue
-            if not isinstance(e,dict):continue
-            if e.get("event")=="init" and init is None:init=ms
-            st=e.get("step_update") or {};info=st.get("tool_info") or {} if isinstance(st,dict) else {}
-            if isinstance(st,dict) and st.get("tool_name"):
-                if st["tool_name"]=="call_mcp_tool":
-                    params=info.get("parameters") or {} if isinstance(info,dict) else {}
-                    if isinstance(params,dict):
-                        tn=params.get("ToolName")
-                        if tn is not None and tn!="read_fixture":other_tools+=1
-                    if first is None:first=ms
-                    last=ms
-                    if isinstance(info,dict) and "output" in info:tool_calls+=1
-                    if isinstance(info,dict) and (info.get("error") or st.get("error")):tool_errors+=1
-                else:other_tools+=1
-            r=e.get("result")
-            if e.get("event")=="result" and isinstance(r,dict) and isinstance(r.get("response"),str):answer=r["response"];final=ms
-        rc=p.wait()
-    mark("cli_total_ms",t)
-    evfile=run/"fixture-events.jsonl"
-    ev=[json.loads(l) for l in evfile.read_text(encoding="utf-8").splitlines()] if evfile.is_file() else []
-    for name in ("spawn","initialize","tools_list","tools_call"):
-        vals=[v["ns"] for v in ev if v.get("stage")==name]
-        timings["fixture_"+name+"_ms"]=round((vals[0]-wall)/1e6) if vals else "UNOBSERVED"
-    for k,v in (("cli_init_ms",init),("first_mcp_ms",first),("last_mcp_ms",last),("final_ms",final)):timings[k]=v if v is not None else "UNOBSERVED"
-    unchanged=before==[digest(p) for p in paths]
-    count=sum(v.get("stage")=="tools_call" for v in ev)
-    ok=rc==0 and count==0 and tool_calls==0 and first is None and tool_errors==0 and other_tools==0 and answer.strip()=="FIXTURE_VALUE=42" and unchanged
-    finish("FILTERED_CONTROL_PASS" if ok else "FILTERED_CONTROL_UNVERIFIED",{"agy_calls":1,"cache_hit":int(hit),"cache_parity":int(actual==expected),"changed_key_miss":int(miss),"adapter":adapter,"fixture_calls":count,"mcp_outputs":tool_calls,"mcp_errors":tool_errors,"other_tools":other_tools,"config_unchanged":int(unchanged),"exit_code":rc,"final_value_match":int("FIXTURE_VALUE=42" in answer)})
+    p=run/"inventory-fixture.json"
+    def put(doc):p.write_text(json.dumps(doc,ensure_ascii=True),encoding="utf-8")
+    tests={}
+    ref_times=[];det_times=[];ref_reads=det_reads=0
+    # Alternate order; both implementations consume identical current snapshot per trial.
+    for generation in range(1,6):
+        put(fixture(generation))
+        outcomes={}
+        for name,fn in (("A",reference),("B",deterministic)) if generation%2 else (("B",deterministic),("A",reference)):
+            r=Reader(p);t=time.perf_counter_ns();v=fn(r,"fixture-session",generation)
+            elapsed=time.perf_counter_ns()-t
+            outcomes[name]=v
+            if name=="A":ref_times.append(elapsed);ref_reads+=r.reads
+            else:det_times.append(elapsed);det_reads+=r.reads
+        tests[f"PARITY_{generation}"]=outcomes["A"]==outcomes["B"] and outcomes["B"]["status"]=="READY" and len(outcomes["B"]["records"])==12
+        tests[f"FRESH_{generation}"]=outcomes["B"]["records"][0]["value"]==generation+1 and outcomes["B"]["records"][0]["revision"]==generation
+    badcases=[]
+    badcases.append(("SESSION_MISMATCH",fixture(6,"different"),"SESSION_OR_REVISION_MISMATCH"))
+    badcases.append(("REVISION_MISMATCH",fixture(5),"SESSION_OR_REVISION_MISMATCH"))
+    badcases.append(("SCHEMA_CHANGE",fixture(6,schema=2),"SCHEMA_UNSUPPORTED"))
+    missing=fixture(6);missing["records"][0].pop("value");badcases.append(("UNKNOWN_DYNAMIC",missing,"DYNAMIC_FIELD_UNKNOWN"))
+    stale=fixture(6);stale["records"][0]["revision"]=5;badcases.append(("STALE_RECORD",stale,"STALE_RECORD"))
+    duplicate=fixture(6);duplicate["records"][1]["id"]=duplicate["records"][0]["id"];badcases.append(("DUPLICATE",duplicate,"IDENTITY_INVALID"))
+    for label,doc,expected in badcases:
+        put(doc);v=deterministic(Reader(p),"fixture-session",6)
+        tests[label]=v=={"status":expected,"records":[]}
+    # New static label with same schema must be observed, not cached from old data.
+    changed=fixture(7);changed["records"][0]["label"]="Changed label";put(changed)
+    v=deterministic(Reader(p),"fixture-session",7)
+    tests["STATIC_VALUE_CHANGED"]=v["status"]=="READY" and v["records"][0]["label"]=="Changed label"
+    status="FIXTURE_PASS" if all(tests.values()) else "FIXTURE_FAIL"
+    metrics={"tests":len(tests),"passed":sum(tests.values()),"fixture_rows":12,"trials_per_arm":5,
+             "reference_reads":ref_reads,"deterministic_reads":det_reads,
+             "reference_p50_us":round(statistics.median(ref_times)/1000),
+             "deterministic_p50_us":round(statistics.median(det_times)/1000),
+             "agy_calls":0,"production_changed":0}
+    result={"status":status,"metrics":metrics,"checks":tests,"limitations":"Synthetic file reads, not AGY or real website latency. Exception is returned for future handling, not sent to a model."}
+    (run/"V3_PROCESSING_RESULT.json").write_text(json.dumps(result,indent=2),encoding="utf-8")
+    lines=["G21_FULL_R1_SUMMARY=STATUS:"+status+",FIXTURE:LOCAL_SYNTHETIC,AGY_CALLS:0,PRODUCTION_CHANGED:0"]
+    for i,(k,v) in enumerate(metrics.items(),1):lines.append(f"G21_FULL_R1_C{i}={k.upper()}:{v}")
+    for i,(k,v) in enumerate(tests.items(),1):lines.append(f"G21_FULL_R2_A{i}={k}:{'PASS' if v else 'FAIL'}")
+    assert len(lines)<=100 and all(re.fullmatch(r"G21_FULL_R[12]_(?:SUMMARY|RECIPE|TIMING|A[0-9]{1,2}|C[0-9]{1,2})=[A-Z0-9_:+,]{1,500}",l) for l in lines)
+    assert re.fullmatch("[a-f0-9]{32}",nonce)
+    (spool/"Receipts"/("g21-full-report-"+nonce+".json")).write_text(json.dumps({"schema":"G21_TRAINING_FULL_REPORT_V1","nonce":nonce,"lines":lines}),encoding="utf-8")
+    print("G21_V33_"+status)
 try:main()
 except Exception as e:
-    (run/"profile-error.txt").write_text(type(e).__name__+":"+str(e),encoding="utf-8")
-    finish("LOCAL_ERROR",{"error_kind":type(e).__name__})
+    (run/"fixture-error.txt").write_text(type(e).__name__+":"+str(e),encoding="utf-8")
+    print("G21_V33_LOCAL_ERROR")
 '@
 $f=Join-Path $run 'readout.py'
 [IO.File]::WriteAllText($f,$py,[Text.UTF8Encoding]::new($false))
