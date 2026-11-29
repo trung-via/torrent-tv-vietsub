@@ -9,7 +9,7 @@ New-Item -ItemType Directory -Path $run -ErrorAction Stop|Out-Null
 $py=@'
 import pathlib,sys,json,re,hashlib
 root,spool,run=map(pathlib.Path,sys.argv[1:4])
-source="370d1af8b53e9d36c5a2400ade857bca15a93aa3"
+source="7af904634e53c6d111bd551d25d9e8247d01e37a"
 def read(p,limit=16777216):
     if not p.is_file() or p.is_symlink() or p.stat().st_size>limit:return ""
     return p.read_text(encoding="utf-8-sig",errors="replace")
@@ -28,7 +28,7 @@ if len(prior)!=1:print("G21_READOUT_RECEIPT_COUNT_"+str(len(prior)));sys.exit(0)
 d=root/("g21-student-v2-live-selection-"+prior[0])
 report=obj(d/"BRAIN_HANDOFF.json");result=obj(d/"BRAIN_RESULT.json")
 if report.get("source_commit")!=source or result.get("metrics")!=report or report.get("schema")!="G21_STUDENT_V2_HUMAN_DRAFT":print("G21_DRAFT_BIND_DRIFT");sys.exit(0)
-if report.get("status")!="TIMEOUT" or report.get("process_state")!="TIMEOUT" or report.get("mcp_outcomes")!=10 or round(report.get("elapsed_seconds",0)*1000)!=120326:print("G21_DRAFT_METRIC_DRIFT");sys.exit(0)
+if report.get("status")!="REPORT_RECEIVED" or report.get("process_state")!="EXITED" or report.get("mcp_outcomes")!=10 or round(report.get("elapsed_seconds",0)*1000)!=179436:print("G21_DRAFT_METRIC_DRIFT");sys.exit(0)
 p=d/"student-prompt.txt"
 if p.is_symlink() or not p.is_file():print("G21_DRAFT_PROMPT_MISSING");sys.exit(0)
 prompt_raw=p.read_bytes()
@@ -88,7 +88,7 @@ for i,(name,ms,bad,ids,fl,call,pfl,n) in enumerate(observed,1):
 def num(k):
     x=report.get(k)
     return x if type(x) is int and x>=0 else "UNKNOWN"
-lines.append(f"G21_FULL_R1_SUMMARY=BOUND:1,STATUS:TIMEOUT,PROCESS:TIMEOUT,OUTCOMES:10,ERRORS:{errors},FIRST_MCP_MS:{num('first_mcp_ms')},LAST_MCP_MS:{num('last_mcp_ms')},FINAL_MS:{num('final_ms')},TOTAL_MS:120326,REPORT_PRESENT:{int(bool(report.get('report_present')))},AGY_CALLS:0")
+lines.append(f"G21_FULL_R1_SUMMARY=BOUND:1,STATUS:REPORT_RECEIVED,PROCESS:EXITED,OUTCOMES:10,ERRORS:{errors},FIRST_MCP_MS:{num('first_mcp_ms')},LAST_MCP_MS:{num('last_mcp_ms')},FINAL_MS:{num('final_ms')},TOTAL_MS:179436,REPORT_PRESENT:{int(bool(report.get('report_present')))},AGY_CALLS:0")
 err=read(d/"agy-stderr.txt")
 lines.append("G21_FULL_R1_C1=STDERR_LINES:"+str(len(err.splitlines()))+",TIMEOUT_FLAGS:"+str(sum(bool(re.search(r"timeout|timed out",l,re.I)) for l in err.splitlines()))+",QUOTA_FLAGS:"+str(sum(bool(re.search(r"429|rate.limit|quota",l,re.I)) for l in err.splitlines()))+",EVENT_LINES:"+str(len(raw))+",INVALID_EVENTS:"+str(invalid))
 lines.append("G21_FULL_R1_C2=PENDING_MCP:"+str(int(bool(pending)))+",LAST_EVENT_MS:"+str(ts[-1]["elapsed_ms"])+",PROMPT_HASH_MATCH:1,CRLF_NORMALIZED:"+str(int(prompt_raw!=normalized)))
@@ -136,6 +136,36 @@ for x in set(path_candidates):
         if p.is_file() and not p.is_symlink():exists+=1
     except (OSError,ValueError):continue
 lines.append(f"G21_FULL_R1_C46=WRITE_CALLS:{write_calls},WRITE_OUTPUTS:{write_out},WRITE_ERRORS:{write_err},PATHS_IN_RUN:{inside},PATHS_OUTSIDE_RUN:{outside},FILES_PRESENT:{exists}")
+# Report only non-locator outcome observations from the exact final event.
+answer=result.get("model_report","")
+stored=read(d/"AGY_REPORT.txt")
+early=read(d/"AGY_REPORT_EARLY.txt")
+if not isinstance(answer,str) or not answer or stored!=answer.replace("\r\n","\n") or early!=stored:print("G21_FINAL_REPORT_BIND_DRIFT");sys.exit(0)
+lines.append("G21_FULL_R1_C47=FINAL_REPORT_BOUND:1,REPORT_BYTES:"+str(len(answer.encode("utf-8")))+",FLAGS:"+("+".join(flags(answer)) or "NONE"))
+# Separate model assertions from verified file side effects; no raw release identifiers or paths exported.
+claims=[]
+for label,pattern in (("SELECTED",r"\b(?:selected|chosen|best candidate|selection)\b|(?:đã chọn|ứng viên tốt nhất)"),("SAVED",r"\b(?:saved|written|successfully stored)\b|(?:đã lưu|lưu thành công)"),("FAILED",r"\b(?:failed|unable|could not|not saved|error)\b|(?:không thể|thất bại|chưa lưu)")):
+    if re.search(pattern,answer,re.I):claims.append(label)
+lines.append("G21_FULL_R1_C48=MODEL_CLAIM_FLAGS:"+("+".join(claims) or "NONE"))
+# Emit a full event chronology with safe fixed tool categories, without raw parameters or output text.
+for i,(l,t) in enumerate(zip(raw,ts),1):
+    if i>99:break
+    try:e=json.loads(l)
+    except ValueError:continue
+    if not isinstance(e,dict):continue
+    st=e.get("step_update") or {}
+    kind=e.get("event","")
+    kind=kind.upper() if kind in ("init","step_update","result","error","message","system","assistant","user") else "OTHER"
+    tool=st.get("tool_name","") if isinstance(st,dict) else ""
+    info=st.get("tool_info") or {} if isinstance(st,dict) else {}
+    if not isinstance(info,dict):info={}
+    if tool=="call_mcp_tool":
+        par=info.get("parameters") or {}
+        tn=par.get("ToolName") if isinstance(par,dict) else None
+        tool=tn if tn in allowed else "call_mcp_tool"
+    tool=tool.upper() if tool in allowed|{"call_mcp_tool","write_file","read_file","list_files","shell","run_command","list_tools"} else "OTHER"
+    phase="ERROR" if info.get("error") or (isinstance(st,dict) and st.get("error")) else "OUTPUT" if "output" in info else "CALL" if info else "EVENT"
+    lines.append(f"G21_FULL_R2_A{i}=MS:{t['elapsed_ms']},EVENT:{kind},TOOL:{tool},PHASE:{phase}")
 assert all(re.fullmatch(r"G21_FULL_R[12]_(?:SUMMARY|RECIPE|TIMING|A[0-9]{1,2}|C[0-9]{1,2})=[A-Z0-9_:+,]{1,500}",l) for l in lines)
 nonce=sys.argv[4]
 assert re.fullmatch("[a-f0-9]{32}",nonce)
