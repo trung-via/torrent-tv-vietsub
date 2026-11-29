@@ -3,7 +3,7 @@
   "operation": "agy-native-browser-readout-1124",
   "category": "owner-maintenance",
   "risk": "ROUTINE",
-  "script_path": "hostops/laptop-ops/operations/g21-student-v2-readout.ps1",
-  "script_sha256": "ac6c666f02bd841464f49687065527ae40b081bf16375256d1bd15ada655c229",
+  "script_path": "hostops/laptop-ops/operations/g21-student-v2-live-selection.ps1",
+  "script_sha256": "d0ab9bbed9179b93881cee968f88271cf7ab6f6ae51328d4d076b2d157f4fc32",
   "arguments": []
 }
