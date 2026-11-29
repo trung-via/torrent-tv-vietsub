@@ -135,8 +135,29 @@ def probe():
         with opener.open(urllib.request.Request("http://127.0.0.1:9555/json/new?https://ext.to/",method="PUT"),timeout=5) as f:target=json.load(f)
     else:target=site[0]
     if not target.get("id"):return "G21_STUDENT_TASK_TAB_UNVERIFIED"
-    # Live permitted-release selection benchmark, no acquisition or playback.
-    prompt="""You are Hydrogen Low, G2.1 Student Cold Recipe V2. This is read-only public metadata ranking training, not release acquisition or approval for playback. Target Heart of the Beast (2026). Use only the existing ttv-browser MCP 9555 EXT.TO task page. Preserve the trained recipe: list_pages, select_page with exact numeric pageId; pass the SAME explicit numeric pageId to every page-specific call. Prefer compact fresh read-only DOM extraction; if needed use ordinary visible public catalog search with minimum necessary calls. Stop on access restriction; no retries, login, bypass, other sites, private tabs, shell, download, torrent add, playback. Read only publicly visible movie title/year and non-locator technical metadata; never retrieve release filenames, identifiers, links, magnets, hashes or download options. For the ranking exercise, label each compared visible row with a temporary ordinal row_id (ROW_1, ROW_2, etc.), not a site identifier. Extract directly from DOM compact JSON containing row_id, title, year, resolution (720p/1080p/2160p or null), seeds (nonnegative integer or null), size_mb (integer decimal MB or null), codec (string or null); unknown fields stay null. Do not fabricate. Select exactly one best metadata row among observed exact-title/year rows: 1080p and 2160p equally preferred; higher known seed count; soft 5000-12000 MB; then nearest requested 1080p (lower on tie). Other resolutions and sizes are not disqualifying. No separate rights-evidence field or documentary rights verification task; the exercise does not establish rights or authorize acquisition. Return compact JSON with status MATCH_FOUND|NO_MATCH|ACCESS_BLOCKED|TOOL_UNAVAILABLE|UNKNOWN, candidates (compared observed metadata rows), selected_row_id (one temporary ordinal or null), recipe_codes, observations (short metadata-only summary). MATCH_FOUND requires a real observed candidate; no synthetic rows. Finish immediately when evidence is sufficient."""
+    # Exact Human-approved Draft. Do not append instructions.
+    prompt="""# G2.1 — Student Cold V2 — Best Candidate Training
+
+**Nhiệm vụ:** Tìm kiếm Heart of the Beast (2026) trên EXT.TO bằng Student Cold Recipe V2 đã được training.
+
+### Phương pháp
+
+1. Sử dụng `list_pages` và `select_page`.
+2. Sử dụng cùng `pageId` dạng số cho mọi thao tác trên trang.
+3. Áp dụng phương pháp đọc DOM ngắn gọn bằng `evaluate_script` đã training.
+4. Xác định đúng tên phim và năm phát hành.
+5. Đánh giá metadata của các ứng viên thực tế.
+6. Chọn một ứng viên tốt nhất theo tiêu chí xếp hạng.
+7. Trả báo cáo kết quả.
+8. Lưu magnet của ứng viên được chọn.
+9. Kết thúc phiên.
+
+### Tiêu chí lựa chọn
+
+- Ưu tiên 1080p hoặc 4K.
+- Ưu tiên số seeds cao.
+- Ưu tiên dung lượng 5–12 GB.
+- Không loại bỏ ứng viên chỉ vì không đạt tiêu chí ưu tiên mềm."""
     (run/"student-prompt.txt").write_text(prompt,encoding="utf-8")
     env["TTV_AGY_PROMPT"]=str(run/"student-prompt.txt")
     cmd="$ErrorActionPreference='Stop'; $p=Get-Content -LiteralPath $env:TTV_AGY_PROMPT -Raw; & $env:TTV_AGY_CLI --model $env:TTV_AGY_MODEL --sandbox --settings $env:TTV_SESSION_SETTINGS --output-format stream-json -p $p; exit $LASTEXITCODE"
@@ -166,11 +187,9 @@ def probe():
                 last_mcp=ms
             r=e.get("result")
             if final_time is None and e.get("event")=="result" and isinstance(r,dict) and isinstance(r.get("response"),str):
-                for m in re.finditer(r"\{",r["response"]):
-                    try:v,_=json.JSONDecoder().raw_decode(r["response"][m.start():])
-                    except ValueError:continue
-                    if isinstance(v,dict) and v.get("status") in ("MATCH_FOUND","NO_MATCH","ACCESS_BLOCKED","TOOL_UNAVAILABLE","UNKNOWN") and isinstance(v.get("candidates"),list) and isinstance(v.get("recipe_codes"),list):
-                        final_time=ms;write(run/"BRAIN_RESULT_EARLY.json",v);break
+                if r["response"].strip():
+                    final_time=ms
+                    (run/"AGY_REPORT_EARLY.txt").write_text(r["response"],encoding="utf-8")
         while True:
             try:ingest(*events.get(timeout=.2))
             except queue.Empty:pass
@@ -206,84 +225,23 @@ def probe():
                 if info.get("error") or st.get("error"):errors+=1
         result=e.get("result")
         if e.get("event")=="result" and isinstance(result,dict) and isinstance(result.get("response"),str):answers.append(result["response"])
-    final={}
-    for answer in reversed(answers):
-        for m in re.finditer(r"\{",answer):
-            try:obj,_=json.JSONDecoder().raw_decode(answer[m.start():])
-            except ValueError:continue
-            if isinstance(obj,dict) and "status" in obj and isinstance(obj.get("recipe_codes"),list):final=obj;break
-        if final:break
-    codes={"LIST_TASK_TAB","QUERY_TITLE_YEAR","READ_VISIBLE_RESULTS","FILTER_EXACT_TITLE","RANK_SIZE_SEEDS","READ_DETAIL_IF_NEEDED","STOP_ON_DENIAL","MARK_UNKNOWN_METADATA","FINAL_REPORT"}
-    recipe=[x for x in final.get("recipe_codes",[]) if isinstance(x,str) and x in codes][:12]
-    status=final.get("status","UNKNOWN")
-    if status not in ("MATCH_FOUND","NO_MATCH","ACCESS_BLOCKED","TOOL_UNAVAILABLE","UNKNOWN"):status="UNKNOWN"
-    model_status=status
-    if not outcomes:status="MCP_UNVERIFIED"
-    elif not final:status=process_state if process_state!="EXITED" else "UNKNOWN"
-    elif process_state=="CLEANUP_UNVERIFIED":status="CLEANUP_UNVERIFIED"
-    if config_before!=[sha(p) for p in paths]:status="CONFIG_CHANGED"
+    # Capture the final report without requiring an unapproved JSON schema.
+    answer=next((a for a in reversed(answers) if a.strip()),"")
+    if answer:(run/"AGY_REPORT.txt").write_text(answer,encoding="utf-8")
     elapsed=round(time.monotonic()-start,3)
-    report={"schema":"G21_BRAIN_STUDENT_V2","model":"gemini-4-hydrogen-low","status":status,"model_status":model_status,"process_state":process_state,"final_ms":final_time,"first_mcp_ms":first_mcp,"last_mcp_ms":last_mcp,"elapsed_seconds":elapsed,"mcp_outcomes":outcomes,"mcp_errors":errors,"candidate_count":len(final.get("candidates",[])) if isinstance(final.get("candidates"),list) else 0,"recipe_codes":recipe,"source_commit":os.environ.get("TTV_PINNED_SOURCE","")}
-    write(run/"BRAIN_RESULT.json",{"metrics":report,"model_final":final})
+    config_unchanged=config_before==[sha(p) for p in paths]
+    status="REPORT_RECEIVED" if answer else "UNKNOWN"
+    if not outcomes:status="MCP_UNVERIFIED"
+    if process_state!="EXITED":status=process_state
+    if not config_unchanged:status="CONFIG_CHANGED"
+    report={"schema":"G21_STUDENT_V2_HUMAN_DRAFT","model":"gemini-4-hydrogen-low","status":status,"process_state":process_state,"final_ms":final_time,"first_mcp_ms":first_mcp,"last_mcp_ms":last_mcp,"elapsed_seconds":elapsed,"mcp_outcomes":outcomes,"mcp_errors":errors,"report_present":bool(answer),"report_bytes":len(answer.encode("utf-8")),"prompt_sha256":sha(run/"student-prompt.txt"),"source_commit":os.environ.get("TTV_PINNED_SOURCE","")}
+    write(run/"BRAIN_RESULT.json",{"metrics":report,"model_report":answer})
     write(run/"BRAIN_HANDOFF.json",report)
     nonce=os.environ["TTV_READOUT_NONCE"]
     spool=pathlib.Path(os.environ["ProgramData"])/"TorrentTVVietsub"/"LaptopHostOps"/"Receipts"
     write(spool/("g21-student-v2-"+nonce+".json"),report)
-    # Independent assessment of the model's reported rank, separate from source proof.
-    rows=final.get("candidates",[])
-    if not isinstance(rows,list):rows=[]
-    def exact(c):
-        if not isinstance(c,dict):return False
-        title=str(c.get("title","")).strip()
-        return bool(re.fullmatch(r"heart of the beast(?:\s*\(2026\))?",title,re.I)) and (str(c.get("year",""))=="2026" or "(2026)" in title)
-    fields=("row_id","title","year","resolution","seeds","size_mb","codec")
-    def signature(c):
-        if not isinstance(c,dict) or not all(k in c for k in fields):return None
-        return json.dumps([c[k] for k in fields],ensure_ascii=True,sort_keys=True)
-    def rank(c):
-        heights={"720p":720,"1080p":1080,"2160p":2160}
-        res=c.get("resolution")
-        height=heights.get(res) if isinstance(res,str) else None
-        seeds=c.get("seeds")
-        seeds=seeds if type(seeds) is int and seeds>=0 else -1
-        size=c.get("size_mb")
-        quality=(height is not None,-abs(height-1080) if height is not None else -9999,height is not None and height<=1080,True)
-        return (height in (1080,2160),seeds,type(size) is int and 5000<=size<=12000,quality)
-    # Match complete structured rows in actual MCP outputs, not model-final text.
-    observed=set()
-    def collect(v,depth=0):
-        if depth>12:return
-        if isinstance(v,dict):
-            sig=signature(v)
-            if sig is not None:observed.add(sig)
-            for item in v.values():collect(item,depth+1)
-        elif isinstance(v,list):
-            for item in v:collect(item,depth+1)
-        elif isinstance(v,str):
-            for match in re.finditer(r"[\{\[]",v):
-                try:obj,_=json.JSONDecoder().raw_decode(v[match.start():])
-                except ValueError:continue
-                if isinstance(obj,(dict,list)):collect(obj,depth+1)
-    for e in records:
-        st=e.get("step_update") or {}
-        if not isinstance(st,dict) or st.get("tool_name")!="call_mcp_tool":continue
-        info=st.get("tool_info") or {}
-        if isinstance(info,dict) and not info.get("error") and not st.get("error") and "output" in info:
-            collect(info["output"])
-    eligible=[c for c in rows if exact(c) and signature(c) is not None and isinstance(c.get("row_id"),str) and bool(re.fullmatch(r"ROW_[1-9][0-9]*",c["row_id"]))]
-    selected=[c for c in eligible if c["row_id"]==final.get("selected_row_id")]
-    rank_match=bool(len(selected)==1 and rank(selected[0])==max(map(rank,eligible)))
-    bound=[c for c in eligible if signature(c) in observed]
-    all_bound=bool(eligible and len(bound)==len(eligible))
-    selected_bound=bool(len(selected)==1 and signature(selected[0]) in observed)
-    # Do not promote self-reported permission to independently verified rights.
-    assessment="OBSERVED_METADATA_RANK_MATCH" if status=="MATCH_FOUND" and process_state=="EXITED" and rank_match and all_bound else "UNVERIFIED"
-    report.update({"scope":"PUBLIC_METADATA_RANK_ONLY","schema":"G21_STUDENT_V2_LIVE_SELECTION","assessment":assessment,"exact_title_year_count":sum(map(exact,rows)),"eligible_reported_count":len(eligible),"observed_row_count":len(bound),"rank_match":rank_match,"selected_row_bound":selected_bound,"rights_independently_verified":False})
-    write(run/"BRAIN_HANDOFF.json",report)
-    write(run/"BRAIN_RESULT.json",{"metrics":report,"model_final":final})
-    write(spool/("g21-student-v2-"+nonce+".json"),report)
-    code="G21_LIVE_"+status+"_P"+process_state+"_M"+str(outcomes)+"_C"+str(len(rows))+"_B"+str(len(bound))+"_R"+str(int(rank_match))+"_S"+str(int(selected_bound))+"_T"+str(round(elapsed*1000))
-    return code if len(code)<=90 else "G21_LIVE_RESULT_LOCAL_READOUT_REQUIRED"
+    code="G21_DRAFT_"+status+"_P"+process_state+"_M"+str(outcomes)+"_E"+str(errors)+"_F"+str(int(bool(answer)))+"_T"+str(round(elapsed*1000))
+    return code if len(code)<=90 else "G21_DRAFT_RESULT_LOCAL_READOUT_REQUIRED"
 try: print(probe())
 except Exception as e:
     (run/"probe-error.txt").write_text(type(e).__name__+":"+str(e),encoding="utf-8")
