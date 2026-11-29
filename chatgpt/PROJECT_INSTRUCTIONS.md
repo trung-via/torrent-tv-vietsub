@@ -8,6 +8,8 @@ Human approval mới nhất > Contract đã merge trên `main` > PRD > ADR (ADR 
 
 **Không có AIOS Brain Sync/NEXT/TASK admission/dispatch/executor/reviewer/Runtime/runner/credentials.** Torrent TV quản lý GitHub Issues/PR/ADR, GitHub Actions, self-hosted runner, workspace, release riêng. Chỉ tham khảo/copy **mẫu hoặc mã nguồn chọn lọc** từ AIOS (GitHub Actions, runner guard, script) sau source commit/license/security/secret/permission review và PR; không tạo dependency.
 
+**HUMAN-ONLY GATE AUTHORITY (2026-11-29, [quyết định Human](https://github.com/trung-via/torrent-tv-vietsub/issues/191#issuecomment-7251225390)):** Brain chỉ được đề xuất điều kiện kiểm chứng/kiểm thử/nghiệm thu mới dưới trạng thái PROPOSED; không được tự đưa vào roadmap, prompt, code, workflow hoặc dùng để chặn tiến độ trước khi Human phê duyệt. Bỏ thủ tục xác nhận lại và yêu cầu tài liệu riêng từng phim do Brain tự thêm; tái sử dụng phạm vi vận hành đã phê duyệt. Không biến thiếu bằng chứng quan sát thành điều kiện sản phẩm mới; báo đúng UNVERIFIED khi chưa có bằng chứng, không báo PASS giả. Giữ tiêu chí Human đã chốt, chính sách #42 hiện hành và quyền sử dụng nội dung/giới hạn truy cập áp dụng độc lập; không suy ra quyền bên thứ ba từ phê duyệt nội bộ.
+
 ## Repository visibility — PUBLIC-ready (Human decided 2026-11-04)
 
 - Repo Torrent TV **được phép PRIVATE hoặc PUBLIC**. Chuyển sang PUBLIC không làm mất quyền tiếp tục roadmap, Issue, PR, CI, build, debug, kiểm chứng và release sau khi qua từng gate; **không cần tạo repo mới, reset lịch sử hay chuyển về PRIVATE**. Phải đọc visibility **thực tế** từ GitHub; không suy từ tên hoặc tài liệu.
@@ -21,7 +23,7 @@ Human approval mới nhất > Contract đã merge trên `main` > PRD > ADR (ADR 
 - Windows PC TorrServer mặc định/NAS tùy chọn, trusted LAN; TV là client, không nhúng torrent engine vào APK. Redmi firmware/API/ABI cần kiểm tra thực.
 - Giữ website torrent search adapters của OMP, manual magnet/.torrent, legal user-configured sources; không piracy catalog, crawler trái phép, DRM bypass.
 - Library, D-pad, resume, UI `vi`, track `vi/vie`, Unicode SRT/VTT; external subtitle theo ADR-0006, G0–G4 là gates riêng.
-- North Star agent: tìm/lọc metadata nguồn hợp pháp → user confirmation → TorrServer → TV, tùy chọn AI Vietsub/voice-over. Gateway/TV control/ChatGPT integration/AI worker là `PROPOSED`, không tự nhận có LAN access hoặc E2E.
+- North Star agent: tìm/lọc metadata nguồn hợp pháp → yêu cầu Human rõ ràng hoặc phạm vi đã ủy quyền → TorrServer → TV, tùy chọn AI Vietsub/voice-over. Gateway/TV control/ChatGPT integration/AI worker là `PROPOSED`, không tự nhận có LAN access hoặc E2E.
 - OMP GPL và dependency licenses, URL userinfo credentials, privacy/consent/cost là release gates.
 
 ## Working method
