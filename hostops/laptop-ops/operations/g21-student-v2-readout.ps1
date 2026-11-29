@@ -38,142 +38,102 @@ if hashlib.sha256(normalized).hexdigest()!="500f69f43103f63dfc0293014ea27fc052b5
 raw=read(d/"agy-stdout.jsonl").splitlines()
 ts=[json.loads(x) for x in read(d/"event-arrivals.jsonl").splitlines()]
 if not raw or len(raw)!=len(ts) or any(t.get("ordinal")!=i for i,t in enumerate(ts,1)):print("G21_DRAFT_TRACE_DRIFT");sys.exit(0)
-def page_fields(v):
-    found=[]
-    if isinstance(v,dict):
-        for k,x in v.items():
-            if k.casefold().replace("_","")=="pageid":
-                found.append(str(x) if type(x) is int and 0<=x<=1000000 else "STRING" if isinstance(x,str) else "OTHER")
-            else:found.extend(page_fields(x))
-    elif isinstance(v,list):
-        for x in v:found.extend(page_fields(x))
-    elif isinstance(v,str) and v.lstrip().startswith(("{","[")):
-        try:found.extend(page_fields(json.loads(v)))
-        except ValueError:pass
-    return found
-allowed={"list_pages","select_page","take_snapshot","click","evaluate_script","navigate_page","fill","press_key","wait_for","list_network_requests","get_network_request"}
-def flags(v):
-    return [k for k,p in (("TITLE_YEAR",r"other mommy\s*(?:\(\s*2026\s*\)|[-–—,:]\s*2026\b|2026\b)"),("TITLE",r"other.mommy"),("EXTTO",r"\bext\.to\b"),("ACCESS_BLOCKED",r"access denied|forbidden|captcha|cloudflare challenge"),("NO_MATCH",r"no.match|no results|no matching"),("RESOLUTION",r"\b(?:720p|1080p|2160p|4k)\b"),("SEED",r"\bseeds?\b"),("SIZE",r"\b(?:[0-9]+(?:\.[0-9]+)?\s*(?:gb|mb|gib|mib)|size)\b"),("CODEC",r"\b(?:h[ .]?26[45]|hevc|x26[45]|av1|codec)\b"),("LOCATOR_MENTION",r"magnet:|magnet"),("TOOL_ERROR",r"invalid argument|invalid parameter|validation error|timeout|timed out")) if re.search(p,v,re.I)]
-pending=None; observed=[]; lines=[]; errors=0;events={}; nonmcp={}; invalid=0
-for l,t in zip(raw,ts):
-    try:e=json.loads(l)
-    except ValueError:invalid+=1;continue
-    if not isinstance(e,dict):invalid+=1;continue
-    st=e.get("step_update")
-    kind=e.get("event")
-    kind=kind.upper() if isinstance(kind,str) and kind in ("init","message","result","error","step_update","system","assistant","user") else "OTHER"
-    ev=events.setdefault(kind,[0,t["elapsed_ms"],t["elapsed_ms"]]);ev[0]+=1;ev[2]=t["elapsed_ms"]
-    if not isinstance(st,dict):continue
-    if st.get("tool_name")!="call_mcp_tool":
-        tool=st.get("tool_name")
-        category=tool.upper() if isinstance(tool,str) and tool in ("read_file","write_file","list_files","shell","run_command","list_tools") else "OTHER"
-        ev=nonmcp.setdefault(category,[0,t["elapsed_ms"],t["elapsed_ms"]]);ev[0]+=1;ev[2]=t["elapsed_ms"];continue
+# Use only source-bound timing, generic event categories and aggregate metrics.
+import os,subprocess,shutil,time
+records=[json.loads(l) for l in raw]
+safe_tools={"list_pages","select_page","evaluate_script","navigate_page","write_file"}
+events=[]
+for e,t in zip(records,ts):
+    if not isinstance(e,dict):continue
+    st=e.get("step_update") or {}
+    if not isinstance(st,dict):st={}
+    tool=st.get("tool_name")
     info=st.get("tool_info") or {}
-    if not isinstance(info,dict):continue
-    p=info.get("parameters") or {};name=p.get("ToolName") if isinstance(p,dict) else None
-    bad=bool(info.get("error") or st.get("error"))
-    if bad or "output" in info:
-        prev=pending or {};name=name or prev.get("name")
-        if name not in allowed:name="other"
-        ids=page_fields(p) or prev.get("ids",[])
-        out=json.dumps(info.get("output",""),ensure_ascii=True)
-        fl=flags(out)
-        if bad:errors+=1
-        observed.append((name,t["elapsed_ms"],bad,ids,fl,prev.get("call_ms"),prev.get("flags",[]),len(out)))
-        pending=None
-    else:pending={"name":name,"ids":page_fields(p),"call_ms":t["elapsed_ms"],"flags":flags(json.dumps(p,ensure_ascii=True))}
-if len(observed)!=9 or errors!=report.get("mcp_errors"):print("G21_DRAFT_OUTCOME_DRIFT");sys.exit(0)
-for i,(name,ms,bad,ids,fl,call,pfl,n) in enumerate(observed,1):
-    lines.append(f"G21_FULL_R1_A{i}=TOOL:{name.upper()},CALL_MS:{call if call is not None else 'UNKNOWN'},OUT_MS:{ms},PAGE_ID:{'+'.join(ids) or 'UNOBSERVED'},ERROR:{int(bad)},INPUT_FLAGS:{'+'.join(pfl) or 'NONE'},OUTPUT_FLAGS:{'+'.join(fl) or 'NONE'},OUTPUT_CHARS:{n}")
-def num(k):
-    x=report.get(k)
-    return x if type(x) is int and x>=0 else "UNKNOWN"
-lines.append(f"G21_FULL_R1_SUMMARY=BOUND:1,STATUS:REPORT_RECEIVED,PROCESS:EXITED,OUTCOMES:9,ERRORS:{errors},FIRST_MCP_MS:{num('first_mcp_ms')},LAST_MCP_MS:{num('last_mcp_ms')},FINAL_MS:{num('final_ms')},TOTAL_MS:105737,REPORT_PRESENT:{int(bool(report.get('report_present')))},AGY_CALLS:0")
-err=read(d/"agy-stderr.txt")
-lines.append("G21_FULL_R1_C1=STDERR_LINES:"+str(len(err.splitlines()))+",TIMEOUT_FLAGS:"+str(sum(bool(re.search(r"timeout|timed out",l,re.I)) for l in err.splitlines()))+",QUOTA_FLAGS:"+str(sum(bool(re.search(r"429|rate.limit|quota",l,re.I)) for l in err.splitlines()))+",EVENT_LINES:"+str(len(raw))+",INVALID_EVENTS:"+str(invalid))
-lines.append("G21_FULL_R1_C2=PENDING_MCP:"+str(int(bool(pending)))+",LAST_EVENT_MS:"+str(ts[-1]["elapsed_ms"])+",PROMPT_HASH_MATCH:1,CRLF_NORMALIZED:"+str(int(prompt_raw!=normalized)))
-if pending:
-    name=pending.get("name")
-    lines.append("G21_FULL_R1_C3=PENDING_TOOL:"+str(name.upper() if name in allowed else "OTHER")+",CALL_MS:"+str(pending["call_ms"]))
-for i,(k,v) in enumerate(sorted(events.items()),4):
-    lines.append(f"G21_FULL_R1_C{i}=EVENT:{k},COUNT:{v[0]},FIRST_MS:{v[1]},LAST_MS:{v[2]}")
-for i,(k,v) in enumerate(sorted(nonmcp.items()),20):
-    lines.append(f"G21_FULL_R1_C{i}=NON_MCP:{k},COUNT:{v[0]},FIRST_MS:{v[1]},LAST_MS:{v[2]}")
-# Inspect only presence/size of known report files; never publish raw model internals or locators.
-for i,name in enumerate(("AGY_REPORT.txt","AGY_REPORT_EARLY.txt","BRAIN_RESULT.json","agy-stdout.jsonl","agy-stderr.txt","event-arrivals.jsonl"),40):
-    p=d/name
-    present=p.is_file() and not p.is_symlink()
-    label=name.upper().replace(".","_").replace("-","_")
-    lines.append(f"G21_FULL_R1_C{i}=FILE:{label},PRESENT:{int(present)},BYTES:{p.stat().st_size if present else 0}")
-# Reconcile prior write side effect; export only counts and whether a file exists in the isolated run.
-write_calls=write_out=write_err=0
-path_candidates=[]
-def collect_paths(v):
-    if isinstance(v,dict):
-        for k,x in v.items():
-            if k.lower().replace("_","") in ("path","filepath","filename","absolutepath","targetpath") and isinstance(x,str):path_candidates.append(x)
-            elif isinstance(x,(list,dict)):collect_paths(x)
-    elif isinstance(v,list):
-        for x in v:collect_paths(x)
-for l in raw:
-    e=json.loads(l)
-    st=e.get("step_update")
-    if not isinstance(st,dict) or st.get("tool_name")!="write_file":continue
-    info=st.get("tool_info") or {}
-    if not isinstance(info,dict):continue
-    if info.get("error") or st.get("error"):write_err+=1
-    elif "output" in info:write_out+=1
-    else:
-        write_calls+=1
-        collect_paths(info.get("parameters") or {})
-inside=outside=exists=0
-for x in set(path_candidates):
-    try:
-        p=pathlib.Path(x)
-        p=(p if p.is_absolute() else d/p).resolve()
-        if not p.is_relative_to(d.resolve()):outside+=1;continue
-        inside+=1
-        if p.is_file() and not p.is_symlink():exists+=1
-    except (OSError,ValueError):continue
-lines.append(f"G21_FULL_R1_C46=WRITE_CALLS:{write_calls},WRITE_OUTPUTS:{write_out},WRITE_ERRORS:{write_err},PATHS_IN_RUN:{inside},PATHS_OUTSIDE_RUN:{outside},FILES_PRESENT:{exists}")
-# Report only non-locator outcome observations from the exact final event.
-answer=result.get("model_report","")
-stored=read(d/"AGY_REPORT.txt")
-early=read(d/"AGY_REPORT_EARLY.txt")
-if not isinstance(answer,str) or not answer or stored!=answer.replace("\r\n","\n") or early!=stored:print("G21_FINAL_REPORT_BIND_DRIFT");sys.exit(0)
-lines.append("G21_FULL_R1_C47=FINAL_REPORT_BOUND:1,REPORT_BYTES:"+str(len(answer.encode("utf-8")))+",FLAGS:"+("+".join(flags(answer)) or "NONE"))
-# Separate model assertions from verified file side effects; no raw release identifiers or paths exported.
-claims=[]
-for label,pattern in (("SELECTED",r"\b(?:selected|chosen|best candidate|selection)\b|(?:đã chọn|ứng viên tốt nhất)"),("SAVED",r"\b(?:saved|written|successfully stored)\b|(?:đã lưu|lưu thành công)"),("FAILED",r"\b(?:failed|unable|could not|not saved|error)\b|(?:không thể|thất bại|chưa lưu)")):
-    if re.search(pattern,answer,re.I):claims.append(label)
-lines.append("G21_FULL_R1_C48=MODEL_CLAIM_FLAGS:"+("+".join(claims) or "NONE"))
-# Emit a full event chronology with safe fixed tool categories, without raw parameters or output text.
-trace_rows=[]
-for i,(l,t) in enumerate(zip(raw,ts),1):
+    if not isinstance(info,dict):info={}
+    if tool=="call_mcp_tool":
+        params=info.get("parameters") or {}
+        tool=params.get("ToolName") if isinstance(params,dict) else None
+        if tool not in safe_tools:tool="mcp"
+    if tool not in safe_tools|{"mcp"}:continue
+    phase="error" if info.get("error") or st.get("error") else "output" if "output" in info else "call"
+    events.append({"ms":t["elapsed_ms"],"tool":tool,"phase":phase})
+evidence={"source_commit":source,"source_run":46236347676,"metrics":{k:report.get(k) for k in ("elapsed_seconds","first_mcp_ms","last_mcp_ms","final_ms","mcp_outcomes","mcp_errors","process_state")},"events":events,"event_count":len(records),"wrapper_observations":["Before measured start, wrapper preflights CLI, invokes --help, reads settings, generates session settings and MCP configuration, verifies existing browser and task page.","Timer starts immediately before launching pwsh/AGY; INIT precedes first MCP by tens of seconds. No detailed initialization telemetry available.","A package-manager command starts the MCP adapter; exact package/cache/network latency not separately measured.","A fresh local directory and report are used per run. The process waits for CLI exit; no forced deadline."]}
+(run/"audit-evidence.json").write_text(json.dumps(evidence,indent=2),encoding="utf-8")
+prompt="""You are Gemini Neon High, acting as an independent offline performance auditor. Review the supplied source-bound timing evidence only. The owner wants to reduce repeated deterministic work and unnecessary inference while retaining correctness. Audit generic CLI startup, configuration preparation, tool initialization, event overhead, repetitive public catalog metadata reads, freshness of dynamic values, deterministic reporting, and measurement. Distinguish measured facts from hypotheses. Explain what can be cached or precomputed, what must be read fresh, what evidence is missing, and the smallest A/B benchmark on a synthetic or openly licensed catalog. Do not browse, call tools, run commands, modify files, or optimize locating or acquiring copyrighted releases, source-specific locators, navigation paths or retrieval. No implementation, no changes to the approved Student prompt. Return one JSON object with findings array and summary. Each finding contains stage, recommendation, basis, rationale. Use stage values CLI_STARTUP, CONFIG, TOOL_INIT, SESSION_IDENTITY, METADATA, REPORT, BENCHMARK. recommendation values MEASURE_FIRST, REUSE_STATIC, PREPARE_DETERMINISTIC, READ_FRESH, REDUCE_REDUNDANT_READS, DETERMINISTIC_REPORT, KEEP_CURRENT, TEST_FIXTURE. basis values OBSERVED, HYPOTHESIS, MIXED. rationale and summary are concise Vietnamese prose; include testable predictions but never invent measurements. One finding per stage if relevant. Evidence follows:\n"""+json.dumps(evidence,ensure_ascii=True)
+(run/"audit-prompt.txt").write_text(prompt,encoding="utf-8")
+owner=pathlib.Path(os.environ["LOCALAPPDATA"])/"TorrentTVVietsub"/"OwnerBridge"
+sys.path.insert(0,str(owner/"app/poc/p2-aisub"))
+from translator_gateway import preflight_antigravity,_validated_antigravity_alias
+cli=preflight_antigravity()
+model=_validated_antigravity_alias("gemini-4-neon-high","high")
+if model!="gemini-4-neon-high":print("G21_NEON_ALIAS_UNVERIFIED");sys.exit(0)
+ps=shutil.which("pwsh")
+if not ps:print("G21_NEON_NO_PWSH");sys.exit(0)
+env=dict(os.environ)
+for k in ("GEMINI_API_KEY","GOOGLE_API_KEY","GOOGLE_GEMINI_BASE_URL","AGY_ADC_AUTH","GOOGLE_CLOUD_PROJECT","GOOGLE_CLOUD_QUOTA_PROJECT"):env.pop(k,None)
+home=pathlib.Path.home()
+settings=home/".gemini"/"antigravity-cli"/"settings.json"
+shared=home/".gemini"/"config"/"config.json"
+paths=[settings,shared]
+def file_hash(p):return hashlib.sha256(p.read_bytes()).hexdigest() if p.is_file() else "MISSING"
+before=[file_hash(p) for p in paths]
+cfg=obj(settings)
+# Same narrow relative-rule repair as Student, with no tool grants or browser configuration.
+perms=cfg.setdefault("permissions",{})
+if not isinstance(perms,dict):print("G21_NEON_CONFIG_UNKNOWN");sys.exit(0)
+for key in ("allow","deny","ask"):
+    vals=perms.get(key,[])
+    if not isinstance(vals,list):print("G21_NEON_CONFIG_UNKNOWN");sys.exit(0)
+    for i,v in enumerate(vals):
+        if isinstance(v,str) and re.fullmatch(r"(?:read_file|write_file)\(\.git[/\\]aios[/\\]?\)",v):
+            vals[i]=v[:v.index("(")+1]+(run/".git"/"aios").as_posix()+")"
+cfg.pop("agentMode",None)
+override=run/"audit-settings.json"
+override.write_text(json.dumps(cfg,ensure_ascii=True),encoding="utf-8")
+(run/".agents").mkdir()
+(run/".agents"/"mcp_config.json").write_text('{"mcpServers":{}}',encoding="utf-8")
+env.update(TTV_AGY_CLI=str(cli),TTV_AGY_MODEL=model,TTV_SESSION_SETTINGS=str(override),TTV_AGY_PROMPT=str(run/"audit-prompt.txt"))
+cmd="$ErrorActionPreference='Stop'; $p=Get-Content -LiteralPath $env:TTV_AGY_PROMPT -Raw; & $env:TTV_AGY_CLI --model $env:TTV_AGY_MODEL --sandbox --settings $env:TTV_SESSION_SETTINGS --output-format stream-json -p $p; exit $LASTEXITCODE"
+start=time.monotonic()
+with (run/"neon-stdout.jsonl").open("w",encoding="utf-8") as out,(run/"neon-stderr.txt").open("w",encoding="utf-8") as err:
+    proc=subprocess.run([ps,"-NoProfile","-NonInteractive","-Command",cmd],cwd=run,env=env,stdout=out,stderr=err,text=True,encoding="utf-8",errors="replace")
+elapsed=round((time.monotonic()-start)*1000)
+answers=[];tool_events=0
+for l in read(run/"neon-stdout.jsonl").splitlines():
     try:e=json.loads(l)
     except ValueError:continue
     if not isinstance(e,dict):continue
     st=e.get("step_update") or {}
-    kind=e.get("event","")
-    kind=kind.upper() if kind in ("init","step_update","result","error","message","system","assistant","user") else "OTHER"
-    tool=st.get("tool_name","") if isinstance(st,dict) else ""
-    info=st.get("tool_info") or {} if isinstance(st,dict) else {}
-    if not isinstance(info,dict):info={}
-    if tool=="call_mcp_tool":
-        par=info.get("parameters") or {}
-        tn=par.get("ToolName") if isinstance(par,dict) else None
-        tool=tn if tn in allowed else "call_mcp_tool"
-    tool=tool.upper() if tool in allowed|{"call_mcp_tool","write_file","read_file","list_files","shell","run_command","list_tools"} else "OTHER"
-    phase="ERROR" if info.get("error") or (isinstance(st,dict) and st.get("error")) else "OUTPUT" if "output" in info else "CALL" if info else "EVENT"
-    trace_rows.append(f"{i}:{t['elapsed_ms']}:{kind}:{tool}:{phase}")
-for i in range(0,len(trace_rows),5):
-    lines.append(f"G21_FULL_R2_A{i//5+1}="+",".join(trace_rows[i:i+5]))
-assert len(lines)<=100
-assert all(re.fullmatch(r"G21_FULL_R[12]_(?:SUMMARY|RECIPE|TIMING|A[0-9]{1,2}|C[0-9]{1,2})=[A-Z0-9_:+,]{1,500}",l) for l in lines)
+    if isinstance(st,dict) and st.get("tool_name"):tool_events+=1
+    r=e.get("result")
+    if e.get("event")=="result" and isinstance(r,dict) and isinstance(r.get("response"),str):answers.append(r["response"])
+answer=next((v for v in reversed(answers) if v.strip()),"")
+(run/"NEON_AUDIT_REPORT.txt").write_text(answer,encoding="utf-8")
+parsed={}
+for match in re.finditer(r"\{",answer):
+    try:v,_=json.JSONDecoder().raw_decode(answer[match.start():])
+    except ValueError:continue
+    if isinstance(v,dict) and isinstance(v.get("findings"),list):parsed=v;break
+stages={"CLI_STARTUP","CONFIG","TOOL_INIT","SESSION_IDENTITY","METADATA","REPORT","BENCHMARK"}
+recommendations={"MEASURE_FIRST","REUSE_STATIC","PREPARE_DETERMINISTIC","READ_FRESH","REDUCE_REDUNDANT_READS","DETERMINISTIC_REPORT","KEEP_CURRENT","TEST_FIXTURE"}
+basis={"OBSERVED","HYPOTHESIS","MIXED"}
+findings=[]
+for v in parsed.get("findings",[]):
+    if not isinstance(v,dict):continue
+    a,b,c=(v.get(k) for k in ("stage","recommendation","basis"))
+    if isinstance(a,str) and isinstance(b,str) and isinstance(c,str) and a in stages and b in recommendations and c in basis:findings.append((a,b,c))
+status="REPORT_RECEIVED" if proc.returncode==0 and answer and findings else "UNVERIFIED"
+if tool_events:status="TOOL_ACTIVITY_OBSERVED"
+if before!=[file_hash(p) for p in paths]:status="CONFIG_CHANGED"
+lines=[f"G21_FULL_R1_SUMMARY=STATUS:{status},MODEL:NEON_HIGH,ELAPSED_MS:{elapsed},REPORT_BYTES:{len(answer.encode('utf-8'))},FINDINGS:{len(findings)},TOOL_EVENTS:{tool_events},EXIT_CODE:{proc.returncode if proc.returncode>=0 else 'NONZERO'}"]
+for i,(a,b,c) in enumerate(findings[:30],1):
+    lines.append(f"G21_FULL_R1_C{i}=STAGE:{a},RECOMMENDATION:{b},BASIS:{c}")
+(run/"NEON_AUDIT_RESULT.json").write_text(json.dumps({"status":status,"model":model,"elapsed_ms":elapsed,"findings":parsed,"tool_events":tool_events},ensure_ascii=True,indent=2),encoding="utf-8")
 nonce=sys.argv[4]
 assert re.fullmatch("[a-f0-9]{32}",nonce)
+assert all(re.fullmatch(r"G21_FULL_R[12]_(?:SUMMARY|RECIPE|TIMING|A[0-9]{1,2}|C[0-9]{1,2})=[A-Z0-9_:+,]{1,500}",l) for l in lines)
 (spool/"Receipts"/("g21-full-report-"+nonce+".json")).write_text(json.dumps({"schema":"G21_TRAINING_FULL_REPORT_V1","nonce":nonce,"lines":lines}),encoding="utf-8")
-print("G21_DRAFT_READOUT_READY")
+print("G21_NEON_AUDIT_"+status)
 '@
 $f=Join-Path $run 'readout.py'
 [IO.File]::WriteAllText($f,$py,[Text.UTF8Encoding]::new($false))
