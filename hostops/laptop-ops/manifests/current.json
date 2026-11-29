@@ -3,7 +3,7 @@
   "operation": "agy-native-browser-readout-1124",
   "category": "owner-maintenance",
   "risk": "ROUTINE",
-  "script_path": "hostops/laptop-ops/operations/g21-skill-street-fighter-metadata.ps1",
-  "script_sha256": "466f5e07281b6777869be4429d8f57dd85fedaeac2badf68a0293cd1f9e77ab0",
+  "script_path": "hostops/laptop-ops/operations/g21-skill-workspace-source-update.ps1",
+  "script_sha256": "ae187d4c9efc9fab967ec94ea3d71f260731838169f9e84732f3c9b3237ef18e",
   "arguments": []
 }
