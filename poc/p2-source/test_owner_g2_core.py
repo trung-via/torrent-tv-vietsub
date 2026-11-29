@@ -467,6 +467,45 @@ class WarmTests(unittest.TestCase):
                                           media_authorized=True), "6" * 32, capture=capture)
             self.assertEqual(capture.call_count, 1)
 
+    def test_cold_metadata_negative_final_is_not_a_snapshot(self):
+        from owner_g2_discovery import run_cold_metadata_capture
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            q = MovieQuery("Synthetic licensed fixture", 2026)
+            def capture(final, contradictory=False):
+                def run(path):
+                    (path / "agy-stdout.jsonl").write_text(json.dumps(
+                        {"event": "result", "result": {"response": final}}),
+                        encoding="utf-8")
+                    if contradictory:
+                        (path / "captured-snapshot.json").write_text("{}", encoding="utf-8")
+                    return 0
+                return run
+            result = run_cold_metadata_capture(root, q, "a"*32, capture=capture("UNKNOWN"))
+            self.assertEqual(result, {"status": "UNKNOWN", "candidates": [],
+                                      "evidence": "NO_STRUCTURED_SNAPSHOT"})
+            self.assertFalse((root / ("a"*32) / "captured-snapshot.json").exists())
+            with self.assertRaisesRegex(WarmSessionError, "SNAPSHOT_CONTRADICTORY"):
+                run_cold_metadata_capture(root, q, "b"*32,
+                                          capture=capture("UNKNOWN", True))
+            with self.assertRaisesRegex(WarmSessionError, "CAPTURE_INVALID"):
+                run_cold_metadata_capture(root, q, "c"*32,
+                                          capture=capture("SNAPSHOT_RECEIVED"))
+
+    def test_cold_metadata_structured_outcome_formats(self):
+        from owner_g2_discovery import _decode_cold_metadata_outcome
+        payload = {"request_id": "a"*32, "status": "UNKNOWN", "candidates": []}
+        raw = json.dumps(payload)
+        fence = "\x60"*3
+        envelope = {"content": [{"type": "text", "text": raw}]}
+        for value in (payload, raw, fence+"json\n"+raw+"\n"+fence,
+                      envelope, json.dumps(envelope)):
+            self.assertEqual(_decode_cold_metadata_outcome(value), payload)
+        for value in ("prefix "+raw, raw+" suffix", {"content": [
+                      {"type": "text", "text": raw}, {"type": "text", "text": raw}]},
+                      {"content": [{"type": "image", "text": raw}]}):
+            self.assertIsNone(_decode_cold_metadata_outcome(value))
+
     def test_owner_cold_metadata_actual_entrypoint_uses_capture(self):
         # Entire normal discovery entrypoint, with fake local browser/CLI.
         with tempfile.TemporaryDirectory() as d:
