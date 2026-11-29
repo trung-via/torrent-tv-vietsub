@@ -30,7 +30,11 @@ report=obj(d/"BRAIN_HANDOFF.json");result=obj(d/"BRAIN_RESULT.json")
 if report.get("source_commit")!=source or result.get("metrics")!=report or report.get("schema")!="G21_STUDENT_V2_HUMAN_DRAFT":print("G21_DRAFT_BIND_DRIFT");sys.exit(0)
 if report.get("status")!="TIMEOUT" or report.get("process_state")!="TIMEOUT" or report.get("mcp_outcomes")!=10 or round(report.get("elapsed_seconds",0)*1000)!=120326:print("G21_DRAFT_METRIC_DRIFT");sys.exit(0)
 p=d/"student-prompt.txt"
-if p.is_symlink() or not p.is_file() or hashlib.sha256(p.read_bytes()).hexdigest()!=report.get("prompt_sha256") or report.get("prompt_sha256")!="73039b0c977adc02442f618e102384be00e8a638273378562c6ca3c0a6d31d34":print("G21_DRAFT_PROMPT_DRIFT");sys.exit(0)
+if p.is_symlink() or not p.is_file():print("G21_DRAFT_PROMPT_MISSING");sys.exit(0)
+prompt_raw=p.read_bytes()
+if hashlib.sha256(prompt_raw).hexdigest()!=report.get("prompt_sha256"):print("G21_DRAFT_PROMPT_RECEIPT_DRIFT");sys.exit(0)
+normalized=prompt_raw.replace(b"\r\n",b"\n")
+if hashlib.sha256(normalized).hexdigest()!="73039b0c977adc02442f618e102384be00e8a638273378562c6ca3c0a6d31d34":print("G21_DRAFT_PROMPT_CONTENT_DRIFT");sys.exit(0)
 raw=read(d/"agy-stdout.jsonl").splitlines()
 ts=[json.loads(x) for x in read(d/"event-arrivals.jsonl").splitlines()]
 if not raw or len(raw)!=len(ts) or any(t.get("ordinal")!=i for i,t in enumerate(ts,1)):print("G21_DRAFT_TRACE_DRIFT");sys.exit(0)
@@ -87,7 +91,7 @@ def num(k):
 lines.append(f"G21_FULL_R1_SUMMARY=BOUND:1,STATUS:TIMEOUT,PROCESS:TIMEOUT,OUTCOMES:10,ERRORS:{errors},FIRST_MCP_MS:{num('first_mcp_ms')},LAST_MCP_MS:{num('last_mcp_ms')},FINAL_MS:{num('final_ms')},TOTAL_MS:120326,REPORT_PRESENT:{int(bool(report.get('report_present')))},AGY_CALLS:0")
 err=read(d/"agy-stderr.txt")
 lines.append("G21_FULL_R1_C1=STDERR_LINES:"+str(len(err.splitlines()))+",TIMEOUT_FLAGS:"+str(sum(bool(re.search(r"timeout|timed out",l,re.I)) for l in err.splitlines()))+",QUOTA_FLAGS:"+str(sum(bool(re.search(r"429|rate.limit|quota",l,re.I)) for l in err.splitlines()))+",EVENT_LINES:"+str(len(raw))+",INVALID_EVENTS:"+str(invalid))
-lines.append("G21_FULL_R1_C2=PENDING_MCP:"+str(int(bool(pending)))+",LAST_EVENT_MS:"+str(ts[-1]["elapsed_ms"])+",PROMPT_HASH_MATCH:1")
+lines.append("G21_FULL_R1_C2=PENDING_MCP:"+str(int(bool(pending)))+",LAST_EVENT_MS:"+str(ts[-1]["elapsed_ms"])+",PROMPT_HASH_MATCH:1,CRLF_NORMALIZED:"+str(int(prompt_raw!=normalized)))
 if pending:
     name=pending.get("name")
     lines.append("G21_FULL_R1_C3=PENDING_TOOL:"+str(name.upper() if name in allowed else "OTHER")+",CALL_MS:"+str(pending["call_ms"]))
