@@ -4,14 +4,29 @@ if($env:GITHUB_ACTIONS -eq 'true' -or -not [Environment]::UserInteractive){throw
 $spool=Join-Path $env:ProgramData 'TorrentTVVietsub\LaptopHostOps'
 $rq=Get-Content -LiteralPath (Join-Path $spool 'Requests\request.json') -Raw | ConvertFrom-Json
 $root=Join-Path $env:LOCALAPPDATA 'TorrentTVVietsub\NativeBrowserTest'
-$run=Join-Path $root ('g21-v35-integrated-benchmark-'+$rq.nonce)
+$run=Join-Path $root ('g21-v3-agy-musk-fixture-'+$rq.nonce)
 New-Item -ItemType Directory -Path $run -ErrorAction Stop|Out-Null
 $py=@'
-import pathlib,sys,json,re,time,statistics,copy
+import pathlib,sys,os,json,re,hashlib,subprocess,shutil,time,statistics,copy
 root,spool,run=map(pathlib.Path,sys.argv[1:4])
 nonce=sys.argv[4]
-# V3.3: generic local inventory fixture, no network, browser, media identifiers or AI.
-# The reader provides a current coherent snapshot; only the schema mapping is retained.
+clock=time.perf_counter_ns
+started=clock()
+timings={}; marks={}
+def mark(name,t):timings[name]=round((clock()-t)/1e6)
+def read(p):return json.loads(p.read_text(encoding="utf-8-sig"))
+def digest(p):return hashlib.sha256(p.read_bytes()).hexdigest() if p.is_file() else "MISSING"
+def write(p,v):p.write_text(json.dumps(v,ensure_ascii=True,sort_keys=True),encoding="utf-8")
+def finish(status,extra):
+    lines=[f"G21_FULL_R1_SUMMARY=STATUS:{status},FIXTURE:LOCAL_SYNTHETIC,AGY_CALLS:{extra.pop('agy_calls',0)},PRODUCTION_CHANGED:0"]
+    vals={**timings,**extra}
+    for i,(k,v) in enumerate(vals.items(),1):
+        val=str(v).upper()
+        if not re.fullmatch("[A-Z0-9_+-]{1,90}",val):val="UNOBSERVED"
+        lines.append(f"G21_FULL_R1_C{i}={k.upper()}:{val}")
+    write(run/"V3_PROFILE_RESULT.json",{"status":status,"measurements":vals})
+    write(spool/"Receipts"/("g21-full-report-"+nonce+".json"),{"schema":"G21_TRAINING_FULL_REPORT_V1","nonce":nonce,"lines":lines})
+    print("G21_V3_PROFILE_"+status)
 STATIC_FIELDS=("label","unit","category")
 DYNAMIC_FIELDS=("value","available","revision")
 def fixture(revision,session="fixture-session",schema=1):
@@ -82,68 +97,190 @@ def publish(path,data):
     with tmp.open("xb") as f:
         f.write(data);f.flush();os.fsync(f.fileno())
     os.replace(tmp,path)
-# V3.5: compare integrated deterministic pipeline with the exact V3.3 repeated-read reference.
-# Both arms use identical synthetic data and identical V3.4 report consumer. Not a V2 AGY replay.
+
 def main():
-    p=run/"inventory-fixture.json"
-    times={"A":[],"B":[]};reads={"A":0,"B":0};tests={}
-    def execute(fn,arm,revision,session):
-        r=Reader(p);out=run/("report-"+arm+".json")
-        t=time.perf_counter_ns()
-        result=fn(r,session,revision)
-        data=encode_report(result,session,revision)
-        publish(out,data)
-        consumed=consume(out.read_bytes(),session,revision)
-        elapsed=time.perf_counter_ns()-t
-        return data,consumed,r.reads,elapsed
-    for rev in range(1,21):
-        doc=fixture(rev)
-        doc["records"][0]["label"]="Mẫu "+str(rev)
-        if rev%2==0:doc["records"].reverse()
-        p.write_text(json.dumps(doc,ensure_ascii=False),encoding="utf-8")
-        results={}
-        for arm,fn in ((("A",reference),("B",deterministic)) if rev%2 else (("B",deterministic),("A",reference))):
-            result=execute(fn,arm,rev,"fixture-session")
-            results[arm]=result
-            times[arm].append(result[3]);reads[arm]+=result[2]
-        a,b=results["A"],results["B"]
-        tests["PARITY_"+str(rev)]=a[0]==b[0] and a[1]==b[1] and b[1]["status"]=="READY"
-        first=b[1]["records"][0]
-        tests["FRESH_"+str(rev)]=first["label"]=="Mẫu "+str(rev) and first["value"]==rev+1 and first["revision"]==rev
-    cases=[("STALE",fixture(20),21,"fixture-session","SESSION_OR_REVISION_MISMATCH"),
-           ("OTHER_SESSION",fixture(21,"other"),21,"fixture-session","SESSION_OR_REVISION_MISMATCH"),
-           ("NEW_SCHEMA",fixture(21,schema=2),21,"fixture-session","SCHEMA_UNSUPPORTED")]
-    d=fixture(21);d["records"][0].pop("value");cases.append(("MISSING_VALUE",d,21,"fixture-session","DYNAMIC_FIELD_UNKNOWN"))
-    d=fixture(21);d["records"][0]["revision"]=20;cases.append(("STALE_ROW",d,21,"fixture-session","STALE_RECORD"))
-    for name,d,rev,sess,expected in cases:
-        p.write_text(json.dumps(d),encoding="utf-8")
-        a=execute(reference,"A",rev,sess)
-        b=execute(deterministic,"B",rev,sess)
-        tests[name]=a[0]==b[0] and b[1]["status"]==expected and b[1]["records"]==[]
-    tests["READ_COUNT"]=reads=={"A":60,"B":20}
-    tests["NO_TEMP_FILES"]=not any(run.glob("report-*.tmp"))
-    def p95(vals):return sorted(vals)[18]
-    metrics={"tests":len(tests),"passed":sum(tests.values()),"pairs":20,"fixture_rows":12,
-             "reference_reads":reads["A"],"deterministic_reads":reads["B"],
-             "reference_p50_us":round(statistics.median(times["A"])/1000),
-             "deterministic_p50_us":round(statistics.median(times["B"])/1000),
-             "reference_p95_us":round(p95(times["A"])/1000),
-             "deterministic_p95_us":round(p95(times["B"])/1000),
-             "agy_calls":0,"production_changed":0}
-    status="FIXTURE_PASS" if all(tests.values()) else "FIXTURE_FAIL"
-    result={"status":status,"metrics":metrics,"checks":tests,"limitations":"Repeated-read synthetic reference vs deterministic fixture, same serializer and file publication; no CLI/provider/live catalog/production performance measurement."}
-    (run/"V35_BENCHMARK_RESULT.json").write_text(json.dumps(result,indent=2),encoding="utf-8")
-    lines=["G21_FULL_R1_SUMMARY=STATUS:"+status+",FIXTURE:LOCAL_SYNTHETIC,AGY_CALLS:0,PRODUCTION_CHANGED:0"]
-    for i,(k,v) in enumerate(metrics.items(),1):lines.append(f"G21_FULL_R1_C{i}={k.upper()}:{v}")
-    for i,(k,v) in enumerate(tests.items(),1):lines.append(f"G21_FULL_R2_A{i}={k}:{'PASS' if v else 'FAIL'}")
-    assert len(lines)<=100 and all(re.fullmatch(r"G21_FULL_R[12]_(?:SUMMARY|RECIPE|TIMING|A[0-9]{1,2}|C[0-9]{1,2})=[A-Z0-9_:+,]{1,500}",l) for l in lines)
-    assert re.fullmatch("[a-f0-9]{32}",nonce)
-    (spool/"Receipts"/("g21-full-report-"+nonce+".json")).write_text(json.dumps({"schema":"G21_TRAINING_FULL_REPORT_V1","nonce":nonce,"lines":lines}),encoding="utf-8")
-    print("G21_V35_"+status)
+    owner=pathlib.Path(os.environ["LOCALAPPDATA"])/"TorrentTVVietsub"/"OwnerBridge"
+    sys.path.insert(0,str(owner/"app/poc/p2-aisub"))
+    t=clock()
+    from translator_gateway import preflight_antigravity,_validated_antigravity_alias
+    cli=pathlib.Path(preflight_antigravity())
+    model=_validated_antigravity_alias("gemini-4-hydrogen-low","low")
+    mark("preflight_ms",t)
+    ps=shutil.which("pwsh")
+    if not ps or not cli.is_file() or model!="gemini-4-hydrogen-low":return finish("PREFLIGHT_UNVERIFIED",{})
+    env=dict(os.environ)
+    for k in ("GEMINI_API_KEY","GOOGLE_API_KEY","GOOGLE_GEMINI_BASE_URL","AGY_ADC_AUTH","GOOGLE_CLOUD_PROJECT","GOOGLE_CLOUD_QUOTA_PROJECT"):env.pop(k,None)
+    env["TTV_AGY_CLI"]=str(cli)
+    def cli_probe(flag):
+        cmd="& $env:TTV_AGY_CLI "+flag+"; exit $LASTEXITCODE"
+        return subprocess.run([ps,"-NoProfile","-NonInteractive","-Command",cmd],env=env,cwd=run,capture_output=True,text=True,encoding="utf-8",errors="replace",timeout=30)
+    t=clock();version=cli_probe("--version");mark("version_probe_ms",t)
+    t=clock();helpres=cli_probe("--help");mark("help_uncached_ms",t)
+    helptext=helpres.stdout+"\n"+helpres.stderr
+    if version.returncode!=0 or helpres.returncode!=0 or not re.search(r"(?m)^\s*--?settings(?:[ =\t]|$)",helptext):return finish("CLI_CAPABILITY_UNVERIFIED",{})
+    home=pathlib.Path.home()
+    paths=[home/".gemini"/"antigravity-cli"/"settings.json",home/".gemini"/"config"/"config.json",home/".gemini"/"config"/"mcp_config.json"]
+    before=[digest(p) for p in paths]
+    t=clock()
+    key=hashlib.sha256(json.dumps([str(cli),digest(cli),version.stdout.strip(),before],sort_keys=True).encode()).hexdigest()
+    cache=run/"static-config-cache.json"
+    cfg=read(paths[0]) if paths[0].is_file() else {}
+    if not isinstance(cfg,dict):return finish("CONFIG_UNKNOWN",{})
+    global_servers=read(paths[2]).get("mcpServers",{}) if paths[2].is_file() else {}
+    if not isinstance(global_servers,dict) or "v3-fixture" in global_servers:return finish("GLOBAL_MCP_SCHEMA_OR_CONFLICT",{})
+    timings["global_mcp_count"]=len(global_servers)
+    # Preserve the existing global configuration; restrict this synthetic run to its single fixture tool.
+    if any(not isinstance(k,str) or not re.fullmatch(r"[A-Za-z0-9_-]+",k) for k in global_servers):return finish("GLOBAL_MCP_NAME_UNVERIFIED",{})
+    # Preserve explicit denies/asks; never modify the installed configuration.
+    def render(source,work):
+        obj=copy.deepcopy(source)
+        perms=obj.setdefault("permissions",{})
+        if not isinstance(perms,dict):raise ValueError("PERMISSIONS")
+        for k in ("allow","deny","ask"):
+            vals=perms.get(k,[])
+            if not isinstance(vals,list):raise ValueError("PERMISSIONS")
+            for i,v in enumerate(vals):
+                if isinstance(v,str) and re.fullmatch(r"(?:read_file|write_file)\(\.git[/\\]aios[/\\]?\)",v):
+                    vals[i]=v[:v.index("(")+1]+(work/".git"/"aios").as_posix()+")"
+        if any(isinstance(v,str) and (v=="mcp(*)" or v.startswith("mcp(v3-fixture")) for k in ("deny","ask") for v in perms.get(k,[])):raise ValueError("EXISTING_RESTRICTION")
+        allow=perms.setdefault("allow",[])
+        if "mcp(v3-fixture/read_fixture)" not in allow:allow.append("mcp(v3-fixture/read_fixture)")
+        deny=perms.setdefault("deny",[])
+        for name in global_servers:
+            rule="mcp("+name+"/*)"
+            if rule not in deny:deny.append(rule)
+        obj.pop("agentMode",None)
+        return obj
+    expected=render(cfg,run)
+    write(cache,{"key":key,"template":cfg,"settings_supported":True})
+    mark("cache_build_ms",t)
+    t=clock();cached=read(cache)
+    hit=cached.get("key")==key and cached.get("settings_supported") is True
+    actual=render(cached["template"],run) if hit else None
+    mark("cache_hit_render_ms",t)
+    miss=hashlib.sha256((key+"changed").encode()).hexdigest()!=cached.get("key")
+    if not hit or expected!=actual or not miss:return finish("CACHE_PARITY_FAIL",{})
+    override=run/"session-settings.json";write(override,actual)
+    # Musk (2026) is a query label only, not a claim about an actual release.
+    doc=fixture(1,session="musk-2026-synthetic")
+    doc["query"]={"title":"Musk","year":2026,"synthetic":True}
+    for i,row in enumerate(doc["records"],1):row["label"]="Synthetic sample "+str(i)
+    expected_report=encode_report({"status":"READY","records":project(doc)},doc["session"],1)
+    server_source=r'''import sys,json,pathlib
+base=pathlib.Path(__file__).parent
+doc=json.loads((base/"fixture.json").read_text(encoding="utf-8"))
+def log(group):
+    with (base/"calls.jsonl").open("a",encoding="utf-8") as f:f.write(json.dumps({"group":group})+"\n")
+for line in sys.stdin:
+    q={}
+    try:
+        q=json.loads(line);m=q.get("method");i=q.get("id");a=q.get("params") or {}
+        if m=="initialize":
+            r={"protocolVersion":a.get("protocolVersion","2024-11-05"),"capabilities":{"tools":{}},"serverInfo":{"name":"v3-fixture","version":"1.0"}}
+        elif m=="tools/list":
+            r={"tools":[{"name":"read_fixture","description":"Read synthetic catalog only, by group","inputSchema":{"type":"object","properties":{"group":{"type":"string","enum":["identity","static","dynamic","all"]}},"required":["group"],"additionalProperties":False}}]}
+        elif m=="tools/call" and a.get("name")=="read_fixture":
+            group=(a.get("arguments") or {}).get("group");log(group)
+            if group=="all":
+                result=doc
+                (base/"captured-snapshot.json").write_text(json.dumps(doc,ensure_ascii=False),encoding="utf-8")
+            elif group=="identity":
+                result={k:doc[k] for k in ("session","schema","revision","query")};result["ids"]=[v["id"] for v in doc["records"]]
+            elif group in ("static","dynamic"):
+                fields=("label","unit","category") if group=="static" else ("value","available","revision")
+                result=[{"id":v["id"],**{k:v[k] for k in fields}} for v in doc["records"]]
+            else:raise ValueError("GROUP")
+            r={"content":[{"type":"text","text":json.dumps(result,ensure_ascii=False)}]}
+        elif m=="ping":r={}
+        elif i is None:continue
+        else:
+            print(json.dumps({"jsonrpc":"2.0","id":i,"error":{"code":-32601,"message":"Method not found"}}),flush=True);continue
+        if i is not None:print(json.dumps({"jsonrpc":"2.0","id":i,"result":r}),flush=True)
+    except Exception:
+        if isinstance(q,dict) and q.get("id") is not None:print(json.dumps({"jsonrpc":"2.0","id":q["id"],"error":{"code":-32602,"message":"Invalid fixture request"}}),flush=True)
+'''
+    compile(server_source,"fixture_mcp.py","exec")
+    prompts={
+      "A":"Synthetic fixture benchmark for query Musk (2026), not real film data. Use only v3-fixture/read_fixture. Call exactly once for each group in order: identity, static, dynamic. Join the records by id and return only one JSON object containing schema=V34_SYNTHETIC_REPORT_V1, session and revision from identity, status=READY, records with id,label,unit,category,value,available,revision. Preserve all rows and exact field values. No browsing, other tools or file writes.",
+      "B":"Synthetic fixture benchmark for query Musk (2026), not real film data. Use only v3-fixture/read_fixture exactly once with group=all. Return only SNAPSHOT_RECEIVED after receiving the snapshot. Python will process and serialize it. No browsing, other tools or file writes."
+    }
+    def run_arm(arm):
+        work=run/arm;work.mkdir()
+        write(work/"fixture.json",doc)
+        server=work/"fixture_mcp.py";server.write_text(server_source,encoding="utf-8")
+        agents=work/".agents";agents.mkdir()
+        write(agents/"mcp_config.json",{"mcpServers":{"v3-fixture":{"command":sys.executable,"args":["-I","-B",str(server)]}}})
+        settings=work/"session-settings.json";write(settings,render(cfg,work))
+        prompt=work/"fixture-prompt.txt";prompt.write_text(prompts[arm],encoding="utf-8")
+        session_env=dict(env,TTV_AGY_MODEL=model,TTV_SESSION_SETTINGS=str(settings),TTV_AGY_PROMPT=str(prompt))
+        cmd="$ErrorActionPreference='Stop'; $p=Get-Content -LiteralPath $env:TTV_AGY_PROMPT -Raw; & $env:TTV_AGY_CLI --model $env:TTV_AGY_MODEL --sandbox --settings $env:TTV_SESSION_SETTINGS --output-format stream-json -p $p; exit $LASTEXITCODE"
+        t=clock()
+        first=last=final=None;answer="";outputs=errors=other=0
+        with (work/"agy-stderr.txt").open("w",encoding="utf-8") as err,(work/"agy-stdout.jsonl").open("w",encoding="utf-8") as out:
+            proc=subprocess.Popen([ps,"-NoProfile","-NonInteractive","-Command",cmd],env=session_env,cwd=work,stdout=subprocess.PIPE,stderr=err,text=True,encoding="utf-8",errors="replace",bufsize=1)
+            for line in proc.stdout:
+                ms=round((clock()-t)/1e6);out.write(line);out.flush()
+                try:e=json.loads(line)
+                except ValueError:continue
+                if not isinstance(e,dict):continue
+                st=e.get("step_update") or {}
+                if isinstance(st,dict) and st.get("tool_name"):
+                    if st["tool_name"]=="call_mcp_tool":
+                        if first is None:first=ms
+                        last=ms
+                        info=st.get("tool_info") or {}
+                        if isinstance(info,dict):
+                            params=info.get("parameters") or {}
+                            if isinstance(params,dict) and params.get("ToolName") not in (None,"read_fixture"):other+=1
+                            if "output" in info:outputs+=1
+                            if info.get("error") or st.get("error"):errors+=1
+                    else:other+=1
+                r=e.get("result")
+                if e.get("event")=="result" and isinstance(r,dict) and isinstance(r.get("response"),str):answer=r["response"];final=ms
+            rc=proc.wait()
+        cli_ms=round((clock()-t)/1e6)
+        calls_path=work/"calls.jsonl"
+        groups=[json.loads(l).get("group") for l in calls_path.read_text(encoding="utf-8").splitlines()] if calls_path.is_file() else []
+        report_ok=False;local_us=0
+        try:
+            local_start=clock()
+            if arm=="A":
+                payload=answer.strip()
+                fence=chr(96)*3
+                if payload.startswith(fence):
+                    ls=payload.splitlines()
+                    if ls[-1].strip()!=fence:raise ValueError("FENCE")
+                    payload="\n".join(ls[1:-1])
+                received=json.loads(payload)
+                consume(payload.encode("utf-8"),doc["session"],1)
+                data=encode_report({"status":received["status"],"records":received["records"]},doc["session"],1)
+                expected_groups=["identity","static","dynamic"]
+            else:
+                if answer.strip()!="SNAPSHOT_RECEIVED":raise ValueError("ACK")
+                reader=Reader(work/"captured-snapshot.json")
+                result=deterministic(reader,doc["session"],1)
+                data=encode_report(result,doc["session"],1)
+                expected_groups=["all"]
+                if reader.reads!=1:raise ValueError("READ_COUNT")
+            publish(work/"report.json",data)
+            consume((work/"report.json").read_bytes(),doc["session"],1)
+            report_ok=data==expected_report and groups==expected_groups and outputs==len(expected_groups)
+            local_us=round((clock()-local_start)/1000)
+        except (ValueError,KeyError,TypeError,OSError,AttributeError):
+            report_ok=False
+        (work/"model-report.txt").write_text(answer,encoding="utf-8")
+        return {"cli_ms":cli_ms,"first_ms":first,"last_ms":last,"final_ms":final,"local_us":local_us,"total_ms":round((clock()-t)/1e6),"calls":len(groups),"outputs":outputs,"errors":errors,"other":other,"exit":rc,"parity":int(report_ok),"pass":int(rc==0 and report_ok and errors==0 and other==0)}
+    a=run_arm("A")
+    if a["other"] or a["exit"]!=0:
+        return finish("REFERENCE_UNVERIFIED",{"agy_calls":1,**{"a_"+k:v if v is not None else "UNOBSERVED" for k,v in a.items()}})
+    b=run_arm("B")
+    unchanged=before==[digest(p) for p in paths]
+    status="AGY_FIXTURE_PASS" if a["pass"] and b["pass"] and unchanged else "AGY_FIXTURE_UNVERIFIED"
+    finish(status,{"agy_calls":2,"config_unchanged":int(unchanged),**{"a_"+k:v if v is not None else "UNOBSERVED" for k,v in a.items()},**{"b_"+k:v if v is not None else "UNOBSERVED" for k,v in b.items()}})
 try:main()
 except Exception as e:
-    (run/"fixture-error.txt").write_text(type(e).__name__+":"+str(e),encoding="utf-8")
-    print("G21_V35_LOCAL_ERROR")
+    (run/"profile-error.txt").write_text(type(e).__name__+":"+str(e),encoding="utf-8")
+    finish("LOCAL_ERROR",{"error_kind":type(e).__name__})
 '@
 $f=Join-Path $run 'readout.py'
 [IO.File]::WriteAllText($f,$py,[Text.UTF8Encoding]::new($false))
