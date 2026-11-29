@@ -4,113 +4,176 @@ if($env:GITHUB_ACTIONS -eq 'true' -or -not [Environment]::UserInteractive){throw
 $spool=Join-Path $env:ProgramData 'TorrentTVVietsub\LaptopHostOps'
 $rq=Get-Content -LiteralPath (Join-Path $spool 'Requests\request.json') -Raw | ConvertFrom-Json
 $root=Join-Path $env:LOCALAPPDATA 'TorrentTVVietsub\NativeBrowserTest'
-$run=Join-Path $root ('g21-v4-log-readout-'+$rq.nonce)
+$run=Join-Path $root ('g21-guided-readout-'+$rq.nonce)
 New-Item -ItemType Directory -Path $run -ErrorAction Stop|Out-Null
 $py=@'
-import pathlib,sys,os,json,re,hashlib,subprocess,time,uuid
+import pathlib,sys,json,re,hashlib
 root,spool,run=map(pathlib.Path,sys.argv[1:4])
+source="87de432f56399585d4be9be480fcd7375563d123"
+def read(p,limit=16777216):
+    if not p.is_file() or p.is_symlink() or p.stat().st_size>limit:return ""
+    return p.read_text(encoding="utf-8-sig",errors="replace")
+def obj(p):
+    try:
+        v=json.loads(read(p))
+        return v if isinstance(v,dict) else {}
+    except ValueError:return {}
+prior=[]
+for p in (spool/"History").glob("receipt-*.json"):
+    v=obj(p);n=v.get("nonce","")
+    if v.get("source_commit")!=source or v.get("result")!="SUCCESS" or not re.fullmatch("[a-f0-9]{32}",str(n)):continue
+    q=obj(spool/"History"/("request-"+n+".json"))
+    if q.get("nonce")==n and q.get("source_commit")==source:prior.append(n)
+if len(prior)!=1:print("G21_READOUT_RECEIPT_COUNT_"+str(len(prior)));sys.exit(0)
+d=root/("g21-student-v2-guided-"+prior[0])
+report=obj(d/"BRAIN_HANDOFF.json");result=obj(d/"BRAIN_RESULT.json")
+if report.get("source_commit")!=source or result.get("metrics")!=report or report.get("schema")!="G21_STUDENT_V2_HUMAN_DRAFT":print("G21_DRAFT_BIND_DRIFT");sys.exit(0)
+if report.get("status")!="REPORT_RECEIVED" or report.get("process_state")!="EXITED" or report.get("mcp_outcomes")!=10 or round(report.get("elapsed_seconds",0)*1000)!=118801:print("G21_DRAFT_METRIC_DRIFT");sys.exit(0)
+p=d/"student-prompt.txt"
+if p.is_symlink() or not p.is_file():print("G21_DRAFT_PROMPT_MISSING");sys.exit(0)
+prompt_raw=p.read_bytes()
+if hashlib.sha256(prompt_raw).hexdigest()!=report.get("prompt_sha256"):print("G21_DRAFT_PROMPT_RECEIPT_DRIFT");sys.exit(0)
+normalized=prompt_raw.replace(b"\r\n",b"\n")
+if hashlib.sha256(normalized).hexdigest()!="17b4970a222ad5b741e80a77b2961c9e7a4c4645584317937c689ef8efaf0bf5":print("G21_DRAFT_PROMPT_CONTENT_DRIFT");sys.exit(0)
+raw=read(d/"agy-stdout.jsonl").splitlines()
+ts=[json.loads(x) for x in read(d/"event-arrivals.jsonl").splitlines()]
+if not raw or len(raw)!=len(ts) or any(t.get("ordinal")!=i for i,t in enumerate(ts,1)):print("G21_DRAFT_TRACE_DRIFT");sys.exit(0)
+def page_fields(v):
+    found=[]
+    if isinstance(v,dict):
+        for k,x in v.items():
+            if k.casefold().replace("_","")=="pageid":
+                found.append(str(x) if type(x) is int and 0<=x<=1000000 else "STRING" if isinstance(x,str) else "OTHER")
+            else:found.extend(page_fields(x))
+    elif isinstance(v,list):
+        for x in v:found.extend(page_fields(x))
+    elif isinstance(v,str) and v.lstrip().startswith(("{","[")):
+        try:found.extend(page_fields(json.loads(v)))
+        except ValueError:pass
+    return found
+allowed={"list_pages","select_page","take_snapshot","click","evaluate_script","navigate_page","fill","press_key","wait_for","list_network_requests","get_network_request"}
+def flags(v):
+    return [k for k,p in (("TITLE_YEAR",r"heart of the beast\s*(?:\(\s*2026\s*\)|[-–—,:]\s*2026\b|2026\b)"),("TITLE",r"heart.of.the.beast"),("EXTTO",r"\bext\.to\b"),("ACCESS_BLOCKED",r"access denied|forbidden|captcha|cloudflare challenge"),("NO_MATCH",r"no.match|no results|no matching"),("RESOLUTION",r"\b(?:720p|1080p|2160p|4k)\b"),("SEED",r"\bseeds?\b"),("SIZE",r"\b(?:[0-9]+(?:\.[0-9]+)?\s*(?:gb|mb|gib|mib)|size)\b"),("CODEC",r"\b(?:h[ .]?26[45]|hevc|x26[45]|av1|codec)\b"),("LOCATOR_MENTION",r"magnet:|magnet"),("TOOL_ERROR",r"invalid argument|invalid parameter|validation error|timeout|timed out")) if re.search(p,v,re.I)]
+pending=None; observed=[]; lines=[]; errors=0;events={}; nonmcp={}; invalid=0
+for l,t in zip(raw,ts):
+    try:e=json.loads(l)
+    except ValueError:invalid+=1;continue
+    if not isinstance(e,dict):invalid+=1;continue
+    st=e.get("step_update")
+    kind=e.get("event")
+    kind=kind.upper() if isinstance(kind,str) and kind in ("init","message","result","error","step_update","system","assistant","user") else "OTHER"
+    ev=events.setdefault(kind,[0,t["elapsed_ms"],t["elapsed_ms"]]);ev[0]+=1;ev[2]=t["elapsed_ms"]
+    if not isinstance(st,dict):continue
+    if st.get("tool_name")!="call_mcp_tool":
+        tool=st.get("tool_name")
+        category=tool.upper() if isinstance(tool,str) and tool in ("read_file","write_file","list_files","shell","run_command","list_tools") else "OTHER"
+        ev=nonmcp.setdefault(category,[0,t["elapsed_ms"],t["elapsed_ms"]]);ev[0]+=1;ev[2]=t["elapsed_ms"];continue
+    info=st.get("tool_info") or {}
+    if not isinstance(info,dict):continue
+    p=info.get("parameters") or {};name=p.get("ToolName") if isinstance(p,dict) else None
+    bad=bool(info.get("error") or st.get("error"))
+    if bad or "output" in info:
+        prev=pending or {};name=name or prev.get("name")
+        if name not in allowed:name="other"
+        ids=page_fields(p) or prev.get("ids",[])
+        out=json.dumps(info.get("output",""),ensure_ascii=True)
+        fl=flags(out)
+        if bad:errors+=1
+        observed.append((name,t["elapsed_ms"],bad,ids,fl,prev.get("call_ms"),prev.get("flags",[]),len(out)))
+        pending=None
+    else:pending={"name":name,"ids":page_fields(p),"call_ms":t["elapsed_ms"],"flags":flags(json.dumps(p,ensure_ascii=True))}
+if len(observed)!=10 or errors!=report.get("mcp_errors"):print("G21_DRAFT_OUTCOME_DRIFT");sys.exit(0)
+for i,(name,ms,bad,ids,fl,call,pfl,n) in enumerate(observed,1):
+    lines.append(f"G21_FULL_R1_A{i}=TOOL:{name.upper()},CALL_MS:{call if call is not None else 'UNKNOWN'},OUT_MS:{ms},PAGE_ID:{'+'.join(ids) or 'UNOBSERVED'},ERROR:{int(bad)},INPUT_FLAGS:{'+'.join(pfl) or 'NONE'},OUTPUT_FLAGS:{'+'.join(fl) or 'NONE'},OUTPUT_CHARS:{n}")
+def num(k):
+    x=report.get(k)
+    return x if type(x) is int and x>=0 else "UNKNOWN"
+lines.append(f"G21_FULL_R1_SUMMARY=BOUND:1,STATUS:REPORT_RECEIVED,PROCESS:EXITED,OUTCOMES:10,ERRORS:{errors},FIRST_MCP_MS:{num('first_mcp_ms')},LAST_MCP_MS:{num('last_mcp_ms')},FINAL_MS:{num('final_ms')},TOTAL_MS:118801,REPORT_PRESENT:{int(bool(report.get('report_present')))},AGY_CALLS:0")
+err=read(d/"agy-stderr.txt")
+lines.append("G21_FULL_R1_C1=STDERR_LINES:"+str(len(err.splitlines()))+",TIMEOUT_FLAGS:"+str(sum(bool(re.search(r"timeout|timed out",l,re.I)) for l in err.splitlines()))+",QUOTA_FLAGS:"+str(sum(bool(re.search(r"429|rate.limit|quota",l,re.I)) for l in err.splitlines()))+",EVENT_LINES:"+str(len(raw))+",INVALID_EVENTS:"+str(invalid))
+lines.append("G21_FULL_R1_C2=PENDING_MCP:"+str(int(bool(pending)))+",LAST_EVENT_MS:"+str(ts[-1]["elapsed_ms"])+",PROMPT_HASH_MATCH:1,CRLF_NORMALIZED:"+str(int(prompt_raw!=normalized)))
+if pending:
+    name=pending.get("name")
+    lines.append("G21_FULL_R1_C3=PENDING_TOOL:"+str(name.upper() if name in allowed else "OTHER")+",CALL_MS:"+str(pending["call_ms"]))
+for i,(k,v) in enumerate(sorted(events.items()),4):
+    lines.append(f"G21_FULL_R1_C{i}=EVENT:{k},COUNT:{v[0]},FIRST_MS:{v[1]},LAST_MS:{v[2]}")
+for i,(k,v) in enumerate(sorted(nonmcp.items()),20):
+    lines.append(f"G21_FULL_R1_C{i}=NON_MCP:{k},COUNT:{v[0]},FIRST_MS:{v[1]},LAST_MS:{v[2]}")
+# Inspect only presence/size of known report files; never publish raw model internals or locators.
+for i,name in enumerate(("AGY_REPORT.txt","AGY_REPORT_EARLY.txt","BRAIN_RESULT.json","agy-stdout.jsonl","agy-stderr.txt","event-arrivals.jsonl"),40):
+    p=d/name
+    present=p.is_file() and not p.is_symlink()
+    label=name.upper().replace(".","_").replace("-","_")
+    lines.append(f"G21_FULL_R1_C{i}=FILE:{label},PRESENT:{int(present)},BYTES:{p.stat().st_size if present else 0}")
+# Reconcile prior write side effect; export only counts and whether a file exists in the isolated run.
+write_calls=write_out=write_err=0
+path_candidates=[]
+def collect_paths(v):
+    if isinstance(v,dict):
+        for k,x in v.items():
+            if k.lower().replace("_","") in ("path","filepath","filename","absolutepath","targetpath") and isinstance(x,str):path_candidates.append(x)
+            elif isinstance(x,(list,dict)):collect_paths(x)
+    elif isinstance(v,list):
+        for x in v:collect_paths(x)
+for l in raw:
+    e=json.loads(l)
+    st=e.get("step_update")
+    if not isinstance(st,dict) or st.get("tool_name")!="write_file":continue
+    info=st.get("tool_info") or {}
+    if not isinstance(info,dict):continue
+    if info.get("error") or st.get("error"):write_err+=1
+    elif "output" in info:write_out+=1
+    else:
+        write_calls+=1
+        collect_paths(info.get("parameters") or {})
+inside=outside=exists=0
+for x in set(path_candidates):
+    try:
+        p=pathlib.Path(x)
+        p=(p if p.is_absolute() else d/p).resolve()
+        if not p.is_relative_to(d.resolve()):outside+=1;continue
+        inside+=1
+        if p.is_file() and not p.is_symlink():exists+=1
+    except (OSError,ValueError):continue
+lines.append(f"G21_FULL_R1_C46=WRITE_CALLS:{write_calls},WRITE_OUTPUTS:{write_out},WRITE_ERRORS:{write_err},PATHS_IN_RUN:{inside},PATHS_OUTSIDE_RUN:{outside},FILES_PRESENT:{exists}")
+# Report only non-locator outcome observations from the exact final event.
+answer=result.get("model_report","")
+stored=read(d/"AGY_REPORT.txt")
+early=read(d/"AGY_REPORT_EARLY.txt")
+if not isinstance(answer,str) or not answer or stored!=answer.replace("\r\n","\n") or early!=stored:print("G21_FINAL_REPORT_BIND_DRIFT");sys.exit(0)
+lines.append("G21_FULL_R1_C47=FINAL_REPORT_BOUND:1,REPORT_BYTES:"+str(len(answer.encode("utf-8")))+",FLAGS:"+("+".join(flags(answer)) or "NONE"))
+# Separate model assertions from verified file side effects; no raw release identifiers or paths exported.
+claims=[]
+for label,pattern in (("SELECTED",r"\b(?:selected|chosen|best candidate|selection)\b|(?:đã chọn|ứng viên tốt nhất)"),("SAVED",r"\b(?:saved|written|successfully stored)\b|(?:đã lưu|lưu thành công)"),("FAILED",r"\b(?:failed|unable|could not|not saved|error)\b|(?:không thể|thất bại|chưa lưu)")):
+    if re.search(pattern,answer,re.I):claims.append(label)
+lines.append("G21_FULL_R1_C48=MODEL_CLAIM_FLAGS:"+("+".join(claims) or "NONE"))
+# Emit a full event chronology with safe fixed tool categories, without raw parameters or output text.
+trace_rows=[]
+for i,(l,t) in enumerate(zip(raw,ts),1):
+    try:e=json.loads(l)
+    except ValueError:continue
+    if not isinstance(e,dict):continue
+    st=e.get("step_update") or {}
+    kind=e.get("event","")
+    kind=kind.upper() if kind in ("init","step_update","result","error","message","system","assistant","user") else "OTHER"
+    tool=st.get("tool_name","") if isinstance(st,dict) else ""
+    info=st.get("tool_info") or {} if isinstance(st,dict) else {}
+    if not isinstance(info,dict):info={}
+    if tool=="call_mcp_tool":
+        par=info.get("parameters") or {}
+        tn=par.get("ToolName") if isinstance(par,dict) else None
+        tool=tn if tn in allowed else "call_mcp_tool"
+    tool=tool.upper() if tool in allowed|{"call_mcp_tool","write_file","read_file","list_files","shell","run_command","list_tools"} else "OTHER"
+    phase="ERROR" if info.get("error") or (isinstance(st,dict) and st.get("error")) else "OUTPUT" if "output" in info else "CALL" if info else "EVENT"
+    trace_rows.append(f"{i}:{t['elapsed_ms']}:{kind}:{tool}:{phase}")
+for i in range(0,len(trace_rows),5):
+    lines.append(f"G21_FULL_R2_A{i//5+1}="+",".join(trace_rows[i:i+5]))
+assert len(lines)<=100
+assert all(re.fullmatch(r"G21_FULL_R[12]_(?:SUMMARY|RECIPE|TIMING|A[0-9]{1,2}|C[0-9]{1,2})=[A-Z0-9_:+,]{1,500}",l) for l in lines)
 nonce=sys.argv[4]
-started=time.monotonic()
-def write(p,v): p.write_text(json.dumps(v,ensure_ascii=True,sort_keys=True),encoding="utf-8")
-def finish(status,**extra):
-    lines=["G21_FULL_R1_SUMMARY=STATUS:"+status+",PORT:9556,METADATA_ONLY:1,PRODUCTION_CHANGED:0"]
-    vals={"elapsed_ms":round((time.monotonic()-started)*1000),**extra}
-    for i,(k,v) in enumerate(vals.items(),1):
-        v=str(v).upper()
-        if not re.fullmatch("[A-Z0-9_]{1,180}",v):v="UNOBSERVED"
-        lines.append(f"G21_FULL_R1_C{i}={k.upper()}:{v}")
-    write(run/"V4_LOG_READOUT.json",{"status":status,**vals})
-    write(spool/"Receipts"/("g21-full-report-"+nonce+".json"),{"schema":"G21_TRAINING_FULL_REPORT_V1","nonce":nonce,"lines":lines})
-    print("G21_V4_9556_"+status)
-def read(p):
-    return json.loads(p.read_text(encoding="utf-8-sig"))
-def main():
-    import datetime,collections
-    begin=datetime.datetime(2026,11,29,14,54,20,tzinfo=datetime.timezone.utc).timestamp()
-    end=datetime.datetime(2026,11,29,14,55,58,tzinfo=datetime.timezone.utc).timestamp()
-    prior=[]
-    for p in (spool/"History").glob("request-*.json"):
-        try:
-            req=read(p);n=req.get("nonce","")
-            if req.get("source_commit")!="910e4f89355cad89275dbf4904850931e8f2c65c" or not re.fullmatch("[a-f0-9]{32}",n) or not begin<=req.get("requested_utc_epoch",0)<=end:continue
-            rec=read(spool/"History"/("receipt-"+n+".json"))
-            if rec.get("source_commit")!=req["source_commit"] or rec.get("nonce")!=n or rec.get("result")!="SUCCESS":continue
-            report=read(root/("g21-v4-9556-acceptance-"+n)/"V4_NATIVE_RESULT.json")
-            if report.get("status")=="OBSERVED" and report.get("agy_calls")==1 and report.get("source_sha","").lower()=="fa87456cb9e105769d3e727dbdcbc38716cefdd0" and report.get("outcome")=="MATCH_FOUND" and report.get("elapsed_ms")==82399:prior.append(n)
-        except (OSError,ValueError,TypeError):continue
-    if len(prior)!=1:return finish("PRIOR_RECEIPT_UNVERIFIED",agy_calls=0)
-    cache=root.parent/"subtitle-trials"/"movie-discovery"/".native-v13"
-    matches=[]
-    for p in cache.glob("g2-*/completed.json"):
-        try:
-            if not begin<=p.stat().st_mtime<=end:continue
-            doc=read(p);req=read(p.parent/"request.json")
-            rows=doc.get("results",[])
-            if len(rows)!=1 or doc.get("status")!="COMPLETE" or doc.get("clean_exit") is not True:continue
-            r=rows[0];q=r.get("query",{})
-            if q.get("title")!="Heart of the Beast" or q.get("year")!=2026 or q.get("select_release") or q.get("play"):continue
-            if req.get("source_url")!="https://ext.to/" or doc.get("owner_request_id")!=req.get("owner_request_id") or p.parent.name!="g2-"+doc["owner_request_id"] or r.get("owner_request_id")!=doc["owner_request_id"]:continue
-            if r.get("status")!="MATCH_FOUND" or len(r.get("candidates",[]))!=5 or not re.fullmatch("[a-f0-9]{32}",r.get("turn_request_id","")):continue
-            t=p.parent/r["turn_request_id"]/"agy-stdout.jsonl"
-            if t.is_file() and not t.is_symlink() and 0<t.stat().st_size<=16*1024*1024:matches.append((r,t))
-        except (OSError,ValueError,TypeError,KeyError):continue
-    if len(matches)!=1:return finish("JOURNAL_UNVERIFIED",agy_calls=0,matches=len(matches))
-    row,trace=matches[0]
-    data=trace.read_bytes()
-    records=[json.loads(l) for l in data.decode("utf-8").splitlines() if l.strip()]
-    finals=[];seq=[];pending=None;other=0;events=collections.Counter()
-    allowed={"list_pages","select_page","navigate_page","take_snapshot","click","fill","press_key","wait_for","evaluate_script"}
-    for e in records:
-        if not isinstance(e,dict):continue
-        ev=e.get("event")
-        if isinstance(ev,str) and re.fullmatch("[a-z_]{1,32}",ev):events[ev]+=1
-        st=e.get("step_update")
-        if isinstance(st,dict) and st.get("tool_name"):
-            if st["tool_name"]!="call_mcp_tool":other+=1;continue
-            info=st.get("tool_info") or {}
-            if not isinstance(info,dict):continue
-            p=info.get("parameters")
-            if isinstance(p,dict) and p.get("ToolName"):
-                name=p["ToolName"];args=next((p[k] for k in ("Arguments","arguments","ToolArguments","toolArguments","Args","args","Parameters","parameters") if isinstance(p.get(k),dict)),{})
-                pid=args.get("pageId",p.get("pageId"))
-                pending=(name if name in allowed else "OTHER",type(pid) is int)
-            if "output" in info or info.get("error"):
-                name,numeric=pending or ("UNBOUND",False)
-                out=info.get("output")
-                seq.append((name,int(bool(info.get("error") or st.get("error"))),int(numeric),len(str(out))))
-                pending=None
-        if ev=="result" and isinstance(e.get("result"),dict):
-            f=e["result"].get("response")
-            if isinstance(f,str):finals.append(f.strip())
-    if len(finals)!=1 or len(seq)!=5 or other!=0:return finish("TRACE_COUNTS_UNVERIFIED",agy_calls=0)
-    f=finals[0];fence=re.fullmatch(r"\x60{3}(?:json)?\s*(.*?)\s*\x60{3}",f,re.S)
-    payload=json.loads(fence[1] if fence else f)
-    if payload.get("request_id")!=row["turn_request_id"] or payload.get("status")!=row["status"] or payload.get("candidates")!=row["candidates"]:return finish("FINAL_BINDING_UNVERIFIED",agy_calls=0)
-    # Export only typed summaries, not raw website output, URLs, identifiers or tool arguments.
-    result={"agy_calls":0,"prior_bound":1,"trace_lines":len(records),"trace_bytes":len(data),"final_chars":len(f),"final_count":len(finals),"mcp_outcomes":len(seq),"other_tools":other,"clean_exit":1,"request_bound":1,"order_preserved":1}
-    stderr=trace.parent/"agy-stderr.txt"
-    result["stderr_bytes"]=stderr.stat().st_size if stderr.is_file() else -1
-    for i,(name,error,numeric,chars) in enumerate(seq,1):
-        result["mcp"+str(i)]=name.upper()+"_ERR_"+str(error)+"_NUMPAGE_"+str(numeric)+"_OUTCHARS_"+str(chars)
-    for i,c in enumerate(payload["candidates"],1):
-        if not isinstance(c,dict):return finish("ROW_UNVERIFIED",agy_calls=0)
-        title=c.get("title");year=c.get("year")
-        exact=isinstance(title,str) and " ".join(title.casefold().split())=="heart of the beast" and type(year) is int and year==2026
-        resolution=c.get("resolution");codec=c.get("codec")
-        resolution=resolution.upper() if resolution in ("720p","1080p","2160p") else "NULL"
-        codec=codec if codec in ("H264","H265","AV1","VP9") else "NULL"
-        size=c.get("size_mb");seeds=c.get("seeds")
-        size=str(size) if type(size) is int and 0<=size<=100000000 else "NULL"
-        seeds=str(seeds) if type(seeds) is int and 0<=seeds<=100000000 else "NULL"
-        result["row"+str(i)]="EXACT_"+str(int(exact))+"_RES_"+resolution+"_CODEC_"+codec+"_SIZE_MB_"+size+"_SEEDS_"+seeds
-    result["snapshot_count"]=int((trace.parent/"captured-snapshot.json").exists())
-    finish("V4_TRACE_READ",**result)
-
-try:main()
-except Exception as e:
-    (run/"error.txt").write_text(type(e).__name__+":"+str(e),encoding="utf-8")
-    finish("LOCAL_ERROR",error_kind=type(e).__name__)
-
+assert re.fullmatch("[a-f0-9]{32}",nonce)
+(spool/"Receipts"/("g21-full-report-"+nonce+".json")).write_text(json.dumps({"schema":"G21_TRAINING_FULL_REPORT_V1","nonce":nonce,"lines":lines}),encoding="utf-8")
+print("G21_DRAFT_READOUT_READY")
 '@
 $f=Join-Path $run 'readout.py'
 [IO.File]::WriteAllText($f,$py,[Text.UTF8Encoding]::new($false))
