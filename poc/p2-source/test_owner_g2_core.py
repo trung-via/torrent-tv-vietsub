@@ -13,7 +13,7 @@ import sys
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / 'p2-sub-discovery'))
 
 from agy_owner_warm_session import OwnerAgyWarmSession, WarmSessionError, _source_page
-from owner_g2_discovery import MovieQuery, _metadata, discover_movie_batch, G2BatchReview, TURN_SECONDS, _selected_metadata, _prompt, review_cold_selection, prepare_cold_selection_output, prepare_cold_snapshot_output
+from owner_g2_discovery import MovieQuery, _metadata, discover_movie_batch, G2BatchReview, TURN_SECONDS, _selected_metadata, _prompt, review_cold_selection, prepare_cold_selection_output, prepare_cold_snapshot_output, prepare_cold_captured_output
 
 
 class FakePipe:
@@ -380,6 +380,53 @@ class WarmTests(unittest.TestCase):
                 prepare()
             write("unverified")
             with self.assertRaisesRegex(WarmSessionError, "ACK_INVALID"):
+                prepare()
+
+    def test_cold_capture_producer_artifacts_reach_snapshot_consumer(self):
+        # Local synthetic metadata producer, no media locator or network.
+        import subprocess
+
+        with tempfile.TemporaryDirectory() as d:
+            run = Path(d)
+            request_id = "3" * 32
+            q = MovieQuery("Synthetic licensed fixture", 2026,
+                           select_release=True, media_authorized=True)
+            payload = {"request_id": request_id, "status": "MATCH_FOUND",
+                       "candidates": [{"title": q.title, "year": q.year,
+                                       "resolution": "1080p", "size_mb": 8000,
+                                       "seeds": 5}]}
+            # Stand-in for the capture writer, launched as a real child process.
+            # The reader receives its observed exit code, not a model claim.
+            producer = (
+                "import json, pathlib, sys\n"
+                "root=pathlib.Path(sys.argv[1])\n"
+                "(root/'captured-snapshot.json').write_text(sys.argv[2], encoding='utf-8')\n"
+                "(root/'agy-stdout.jsonl').write_text(json.dumps("
+                "{'event':'result','result':{'response':'SNAPSHOT_RECEIVED'}}), encoding='utf-8')\n"
+            )
+            proc = subprocess.run([sys.executable, "-I", "-c", producer,
+                                   str(run), json.dumps(payload)], check=False)
+            def prepare(**kw):
+                return prepare_cold_captured_output(
+                    run, q, request_id,
+                    **{"source_url": "https://example.org", "authorized_source": True,
+                       "process_exit_code": proc.returncode, **kw})
+            review, output = prepare()
+            self.assertEqual(review["status"], "SELECTED_LOCATOR_UNVERIFIED")
+            self.assertEqual(review["candidates"][0]["title"], q.title)
+            self.assertIsNone(output)
+            self.assertEqual(list(run.glob("*.selected.json")), [])
+            with self.assertRaisesRegex(WarmSessionError, "PROCESS_UNVERIFIED"):
+                prepare(process_exit_code=1)
+            capture = run / "captured-snapshot.json"
+            capture.write_text(json.dumps(dict(payload, request_id="other")), encoding="utf-8")
+            with self.assertRaisesRegex(WarmSessionError, "REQUEST_MISMATCH"):
+                prepare()
+            capture.unlink()
+            with self.assertRaisesRegex(WarmSessionError, "CAPTURE_INVALID"):
+                prepare()
+            capture.write_text("{", encoding="utf-8")
+            with self.assertRaisesRegex(WarmSessionError, "CAPTURE_INVALID"):
                 prepare()
 
     def test_metadata_exact_identity_soft_size_and_resolution(self):
