@@ -13,7 +13,7 @@ import sys
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / 'p2-sub-discovery'))
 
 from agy_owner_warm_session import OwnerAgyWarmSession, WarmSessionError, _source_page
-from owner_g2_discovery import MovieQuery, _metadata, discover_movie_batch, G2BatchReview, TURN_SECONDS, _selected_metadata, _prompt, review_cold_selection
+from owner_g2_discovery import MovieQuery, _metadata, discover_movie_batch, G2BatchReview, TURN_SECONDS, _selected_metadata, _prompt, review_cold_selection, prepare_cold_selection_output
 
 
 class FakePipe:
@@ -245,6 +245,81 @@ class WarmTests(unittest.TestCase):
             write(duplicate=True)
             with self.assertRaisesRegex(WarmSessionError, "FINAL_AMBIGUOUS"):
                 review()
+
+    def test_cold_output_consumed_by_existing_g22_reader_offline(self):
+        # Invented fixture only. Exercise the real reader with a fake transport.
+        from owner_movie_handoff import handoff_private_request
+
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            trace = root / "cold.jsonl"
+            request_id = "1" * 32
+            q = MovieQuery("Synthetic licensed fixture", 2026,
+                           select_release=True, media_authorized=True)
+            row = {"title": q.title, "year": 2026, "resolution": "1080p",
+                   "size_mb": 8000, "seeds": 5, "release_name": "Fixture",
+                   "link": "magnet:?xt=urn:btih:" + "a" * 40}
+
+            def write(status="MATCH_FOUND"):
+                payload = {"request_id": request_id, "status": status,
+                           "candidates": [row], "selected": row}
+                def event(info):
+                    return {"step_update": {"tool_name": "call_mcp_tool", "tool_info": info}}
+                events = [
+                    event({"parameters": {"ToolName": "list_pages", "ServerName": "ttv-browser"}}),
+                    event({"output": "1: https://example.org/fixture"}),
+                    event({"parameters": {"ToolName": "evaluate_script",
+                                          "ServerName": "ttv-browser",
+                                          "Arguments": {"pageId": 1}}}),
+                    event({"output": json.dumps([row])}),
+                    {"event": "result", "result": {"response": json.dumps(payload)}},
+                ]
+                trace.write_text("\n".join(json.dumps(e) for e in events), encoding="utf-8")
+
+            def prepare(**kw):
+                return prepare_cold_selection_output(
+                    trace, q, request_id,
+                    **{"source_url": "https://example.org", "authorized_source": True,
+                       "process_state": "EXITED", **kw})
+
+            write()
+            review, data = prepare()
+            self.assertEqual(review["status"], "SELECTION_READY")
+            self.assertEqual(data, prepare()[1])
+            payload = json.loads(data)
+            self.assertEqual(payload["selection"], review["selection"])
+            self.assertFalse(payload["play"])
+            self.assertEqual(payload["request_id"], request_id)
+            self.assertEqual(list(root.glob("*.selected.json")), [])
+
+            # Test-owned temporary directory only. Existing G2.2 consumer reads
+            # the exact bytes produced by the adapter, with no network or add.
+            (root / ("g2-" + request_id + ".selected.json")).write_bytes(data)
+            def post(body, timeout):
+                if body["action"] == "list":
+                    return [{"hash": "a" * 40}]
+                if body["action"] == "get":
+                    return {"hash": "a" * 40,
+                            "file_stats": [{"id": 1, "path": "fixture.mp4"}]}
+                self.fail("unexpected media action")
+            transport = Mock(side_effect=post)
+            self.assertEqual(handoff_private_request(root, request_id, post=transport),
+                             "LIBRARY_READY")
+            self.assertEqual([c.args[0]["action"] for c in transport.call_args_list],
+                             ["list", "get"])
+            receipt = json.loads((root / ("g2-" + request_id + ".library.json")).read_bytes())
+            self.assertFalse(receipt["play"])
+            self.assertEqual(receipt["file_id"], 1)
+            for status in ("NO_MATCH", "ACCESS_BLOCKED", "UNKNOWN"):
+                write(status)
+                review, data = prepare()
+                self.assertEqual(review["status"], status)
+                self.assertIsNone(data)
+            write()
+            with self.assertRaisesRegex(ValueError, "AUTHORITY_REQUIRED"):
+                prepare(authorized_source=False)
+            with self.assertRaisesRegex(WarmSessionError, "PROCESS_UNVERIFIED"):
+                prepare(process_state="TIMEOUT")
 
     def test_metadata_exact_identity_soft_size_and_resolution(self):
         q = MovieQuery("Example", 2026)
