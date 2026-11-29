@@ -4,7 +4,7 @@ if($env:GITHUB_ACTIONS -eq 'true' -or -not [Environment]::UserInteractive){throw
 $spool=Join-Path $env:ProgramData 'TorrentTVVietsub\LaptopHostOps'
 $rq=Get-Content -LiteralPath (Join-Path $spool 'Requests\request.json') -Raw | ConvertFrom-Json
 $root=Join-Path $env:LOCALAPPDATA 'TorrentTVVietsub\NativeBrowserTest'
-$run=Join-Path $root ('g21-v3-startup-control-'+$rq.nonce)
+$run=Join-Path $root ('g21-v3-startup-filter-'+$rq.nonce)
 New-Item -ItemType Directory -Path $run -ErrorAction Stop|Out-Null
 $py=@'
 import pathlib,sys,os,json,re,hashlib,subprocess,shutil,time,statistics,copy
@@ -47,6 +47,11 @@ def main():
     t=clock();helpres=cli_probe("--help");mark("help_uncached_ms",t)
     helptext=helpres.stdout+"\n"+helpres.stderr
     if version.returncode!=0 or helpres.returncode!=0 or not re.search(r"(?m)^\s*--?settings(?:[ =\t]|$)",helptext):return finish("CLI_CAPABILITY_UNVERIFIED",{})
+    (run/"cli-help.txt").write_text(helptext,encoding="utf-8")
+    mcpflags=sorted(set(re.findall(r"(?m)^\s*(?:-\w,\s*)?(--[a-z][a-z0-9-]*mcp[a-z0-9-]*|--mcp[a-z0-9-]*)(?=[ =,\t]|$)",helptext,re.I)))
+    timings["documented_mcp_flags"]="+".join(x[2:].replace("-","_").upper() for x in mcpflags) or "NONE"
+    if "--allowed-mcp-server-names" not in mcpflags:return finish("CLI_MCP_FILTER_NOT_DOCUMENTED",{})
+    timings["cli_filter_requested"]=1
     home=pathlib.Path.home()
     paths=[home/".gemini"/"antigravity-cli"/"settings.json",home/".gemini"/"config"/"config.json",home/".gemini"/"config"/"mcp_config.json"]
     before=[digest(p) for p in paths]
@@ -90,34 +95,7 @@ def main():
     miss=hashlib.sha256((key+"changed").encode()).hexdigest()!=cached.get("key")
     if not hit or expected!=actual or not miss:return finish("CACHE_PARITY_FAIL",{})
     override=run/"session-settings.json";write(override,actual)
-    # Compare package launcher with exact local entry point, offline help only; no browser connection or install.
-    npm=shutil.which("npm.cmd") or shutil.which("npm")
-    node=shutil.which("node")
-    adapter="UNOBSERVED"
-    if npm and node:
-        try:
-            def shell(command):
-                return subprocess.run([ps,"-NoProfile","-NonInteractive","-Command",command],cwd=run,env=env,capture_output=True,text=True,encoding="utf-8",errors="replace",timeout=30)
-            t=clock();p=shell("npm config get cache");mark("npm_cache_lookup_ms",t)
-            cache_root=pathlib.Path(p.stdout.strip()) if p.returncode==0 and p.stdout.strip() else None
-            candidates=[]
-            if cache_root and cache_root.is_absolute() and (cache_root/"_npx").is_dir():
-                for pkg in (cache_root/"_npx").glob("*/node_modules/chrome-devtools-mcp/package.json"):
-                    try:
-                        q=read(pkg)
-                        if q.get("name")!="chrome-devtools-mcp" or q.get("version")!="1.14.0":continue
-                        b=q.get("bin");b=b.get("chrome-devtools-mcp") if isinstance(b,dict) else b
-                        if not isinstance(b,str):continue
-                        entry=(pkg.parent/b).resolve()
-                        if entry.is_relative_to(pkg.parent.resolve()) and entry.is_file():candidates.append(entry)
-                    except (ValueError,OSError,TypeError):continue
-            if len(candidates)==1:
-                env["TTV_ADAPTER_ENTRY"]=str(candidates[0]);env["TTV_NODE"]=node
-                t=clock();a=shell("npm exec --offline --yes --package=chrome-devtools-mcp@1.14.0 -- chrome-devtools-mcp --help");mark("adapter_package_help_ms",t)
-                t=clock();b=shell("& $env:TTV_NODE $env:TTV_ADAPTER_ENTRY --help; exit $LASTEXITCODE");mark("adapter_direct_help_ms",t)
-                adapter="HELP_PARITY" if a.returncode==b.returncode==0 and a.stdout.strip()==b.stdout.strip() and a.stdout.strip() else "HELP_UNVERIFIED"
-            else:adapter="LOCAL_ENTRY_MISSING_OR_AMBIGUOUS"
-        except (subprocess.TimeoutExpired,OSError,ValueError):adapter="PROBE_UNVERIFIED"
+    adapter="NOT_REPEATED"
     # Synthetic stdio MCP server: timestamps allow actual startup/initialize/list/call separation.
     server=run/"fixture_mcp.py"
     server.write_text('''import sys,json,time,pathlib
@@ -147,7 +125,7 @@ for line in sys.stdin:
     prompt=run/"fixture-prompt.txt"
     prompt.write_text("Return the literal text FIXTURE_VALUE=42. Do not call any tools.",encoding="utf-8")
     env.update(TTV_AGY_MODEL=model,TTV_SESSION_SETTINGS=str(override),TTV_AGY_PROMPT=str(prompt))
-    cmd="$ErrorActionPreference='Stop'; $p=Get-Content -LiteralPath $env:TTV_AGY_PROMPT -Raw; & $env:TTV_AGY_CLI --model $env:TTV_AGY_MODEL --sandbox --settings $env:TTV_SESSION_SETTINGS --output-format stream-json -p $p; exit $LASTEXITCODE"
+    cmd="$ErrorActionPreference='Stop'; $p=Get-Content -LiteralPath $env:TTV_AGY_PROMPT -Raw; & $env:TTV_AGY_CLI --model $env:TTV_AGY_MODEL --sandbox --settings $env:TTV_SESSION_SETTINGS --output-format stream-json --allowed-mcp-server-names v3-fixture -p $p; exit $LASTEXITCODE"
     mark("pre_cli_total_ms",started)
     t=clock();wall=time.time_ns()
     init=first=last=final=None;answer="";tool_calls=tool_errors=0;other_tools=0
@@ -185,7 +163,7 @@ for line in sys.stdin:
     unchanged=before==[digest(p) for p in paths]
     count=sum(v.get("stage")=="tools_call" for v in ev)
     ok=rc==0 and count==0 and tool_calls==0 and first is None and tool_errors==0 and other_tools==0 and answer.strip()=="FIXTURE_VALUE=42" and unchanged
-    finish("NO_TOOL_CONTROL_PASS" if ok else "NO_TOOL_CONTROL_UNVERIFIED",{"agy_calls":1,"cache_hit":int(hit),"cache_parity":int(actual==expected),"changed_key_miss":int(miss),"adapter":adapter,"fixture_calls":count,"mcp_outputs":tool_calls,"mcp_errors":tool_errors,"other_tools":other_tools,"config_unchanged":int(unchanged),"exit_code":rc,"final_value_match":int("FIXTURE_VALUE=42" in answer)})
+    finish("FILTERED_CONTROL_PASS" if ok else "FILTERED_CONTROL_UNVERIFIED",{"agy_calls":1,"cache_hit":int(hit),"cache_parity":int(actual==expected),"changed_key_miss":int(miss),"adapter":adapter,"fixture_calls":count,"mcp_outputs":tool_calls,"mcp_errors":tool_errors,"other_tools":other_tools,"config_unchanged":int(unchanged),"exit_code":rc,"final_value_match":int("FIXTURE_VALUE=42" in answer)})
 try:main()
 except Exception as e:
     (run/"profile-error.txt").write_text(type(e).__name__+":"+str(e),encoding="utf-8")
