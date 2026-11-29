@@ -1,18 +1,18 @@
 # Torrent TV Vietsub — Brain PASS → trusted PR auto-merge (Issue #42)
 
-**Decision date:** 2026-11-05; scoped CI amendment approved 2026-11-27. **Owner:** Torrent TV Vietsub, not AI Commerce or AIOS. **Repository:** `trung-via/torrent-tv-vietsub` (GitHub currently reports PUBLIC). **Authority:** the Human standing authorization recorded in [Issue #42](https://github.com/trung-via/torrent-tv-vietsub/issues/42). This supersedes the older per-PR Human merge approval step only for GitHub source PR merges meeting every gate.
+**Decision date:** 2026-11-05; scoped CI amendment approved 2026-11-27; same-session Brain review amendment approved 2026-11-29. **Owner:** Torrent TV Vietsub, not AI Commerce or AIOS. **Repository:** `trung-via/torrent-tv-vietsub` (GitHub currently reports PUBLIC). **Authority:** the Human standing authorization recorded in [Issue #42](https://github.com/trung-via/torrent-tv-vietsub/issues/42). This supersedes the older per-PR Human merge approval step only for GitHub source PR merges meeting every gate.
 
 ## Decision and scope
 
-`ENGINEERING_CANDIDATE → Independent Torrent TV Brain review → PASS → automatic PR merge without another Human question`.
+`ENGINEERING_CANDIDATE → Torrent TV Brain review → PASS → automatic PR merge without another Human question`.
 
 This is **not** approval for a new APK install, ADB/Windows/TorrServer change, runner or firewall update, release/signing, publishing, media/rights change or broad service/credential access. G0/G1/G2/G3/G4 have separate acceptance scopes. A passing unit test or a completed workflow is not itself an actual Redmi/TorrServer acceptance receipt.
 
-Brain must review exact HEAD, exact base/main, changed files, relevant contracts/ADRs, required tests and observed evidence; UNKNOWN/FAIL/HOLD never generates PASS. Do not replay old PASS after source or base drift. Human retains product direction and explicitly privileged host/media actions.
+Under the [2026-11-29 Human amendment](https://github.com/trung-via/torrent-tv-vietsub/issues/42#issuecomment-7250724412), the Brain that implements or fixes a PR may review it in the same chat/session. No separate reviewer, fresh chat or independence gate is required. CI alone does not constitute Brain PASS. Brain must review exact HEAD, exact base/main, changed files, relevant contracts/ADRs, required tests and observed evidence; UNKNOWN/FAIL/HOLD never generates PASS. Do not replay old PASS after source or base drift. Human retains product direction and explicitly privileged host/media actions.
 
 ## Two-part exact authorization (ChatGPT Brain ↔ GitHub)
 
-The *canonical* Brain product acceptance is a four-line **PR Conversation comment**, authored via the authenticated GitHub account **after** an independent Brain review. Replace placeholders with live exact values; no header, footer or code fence:
+The *canonical* Brain product acceptance is a four-line **PR Conversation comment**, authored via the authenticated GitHub account **after** a genuine Brain review. Replace placeholders with live exact values; no header, footer or code fence:
 
 ```text
 TORRENT_TV_BRAIN_REVIEW_PASS_V1
@@ -25,7 +25,7 @@ For rejection/revocation, the same four-line structure starts with `TORRENT_TV_B
 
 The default-branch workflow `.github/workflows/torrent-tv-brain-auto-merge.yml` listens only to `pull_request_review: submitted` and checks GitHub Owner identity `trung-via`. It checks the event review and re-fetches the saved review, canonical owner Conversation verdict, PR metadata, changed files, latest main, all available CI results and mergeability. It executes only the trusted **main** copy of `.github/scripts/tv_brain_merge.py`; it never checks out or executes PR-head code using a write token. All permission and GitHub API errors fail closed. The merge API binds to the exact HEAD SHA, and the workflow independently reads back `merged` and merge commit SHA.
 
-**Important trust limit:** GitHub Owner authentication does not cryptographically identify a particular Brain model/session. A real independent Brain review in ChatGPT must occur before publishing the canonical PASS; GitHub checks the owner's exact signed account action and document content, not the model's inner reasoning.
+**Important trust limit:** GitHub Owner authentication does not cryptographically identify a particular Brain model/session. A genuine Brain review in ChatGPT (including in the same engineering session) must occur before publishing the canonical PASS; GitHub checks the owner's exact signed account action and document content, not the model's inner reasoning.
 
 ## Fail-closed gates
 
@@ -42,7 +42,7 @@ The default-branch workflow `.github/workflows/torrent-tv-brain-auto-merge.yml` 
 
 The policy contains regression tests and two separate workflows: a hosted read-only `pull_request` policy-test job, and the privileged owner review-wake workflow. A green *policy* test proves the gate logic under mocks only. It does not prove a real GitHub merge, Android build, actual Brain identity or media runtime.
 
-The new merge workflow cannot accept live events until its reviewed code lands on `main`. The bootstrap PR and a repair of a broken merge gate must be independently reviewed, pass applicable CI, and be merged with existing authenticated repository tools under the Human standing authorization if the old gate cannot execute the repair; do not claim self-activation. After merge, validate the first permitted PR with exact review/check/merge receipt and independent GitHub main readback before labeling `LIVE_AUTO_MERGE_VERIFIED`.
+The new merge workflow cannot accept live events until its reviewed code lands on `main`. The bootstrap PR and a repair of a broken merge gate must be reviewed by Brain, pass applicable CI, and be merged with existing authenticated repository tools under the Human standing authorization if the old gate cannot execute the repair; do not claim self-activation. After merge, validate the first permitted PR with exact review/check/merge receipt and independent GitHub main readback before labeling `LIVE_AUTO_MERGE_VERIFIED`.
 
 A previous Owner HOLD, head/base drift, failed or absent required CI, or changed default-branch workflow causes a safe HOLD. Emergency rollback: revert or disable the exact main auto-merge workflow via a separately reviewed PR (or authorized GitHub settings change); it has no persistent Windows/TV services to stop. Never retry an ambiguous merge effect without fetching the actual PR merged state first.
 
