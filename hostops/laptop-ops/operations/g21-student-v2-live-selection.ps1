@@ -136,7 +136,7 @@ def probe():
     else:target=site[0]
     if not target.get("id"):return "G21_STUDENT_TASK_TAB_UNVERIFIED"
     # Live permitted-release selection benchmark, no acquisition or playback.
-    prompt="""You are Hydrogen Low, G2.1 Student Cold Recipe V2, live selection training. Target Heart of the Beast (2026). Use only the existing ttv-browser MCP 9555 EXT.TO task page. Retain trained recipe: list_pages, select_page with exact numeric pageId, pass SAME explicit numeric pageId to every page-specific call. Prefer compact fresh read-only DOM extraction; use ordinary visible catalog query only if needed; no exhaustive search. Read public title/year first. Compare actual visible release rows only for releases permitted for distribution/use in this task; if authorization is unclear, report title/year only with status UNKNOWN, candidates empty and reason RIGHTS_UNVERIFIED. Do not assume a site name proves rights. Never collect links, magnets, hashes, download options, or access restricted content. No login, challenge solving, bypass, other sites, shell, downloads, torrent add, or playback. Stop on access restriction, no retry. For permitted rows extract compact JSON directly from visible DOM, with title, year, release_name, resolution (720p/1080p/2160p or null), seeds (integer or null), size_mb (integer decimal MB or null), codec (string or null). Do not fabricate or infer missing fields. Choose one best available exact title/year candidate: 1080p and 2160p equally preferred, higher known observed seeds, soft 5000-12000 MB, then nearest requested 1080p (lower on equal distance), no requested codec. Other resolutions and out-of-range sizes are not disqualifying. Return compact JSON with status MATCH_FOUND|NO_MATCH|ACCESS_BLOCKED|TOOL_UNAVAILABLE|UNKNOWN, candidates (same observed row objects), selected_release_name (exact observed release label or null), recipe_codes, observations. No guessed data, no synthetic rows. Finish immediately after sufficient evidence."""
+    prompt="""You are Hydrogen Low, G2.1 Student Cold Recipe V2. This is read-only public metadata ranking training, not release acquisition or approval for playback. Target Heart of the Beast (2026). Use only the existing ttv-browser MCP 9555 EXT.TO task page. Preserve the trained recipe: list_pages, select_page with exact numeric pageId; pass the SAME explicit numeric pageId to every page-specific call. Prefer compact fresh read-only DOM extraction; if needed use ordinary visible public catalog search with minimum necessary calls. Stop on access restriction; no retries, login, bypass, other sites, private tabs, shell, download, torrent add, playback. Read only publicly visible movie title/year and non-locator technical metadata; never retrieve release filenames, identifiers, links, magnets, hashes or download options. For the ranking exercise, label each compared visible row with a temporary ordinal row_id (ROW_1, ROW_2, etc.), not a site identifier. Extract directly from DOM compact JSON containing row_id, title, year, resolution (720p/1080p/2160p or null), seeds (nonnegative integer or null), size_mb (integer decimal MB or null), codec (string or null); unknown fields stay null. Do not fabricate. Select exactly one best metadata row among observed exact-title/year rows: 1080p and 2160p equally preferred; higher known seed count; soft 5000-12000 MB; then nearest requested 1080p (lower on tie). Other resolutions and sizes are not disqualifying. No separate rights-evidence field or documentary rights verification task; the exercise does not establish rights or authorize acquisition. Return compact JSON with status MATCH_FOUND|NO_MATCH|ACCESS_BLOCKED|TOOL_UNAVAILABLE|UNKNOWN, candidates (compared observed metadata rows), selected_row_id (one temporary ordinal or null), recipe_codes, observations (short metadata-only summary). MATCH_FOUND requires a real observed candidate; no synthetic rows. Finish immediately when evidence is sufficient."""
     (run/"student-prompt.txt").write_text(prompt,encoding="utf-8")
     env["TTV_AGY_PROMPT"]=str(run/"student-prompt.txt")
     cmd="$ErrorActionPreference='Stop'; $p=Get-Content -LiteralPath $env:TTV_AGY_PROMPT -Raw; & $env:TTV_AGY_CLI --model $env:TTV_AGY_MODEL --sandbox --settings $env:TTV_SESSION_SETTINGS --output-format stream-json -p $p; exit $LASTEXITCODE"
@@ -236,7 +236,7 @@ def probe():
         if not isinstance(c,dict):return False
         title=str(c.get("title","")).strip()
         return bool(re.fullmatch(r"heart of the beast(?:\s*\(2026\))?",title,re.I)) and (str(c.get("year",""))=="2026" or "(2026)" in title)
-    fields=("title","year","release_name","resolution","seeds","size_mb","codec")
+    fields=("row_id","title","year","resolution","seeds","size_mb","codec")
     def signature(c):
         if not isinstance(c,dict) or not all(k in c for k in fields):return None
         return json.dumps([c[k] for k in fields],ensure_ascii=True,sort_keys=True)
@@ -270,15 +270,15 @@ def probe():
         info=st.get("tool_info") or {}
         if isinstance(info,dict) and not info.get("error") and not st.get("error") and "output" in info:
             collect(info["output"])
-    eligible=[c for c in rows if exact(c) and signature(c) is not None and isinstance(c.get("release_name"),str) and c["release_name"].strip()]
-    selected=[c for c in eligible if c["release_name"]==final.get("selected_release_name")]
+    eligible=[c for c in rows if exact(c) and signature(c) is not None and isinstance(c.get("row_id"),str) and bool(re.fullmatch(r"ROW_[1-9][0-9]*",c["row_id"]))]
+    selected=[c for c in eligible if c["row_id"]==final.get("selected_row_id")]
     rank_match=bool(len(selected)==1 and rank(selected[0])==max(map(rank,eligible)))
     bound=[c for c in eligible if signature(c) in observed]
     all_bound=bool(eligible and len(bound)==len(eligible))
     selected_bound=bool(len(selected)==1 and signature(selected[0]) in observed)
     # Do not promote self-reported permission to independently verified rights.
-    assessment="OBSERVED_RANK_MATCH" if status=="MATCH_FOUND" and process_state=="EXITED" and rank_match and all_bound else "UNVERIFIED"
-    report.update({"schema":"G21_STUDENT_V2_LIVE_SELECTION","assessment":assessment,"exact_title_year_count":sum(map(exact,rows)),"eligible_reported_count":len(eligible),"observed_row_count":len(bound),"rank_match":rank_match,"selected_row_bound":selected_bound,"rights_independently_verified":False})
+    assessment="OBSERVED_METADATA_RANK_MATCH" if status=="MATCH_FOUND" and process_state=="EXITED" and rank_match and all_bound else "UNVERIFIED"
+    report.update({"scope":"PUBLIC_METADATA_RANK_ONLY","schema":"G21_STUDENT_V2_LIVE_SELECTION","assessment":assessment,"exact_title_year_count":sum(map(exact,rows)),"eligible_reported_count":len(eligible),"observed_row_count":len(bound),"rank_match":rank_match,"selected_row_bound":selected_bound,"rights_independently_verified":False})
     write(run/"BRAIN_HANDOFF.json",report)
     write(run/"BRAIN_RESULT.json",{"metrics":report,"model_final":final})
     write(spool/("g21-student-v2-"+nonce+".json"),report)
