@@ -311,6 +311,67 @@ def _selected_metadata(payload, query, request_id, source_host, trace):
     return meta
 
 
+
+def review_cold_selection(trace, query, request_id, *, source_url,
+                          authorized_source, process_state):
+    """Offline consumer for one completed, authorized cold discovery receipt.
+
+    The trusted Owner supplies authority and the independently observed process
+    state. Never call a provider or playback here. Return the existing selector
+    result privately; its metadata is model-reported, not measured throughput.
+    """
+    query = _query(query)
+    if (authorized_source is not True or not query.select_release
+            or query.media_authorized is not True or query.play):
+        raise ValueError("G2_COLD_SELECTION_AUTHORITY_REQUIRED")
+    source_host = _source(source_url)
+    if process_state != "EXITED":
+        raise WarmSessionError("G2_COLD_PROCESS_UNVERIFIED")
+    trace = Path(trace)
+    if not trace.is_file() or trace.is_symlink() or trace.stat().st_size > 16 * 1024 * 1024:
+        raise WarmSessionError("G2_COLD_TRACE_INVALID")
+    finals = []
+    with trace.open(encoding="utf-8") as stream:
+        for line in stream:
+            try:
+                event = json.loads(line)
+            except ValueError as exc:
+                raise WarmSessionError("G2_COLD_TRACE_INVALID") from exc
+            if not isinstance(event, dict) or event.get("event") != "result":
+                continue
+            result = event.get("result")
+            response = result.get("response") if isinstance(result, dict) else None
+            if not isinstance(response, str):
+                raise WarmSessionError("G2_COLD_FINAL_INVALID")
+            # The selection contract requests a compact JSON object, not prose.
+            try:
+                payload = json.loads(response)
+            except ValueError as exc:
+                raise WarmSessionError("G2_COLD_FINAL_INVALID") from exc
+            if not isinstance(payload, dict):
+                raise WarmSessionError("G2_COLD_FINAL_INVALID")
+            finals.append(payload)
+    if len(finals) != 1:
+        raise WarmSessionError("G2_COLD_FINAL_AMBIGUOUS")
+    payload = finals[0]
+    # A contradictory NO_MATCH is not authority to select a release.
+    if payload.get("status") != "MATCH_FOUND":
+        return _metadata(payload, query, request_id)
+    result = _selected_metadata(payload, query, request_id, source_host, trace)
+    picked = payload.get("selected")
+    nomination = picked.get("release_name") if isinstance(picked, dict) else None
+    # Internal comparison only; do not publish release names or locators.
+    result["cold_review"] = {
+        "reported_count": len(payload["candidates"]),
+        "exact_identity_count": len(result["candidates"]),
+        "model_nomination_matches_owner": (
+            isinstance(nomination, str) and nomination == result.get("release_name")
+            if result.get("status") == "SELECTION_READY" else None
+        ),
+    }
+    return result
+
+
 def _prompt(query, source_url, request_id):
     if query.select_release:
         return (
