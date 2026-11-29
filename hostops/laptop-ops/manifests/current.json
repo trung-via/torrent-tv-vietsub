@@ -3,7 +3,7 @@
   "operation": "agy-native-browser-readout-1124",
   "category": "owner-maintenance",
   "risk": "ROUTINE",
-  "script_path": "hostops/laptop-ops/operations/g21-skill-native-fixture.ps1",
-  "script_sha256": "3d36e24e6da2bfcf9c08f33d8a549dee2ef86405fe873107a03f61bd7bcd9bf6",
+  "script_path": "hostops/laptop-ops/operations/g21-skill-workspace-stage.ps1",
+  "script_sha256": "b01ebb7cb5d54f91854a7c2212733f434660566373de20d2f029ba4da8459861",
   "arguments": []
 }
