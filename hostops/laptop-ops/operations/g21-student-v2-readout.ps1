@@ -4,12 +4,12 @@ if($env:GITHUB_ACTIONS -eq 'true' -or -not [Environment]::UserInteractive){throw
 $spool=Join-Path $env:ProgramData 'TorrentTVVietsub\LaptopHostOps'
 $rq=Get-Content -LiteralPath (Join-Path $spool 'Requests\request.json') -Raw | ConvertFrom-Json
 $root=Join-Path $env:LOCALAPPDATA 'TorrentTVVietsub\NativeBrowserTest'
-$run=Join-Path $root ('g21-extto-optimized-readout-'+$rq.nonce)
+$run=Join-Path $root ('g21-extto-clayface-readout-'+$rq.nonce)
 New-Item -ItemType Directory -Path $run -ErrorAction Stop|Out-Null
 $py=@'
 import pathlib,sys,json,re
 root,spool,run=map(pathlib.Path,sys.argv[1:4])
-source="47e866849a6285671812df0a9984fb5a598d9f3c"
+source="2bc7359018e24a07b3d973baabb7f789c4a154a8"
 def read(p,limit=16777216):
     if not p.is_file() or p.is_symlink() or p.stat().st_size>limit:return ""
     return p.read_text(encoding="utf-8-sig",errors="replace")
@@ -25,7 +25,7 @@ for p in (spool/"History").glob("receipt-*.json"):
     q=obj(spool/"History"/("request-"+n+".json"))
     if q.get("nonce")==n and q.get("source_commit")==source:prior.append((q.get("requested_utc_epoch",0),n))
 if len(prior)!=1:print("G21_READOUT_RECEIPT_COUNT_"+str(len(prior)));sys.exit(0)
-# Read only the completed optimized Wicker 2026 metadata benchmark.
+# Read only the completed optimized Clayface 2026 metadata benchmark.
 n=prior[0][1]
 d=root/("g21-student-v2-"+n)
 report=obj(d/"BRAIN_HANDOFF.json");result=obj(d/"BRAIN_RESULT.json")
@@ -33,7 +33,7 @@ if report.get("source_commit")!=source or result.get("metrics")!=report:print("G
 raw=read(d/"agy-stdout.jsonl").splitlines()
 ts=[json.loads(x) for x in read(d/"event-arrivals.jsonl").splitlines()]
 if len(raw)!=len(ts) or any(t.get("ordinal")!=i for i,t in enumerate(ts,1)):print("G21_EXTTO_TRACE_DRIFT");sys.exit(0)
-if report.get("final_ms")!=54090 or round(report.get("elapsed_seconds",0)*1000)!=54727 or report.get("mcp_outcomes")!=3 or report.get("process_state")!="EXITED" or report.get("status")!="MATCH_FOUND":print("G21_EXTTO_METRIC_DRIFT");sys.exit(0)
+if report.get("final_ms")!=73720 or round(report.get("elapsed_seconds",0)*1000)!=74302 or report.get("mcp_outcomes")!=6 or report.get("process_state")!="EXITED" or report.get("status")!="MATCH_FOUND":print("G21_EXTTO_METRIC_DRIFT");sys.exit(0)
 def page_fields(v):
     found=[]
     if isinstance(v,dict):
@@ -62,37 +62,37 @@ for l,t in zip(raw,ts):
     if bad or "output" in info:
         prev=pending or {}
         name=name or prev.get("name")
-        if name not in ("list_pages","select_page","take_snapshot","click","evaluate_script"):name="other"
+        if name not in ("list_pages","select_page","take_snapshot","click","evaluate_script","navigate_page","fill","press_key","wait_for"):name="other"
         types=page_fields(p) or prev.get("page_types",[])
         msg=json.dumps([info.get("error"),st.get("error"),info.get("output") if bad else None],ensure_ascii=True)
         flags=[k for k,pat in (("INVALID_ARGUMENT",r"invalid argument|invalid parameter|validation error"),("PAGE_ID",r"page.?id"),("NUMBER",r"number|integer"),("STRING",r"string"),("MISSING",r"missing|required|undefined"),("UID",r"\buid\b"),("TIMEOUT",r"timeout|timed out"),("SCHEMA",r"schema|zod"),("UNRECOGNIZED",r"unrecognized|unknown key"),("DENIAL",r"access denied|forbidden|captcha")) if bad and re.search(pat,msg,re.I)]
         out=json.dumps(info.get("output",""),ensure_ascii=True)
         # Report only public title/year presence, not release data, links or page contents.
-        title=bool(re.search(r"\bwicker\b",out,re.I))
+        title=bool(re.search(r"\bclayface\b",out,re.I))
         year=bool(re.search(r"\b2026\b",out))
         domain=bool(re.search(r"\bext\.to\b",out,re.I))
         # Require a literal adjacent title/year in a returned observation, not model final alone.
-        pair=bool(re.search(r"\bwicker\s*(?:\(\s*2026\s*\)|[-–—,:]\s*2026\b|2026\b)",out,re.I))
+        pair=bool(re.search(r"\bclayface\s*(?:\(\s*2026\s*\)|[-–—,:]\s*2026\b|2026\b)",out,re.I))
         observed.append((name,bad,t["elapsed_ms"],title,year,domain,pair))
         if bad:errors.append({"name":name,"ms":t["elapsed_ms"],"page_types":types,"flags":flags})
         private.append({"name":name,"ms":t["elapsed_ms"],"page_types":types,"flags":flags,"title":title,"year":year,"domain":domain,"pair":pair,"call_ms":prev.get("call_ms")})
         pending=None
     else:pending={"name":name,"page_types":page_fields(p),"call_ms":t["elapsed_ms"]}
-if len(observed)!=3 or len(errors)!=report.get("mcp_errors"):print("G21_EXTTO_OUTCOME_DRIFT");sys.exit(0)
+if len(observed)!=6 or len(errors)!=report.get("mcp_errors"):print("G21_EXTTO_OUTCOME_DRIFT");sys.exit(0)
 for i,x in enumerate(private,1):
     lines.append(f"G21_FULL_R1_A{i}=TOOL:{x['name'].upper()},CALL_MS:{x['call_ms'] if x['call_ms'] is not None else 'UNKNOWN'},OUT_MS:{x['ms']},PAGE_ID_TYPE:{'+'.join(x['page_types']) or 'UNOBSERVED'},ERROR:{'+'.join(x['flags']) or 'NONE'},TITLE_PRESENT:{int(x['title'])},YEAR_PRESENT:{int(x['year'])},DOMAIN_PRESENT:{int(x['domain'])},PAIR_PRESENT:{int(x['pair'])}")
 final=result.get("model_final",{})
 cs=final.get("candidates",[]) if isinstance(final,dict) else []
-match=len(cs)==1 and isinstance(cs[0],dict) and bool(re.fullmatch(r"wicker(?:\s*\(2026\))?",str(cs[0].get("title",cs[0].get("name",""))),re.I)) and (str(cs[0].get("year",""))=="2026" or "(2026)" in str(cs[0].get("title","")))
+match=len(cs)==1 and isinstance(cs[0],dict) and bool(re.fullmatch(r"clayface(?:\s*\(2026\))?",str(cs[0].get("title",cs[0].get("name",""))),re.I)) and (str(cs[0].get("year",""))=="2026" or "(2026)" in str(cs[0].get("title","")))
 pair=any(x[6] and not x[1] for x in observed)
 domain=any(x[5] and not x[1] for x in observed)
-lines.append(f"G21_FULL_R1_SUMMARY=BOUND:1,OUTCOMES:3,ERRORS:{len(errors)},FIRST_MCP_MS:{report['first_mcp_ms']},LAST_MCP_MS:{report['last_mcp_ms']},FINAL_MS:54090,TOTAL_MS:54727,MODEL_MATCH:{int(match)},TRACE_PAIR:{int(pair)},EXTTO_DOMAIN:{int(domain)},AGY_CALLS:0")
+lines.append(f"G21_FULL_R1_SUMMARY=BOUND:1,OUTCOMES:6,ERRORS:{len(errors)},FIRST_MCP_MS:{report['first_mcp_ms']},LAST_MCP_MS:{report['last_mcp_ms']},FINAL_MS:73720,TOTAL_MS:74302,MODEL_MATCH:{int(match)},TRACE_PAIR:{int(pair)},EXTTO_DOMAIN:{int(domain)},AGY_CALLS:0")
 
 (run/"snapshot-diagnostic.json").write_text(json.dumps(private,indent=2),encoding="utf-8")
 nonce=sys.argv[4]
 assert re.fullmatch("[a-f0-9]{32}",nonce)
 (spool/"Receipts"/("g21-full-report-"+nonce+".json")).write_text(json.dumps({"schema":"G21_TRAINING_FULL_REPORT_V1","nonce":nonce,"lines":lines}),encoding="utf-8")
-print("G21_EXTTO_OPTIMIZED_READOUT_READY")
+print("G21_EXTTO_CLAYFACE_READOUT_READY")
 '@
 $f=Join-Path $run 'readout.py'
 [IO.File]::WriteAllText($f,$py,[Text.UTF8Encoding]::new($false))
