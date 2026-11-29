@@ -507,7 +507,7 @@ def run_cold_metadata_capture(root, query, request_id, *, capture):
     return _metadata(payload, query, request_id)
 
 
-def _capture_cold_metadata(run, query, request_id, *, ps, env, source_url):
+def _capture_cold_metadata(run, query, request_id, *, ps, env, source_url, on_exit):
     """One cold CLI invocation for an authorized, metadata-only task tab.
 
     The snapshot comes from a structured tool outcome, never the model's
@@ -536,6 +536,7 @@ def _capture_cold_metadata(run, query, request_id, *, ps, env, source_url):
         proc = subprocess.run([ps, "-NoProfile", "-NonInteractive", "-Command", cmd],
                               env=child_env, cwd=Path(env["TTV_SESSION_SETTINGS"]).parent,
                               stdout=stdout, stderr=stderr, check=False)
+    on_exit()
     if proc.returncode != 0:
         return proc.returncode
     # The existing final reader checks complete JSONL and a unique final.
@@ -641,7 +642,7 @@ def _prompt(query, source_url, request_id):
 def discover_movie_batch(profile, queries, cache_root, *, source_url, authorized_source,
                          model="gemini-4-hydrogen-low", thinking_level="low",
                          session_factory=OwnerAgyWarmSession, should_yield=lambda: False,
-                         owner_request_id=None, browser_port=9555):
+                         owner_request_id=None, browser_port=9555, cold_metadata=False):
     """Call under the lane-local browser lock; no runtime startup effect."""
     if browser_port not in (9555, 9556):
         raise ValueError("G2_BROWSER_PORT")
@@ -653,6 +654,8 @@ def discover_movie_batch(profile, queries, cache_root, *, source_url, authorized
         raise ValueError("G2_BATCH_LIMIT")
     if any(q.select_release for q in queries) and len(queries) != 1:
         raise ValueError("G2_SINGLE_SELECTION_REQUIRED")
+    if cold_metadata and (browser_port != 9555 or len(queries) != 1 or queries[0].select_release):
+        raise ValueError("G2_METADATA_ONLY_REQUIRED")
     if not queries:
         return []
     if os.name != "nt" or any(os.environ.get(k, "").lower() == "true" for k in ("CI", "GITHUB_ACTIONS")):
@@ -699,9 +702,13 @@ def discover_movie_batch(profile, queries, cache_root, *, source_url, authorized
     baseline = {}
     browser_identity = None
     session = None
-    cold_metadata = (browser_port == 9555 and len(queries) == 1 and not queries[0].select_release)
     cold_invoked = False
+    cold_process_exited = False
     cold_complete = False
+
+    def note_cold_exit():
+        nonlocal cold_process_exited
+        cold_process_exited = True
     effects_started = False
     restored = False
     finished = False
@@ -807,7 +814,8 @@ def discover_movie_batch(profile, queries, cache_root, *, source_url, authorized
                     row = run_cold_metadata_capture(
                         run, q, request_id,
                         capture=lambda work: _capture_cold_metadata(
-                            work, q, request_id, ps=ps, env=env, source_url=source_url))
+                            work, q, request_id, ps=ps, env=env, source_url=source_url,
+                            on_exit=note_cold_exit))
                     cold_complete = True
                     task_page()
                     row["timing"] = {"cold_total_ms": round((time.monotonic() - started) * 1000)}
@@ -838,7 +846,7 @@ def discover_movie_batch(profile, queries, cache_root, *, source_url, authorized
         failure = warm_reason(exc)
     finally:
         # Only close this job's temporary tab after the owned CLI is known exited.
-        safe_exit = ((not cold_invoked or cold_complete) if cold_metadata else
+        safe_exit = ((not cold_invoked or cold_process_exited) if cold_metadata else
                      (session is None or not session.started or session.clean_exit))
         if target is not None and safe_exit:
             try:
