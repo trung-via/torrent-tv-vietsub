@@ -4,6 +4,6 @@
   "category": "owner-maintenance",
   "risk": "ROUTINE",
   "script_path": "hostops/laptop-ops/operations/g21-student-v2-readout.ps1",
-  "script_sha256": "dbe6b4eba6c31ced7178b22b0aac9599c1b2268ac330415b9c502b62b32f1aa8",
+  "script_sha256": "bb6dff56227e1b6941d7967fc70e37cf5f49902e1729e7e8ee935991d076ee97",
   "arguments": []
 }
