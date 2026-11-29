@@ -138,7 +138,7 @@ def probe():
     # Exact Human-approved Draft. Do not append instructions.
     prompt="""# G2.1 — Student Cold V2 — Best Candidate Training
 
-**Nhiệm vụ:** Tìm kiếm Heart of the Beast (2026) trên EXT.TO bằng Student Cold Recipe V2 đã được training.
+**Nhiệm vụ:** Tìm kiếm Other Mommy (2026) trên EXT.TO bằng Student Cold Recipe V2 đã được training.
 
 ### Phương pháp
 
