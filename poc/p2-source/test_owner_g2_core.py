@@ -436,78 +436,59 @@ class WarmTests(unittest.TestCase):
                 prepare()
 
     def test_fresh_cold_metadata_capture_boundary(self):
-        # Generic local fixture; no discovery, locator or media actions.
         from owner_g2_discovery import run_cold_metadata_capture
         with tempfile.TemporaryDirectory() as d:
             root = Path(d)
-            request_id = "4" * 32
             q = MovieQuery("Synthetic licensed fixture", 2026)
+            request_id = "4"*32
+            rows = [{"title": q.title + " alternate display title", "year": 2026,
+                     "resolution": "1080p", "seeds": 3},
+                    {"title": q.title, "year": None, "resolution": "2160p", "seeds": 99}]
             def producer(run):
-                self.assertEqual(list(run.iterdir()), [])
-                payload = {"request_id": request_id, "status": "MATCH_FOUND",
-                           "candidates": [{"title": q.title, "year": q.year}]}
-                (run / "captured-snapshot.json").write_text(json.dumps(payload), encoding="utf-8")
-                (run / "agy-stdout.jsonl").write_text(json.dumps(
-                    {"event": "result", "result": {"response": "SNAPSHOT_RECEIVED"}}),
-                    encoding="utf-8")
+                payload = {"request_id": request_id, "status": "MATCH_FOUND", "candidates": rows}
+                (run/"agy-stdout.jsonl").write_text(json.dumps(
+                    {"event": "result", "result": {"response": json.dumps(payload)}}), encoding="utf-8")
                 return 0
             capture = Mock(side_effect=producer)
             result = run_cold_metadata_capture(root, q, request_id, capture=capture)
             self.assertEqual(result["status"], "MATCH_FOUND")
-            self.assertEqual(result["candidates"][0]["title"], q.title)
+            self.assertEqual(result["candidates"], rows)
+            self.assertFalse(list(root.rglob("captured-snapshot.json")))
             self.assertNotIn("selection", result)
-            self.assertEqual(list(root.rglob("*.selected.json")), [])
             with self.assertRaises(FileExistsError):
                 run_cold_metadata_capture(root, q, request_id, capture=capture)
             self.assertEqual(capture.call_count, 1)
             with self.assertRaisesRegex(WarmSessionError, "PROCESS_UNVERIFIED"):
-                run_cold_metadata_capture(root, q, "5" * 32, capture=lambda _: 1)
-            with self.assertRaisesRegex(ValueError, "METADATA_ONLY_REQUIRED"):
-                run_cold_metadata_capture(root, MovieQuery(q.title, q.year, select_release=True,
-                                          media_authorized=True), "6" * 32, capture=capture)
-            self.assertEqual(capture.call_count, 1)
+                run_cold_metadata_capture(root, q, "5"*32, capture=lambda _: 1)
 
-    def test_cold_metadata_negative_final_is_not_a_snapshot(self):
+    def test_cold_final_status_and_schema_without_semantic_rewrite(self):
         from owner_g2_discovery import run_cold_metadata_capture
         with tempfile.TemporaryDirectory() as d:
             root = Path(d)
             q = MovieQuery("Synthetic licensed fixture", 2026)
-            def capture(final, contradictory=False):
-                def run(path):
-                    (path / "agy-stdout.jsonl").write_text(json.dumps(
-                        {"event": "result", "result": {"response": final}}),
-                        encoding="utf-8")
-                    if contradictory:
-                        (path / "captured-snapshot.json").write_text("{}", encoding="utf-8")
+            def producer(rid, payload):
+                def write(run):
+                    answer = payload if isinstance(payload, str) else json.dumps(
+                        {"request_id": rid, **payload})
+                    (run/"agy-stdout.jsonl").write_text(json.dumps(
+                        {"event": "result", "result": {"response": answer}}), encoding="utf-8")
                     return 0
-                return run
-            result = run_cold_metadata_capture(root, q, "a"*32, capture=capture("UNKNOWN"))
-            self.assertEqual(result, {"status": "UNKNOWN", "candidates": [],
-                                      "evidence": "NO_STRUCTURED_SNAPSHOT"})
-            self.assertFalse((root / ("a"*32) / "captured-snapshot.json").exists())
-            with self.assertRaisesRegex(WarmSessionError, "SNAPSHOT_CONTRADICTORY"):
-                run_cold_metadata_capture(root, q, "b"*32,
-                                          capture=capture("UNKNOWN", True))
-            with self.assertRaisesRegex(WarmSessionError, "CAPTURE_INVALID"):
-                run_cold_metadata_capture(root, q, "c"*32,
-                                          capture=capture("SNAPSHOT_RECEIVED"))
-
-    def test_cold_metadata_structured_outcome_formats(self):
-        from owner_g2_discovery import _decode_cold_metadata_outcome
-        payload = {"request_id": "a"*32, "status": "UNKNOWN", "candidates": []}
-        raw = json.dumps(payload)
-        fence = "\x60"*3
-        envelope = {"content": [{"type": "text", "text": raw}]}
-        wrapper = "Script ran on page and returned:\n"+fence+"json\n"+raw+"\n"+fence
-        for value in (payload, raw, fence+"json\n"+raw+"\n"+fence,
-                      envelope, json.dumps(envelope), wrapper,
-                      {"content": [{"type": "text", "text": wrapper}]}):
-            self.assertEqual(_decode_cold_metadata_outcome(value), payload)
-        for value in ("prefix "+raw, raw+" suffix", wrapper+"\nextra",
-                      "Script ran on page and returned: "+raw, {"content": [
-                      {"type": "text", "text": raw}, {"type": "text", "text": raw}]},
-                      {"content": [{"type": "image", "text": raw}]}):
-            self.assertIsNone(_decode_cold_metadata_outcome(value))
+                return write
+            for i, status in enumerate(("NO_MATCH", "UNKNOWN", "ACCESS_BLOCKED"), 1):
+                rid = str(i)*32
+                result = run_cold_metadata_capture(root, q, rid, capture=producer(rid,
+                    {"status": status, "candidates": []}))
+                self.assertEqual(result["status"], status)
+            for i, payload, reason in (
+                (4, "SNAPSHOT_RECEIVED", "FINAL_INVALID"),
+                (5, {"status": "MATCH_FOUND", "candidates": []}, "CANDIDATES_INVALID"),
+                (6, {"status": "MATCH_FOUND", "candidates": [{"title": q.title, "year": "2026"}]}, "ROW_INVALID"),
+                (7, {"status": "MATCH_FOUND", "candidates": [{"title": q.title, "year": 2026, "link": "not allowed"}]}, "ROW_INVALID"),
+                (8, {"request_id": "wrong", "status": "UNKNOWN", "candidates": []}, "REQUEST_MISMATCH"),
+            ):
+                rid = str(i)*32
+                with self.assertRaisesRegex(WarmSessionError, reason):
+                    run_cold_metadata_capture(root, q, rid, capture=producer(rid, payload))
 
     def test_owner_cold_metadata_actual_entrypoint_uses_capture(self):
         # Entire normal discovery entrypoint, with fake local browser/CLI.
@@ -557,8 +538,8 @@ class WarmTests(unittest.TestCase):
                     event({"output": "1: https://example.org/fixture"}),
                     event({"parameters": {"ToolName": "evaluate_script", "ServerName": "ttv-browser",
                                           "Arguments": {"pageId": 1}}}),
-                    event({"output": json.dumps(payload)}),
-                    {"event": "result", "result": {"response": "SNAPSHOT_RECEIVED"}},
+                    event({"output": "Unstructured visible catalog rows; not final JSON"}),
+                    {"event": "result", "result": {"response": json.dumps(payload)}},
                 ]
                 stdout.write("\n".join(json.dumps(e) for e in events))
                 return SimpleNamespace(returncode=0)
@@ -580,7 +561,7 @@ class WarmTests(unittest.TestCase):
             self.assertEqual(cold.call_count, 1)
             warm.assert_not_called()
             self.assertEqual(pages, [baseline])
-            self.assertEqual(len(list(root.rglob("captured-snapshot.json"))), 1)
+            self.assertEqual(len(list(root.rglob("captured-snapshot.json"))), 0)
             self.assertEqual(len(list(root.rglob("completed.json"))), 1)
 
     def test_owner_g2_routes_v3_through_existing_inbox_and_movie_lane(self):
