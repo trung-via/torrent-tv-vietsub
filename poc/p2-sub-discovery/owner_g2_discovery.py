@@ -365,7 +365,9 @@ def review_cold_selection(trace, query, request_id, *, source_url,
         "reported_count": len(payload["candidates"]),
         "exact_identity_count": len(result["candidates"]),
         "model_nomination_matches_owner": (
-            isinstance(nomination, str) and nomination == result.get("release_name")
+            isinstance(nomination, str)
+            and _normalized(nomination) == _normalized(result["release_name"])
+            and _link_hash(picked.get("link")) == result["selection"]["expected_hash"]
             if result.get("status") == "SELECTION_READY" else None
         ),
     }
