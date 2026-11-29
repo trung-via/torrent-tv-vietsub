@@ -148,8 +148,8 @@ for label,pattern in (("SELECTED",r"\b(?:selected|chosen|best candidate|selectio
     if re.search(pattern,answer,re.I):claims.append(label)
 lines.append("G21_FULL_R1_C48=MODEL_CLAIM_FLAGS:"+("+".join(claims) or "NONE"))
 # Emit a full event chronology with safe fixed tool categories, without raw parameters or output text.
+trace_rows=[]
 for i,(l,t) in enumerate(zip(raw,ts),1):
-    if i>99:break
     try:e=json.loads(l)
     except ValueError:continue
     if not isinstance(e,dict):continue
@@ -165,7 +165,10 @@ for i,(l,t) in enumerate(zip(raw,ts),1):
         tool=tn if tn in allowed else "call_mcp_tool"
     tool=tool.upper() if tool in allowed|{"call_mcp_tool","write_file","read_file","list_files","shell","run_command","list_tools"} else "OTHER"
     phase="ERROR" if info.get("error") or (isinstance(st,dict) and st.get("error")) else "OUTPUT" if "output" in info else "CALL" if info else "EVENT"
-    lines.append(f"G21_FULL_R2_A{i}=MS:{t['elapsed_ms']},EVENT:{kind},TOOL:{tool},PHASE:{phase}")
+    trace_rows.append(f"{i}:{t['elapsed_ms']}:{kind}:{tool}:{phase}")
+for i in range(0,len(trace_rows),5):
+    lines.append(f"G21_FULL_R2_A{i//5+1}="+",".join(trace_rows[i:i+5]))
+assert len(lines)<=100
 assert all(re.fullmatch(r"G21_FULL_R[12]_(?:SUMMARY|RECIPE|TIMING|A[0-9]{1,2}|C[0-9]{1,2})=[A-Z0-9_:+,]{1,500}",l) for l in lines)
 nonce=sys.argv[4]
 assert re.fullmatch("[a-f0-9]{32}",nonce)
