@@ -528,7 +528,7 @@ class WarmTests(unittest.TestCase):
                  patch("subprocess.run", cold):
                 rows = discover_movie_batch(profile, [q], root/"cache",
                             source_url="https://example.org/fixture", authorized_source=True,
-                            session_factory=warm, owner_request_id="7"*32)
+                            session_factory=warm, owner_request_id="7"*32, cold_metadata=True)
             self.assertEqual(rows[0]["status"], "MATCH_FOUND")
             self.assertEqual(rows[0]["candidates"][0]["title"], q.title)
             self.assertNotIn("selection", rows[0])
@@ -537,6 +537,31 @@ class WarmTests(unittest.TestCase):
             self.assertEqual(pages, [baseline])
             self.assertEqual(len(list(root.rglob("captured-snapshot.json"))), 1)
             self.assertEqual(len(list(root.rglob("completed.json"))), 1)
+
+    def test_explicit_owner_submit_cold_metadata_route(self):
+        from owner_g2_submit import run_private_cold_metadata
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            request_file = root / "request.json"
+            rid = "8"*32
+            doc = {"schema": "TTV-OWNER-G2-METADATA-V1", "request_id": rid,
+                   "source_url": "https://example.org/fixture", "authorized_source": True,
+                   "queries": [{"title": "Synthetic licensed fixture", "year": 2026}]}
+            request_file.write_text(json.dumps(doc), encoding="utf-8")
+            with patch("owner_g2_discovery.discover_movie_batch",
+                       return_value=[{"status": "MATCH_FOUND"}]) as discover:
+                result = run_private_cold_metadata(root, request_file, root/"profile")
+                self.assertEqual(result, [{"status": "MATCH_FOUND"}])
+                self.assertTrue(discover.call_args.kwargs["cold_metadata"])
+                self.assertEqual(discover.call_args.kwargs["browser_port"], 9555)
+                self.assertEqual(discover.call_args.kwargs["owner_request_id"], rid)
+                self.assertEqual(discover.call_args.args[2], root/"cold-metadata")
+                doc["schema"] = "TTV-OWNER-G2-SELECTION-V1"
+                doc["queries"][0].update(select_release=True, media_authorized=True)
+                request_file.write_text(json.dumps(doc), encoding="utf-8")
+                with self.assertRaisesRegex(ValueError, "METADATA_ONLY_REQUIRED"):
+                    run_private_cold_metadata(root, request_file, root/"profile")
+                self.assertEqual(discover.call_count, 1)
 
     def test_metadata_exact_identity_soft_size_and_resolution(self):
         q = MovieQuery("Example", 2026)
