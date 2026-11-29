@@ -498,10 +498,13 @@ class WarmTests(unittest.TestCase):
         raw = json.dumps(payload)
         fence = "\x60"*3
         envelope = {"content": [{"type": "text", "text": raw}]}
+        wrapper = "Script ran on page and returned:\n"+fence+"json\n"+raw+"\n"+fence
         for value in (payload, raw, fence+"json\n"+raw+"\n"+fence,
-                      envelope, json.dumps(envelope)):
+                      envelope, json.dumps(envelope), wrapper,
+                      {"content": [{"type": "text", "text": wrapper}]}):
             self.assertEqual(_decode_cold_metadata_outcome(value), payload)
-        for value in ("prefix "+raw, raw+" suffix", {"content": [
+        for value in ("prefix "+raw, raw+" suffix", wrapper+"\nextra",
+                      "Script ran on page and returned: "+raw, {"content": [
                       {"type": "text", "text": raw}, {"type": "text", "text": raw}]},
                       {"content": [{"type": "image", "text": raw}]}):
             self.assertIsNone(_decode_cold_metadata_outcome(value))
