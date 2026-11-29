@@ -116,8 +116,8 @@ perms=settings.get("permissions",{})
 if not isinstance(perms,dict):perms={}
 servers=mcp.get("mcpServers",{})
 if not isinstance(servers,dict):servers={}
-def countlist(x):return len(x) if isinstance(x,list) else -1
-def num(x):return x if type(x) is int and 0<=x<=1000000 else -1
+def countlist(x):return len(x) if isinstance(x,list) else "UNKNOWN"
+def num(x):return x if type(x) is int and 0<=x<=1000000 else "UNKNOWN"
 lines.append(f"G21_FULL_R1_C10=GLOBAL_MCP_COUNT:{num(audit.get('global_mcp_count'))},LOCAL_MCP_COUNT:{len(servers)},ALLOW_COUNT:{countlist(perms.get('allow'))},DENY_COUNT:{countlist(perms.get('deny'))},ASK_COUNT:{countlist(perms.get('ask'))},RELATIVE_RULE_COUNT:{countlist(audit.get('relative_rule_locations'))},SESSION_FLAG:{int(audit.get('session_settings_flag') is True)}")
 # Presence only; these keys may affect startup, but presence is not attribution.
 groups={"CONTEXT":("context","contextFileName","contextFileNames","memory","memoryFileName","includeDirectories"),"MCP_FILTER":("mcpServers","mcp","allowedMcpServers","excludedMcpServers"),"EXTENSIONS":("extensions","plugins","skills","enabledExtensions"),"MODEL":("model","models","modelConfig"),"TOOLS":("tools","toolConfig","allowedTools","excludeTools"),"TELEMETRY":("telemetry","debug","logging")}
@@ -153,6 +153,7 @@ err=read(d/"agy-stderr.txt")
 patterns={"MCP":r"\bmcp\b","NPM":r"\bnpm\b|\bnpx\b","AUTH":r"oauth|authenticat|credential","RETRY":r"retry|backoff","TIMEOUT":r"timeout|timed out","NETWORK":r"network|connection|socket|\bfetch\b","RATE_LIMIT":r"429|rate.limit|quota","CONTEXT":r"context|memory|skill|extension","SANDBOX":r"sandbox","WARN":r"warn","ERROR":r"error"}
 lines.append("G21_FULL_R1_C31="+",".join(k+":"+str(sum(bool(re.search(pat,line,re.I)) for line in err.splitlines())) for k,pat in patterns.items()))
 lines.append(f"G21_FULL_R1_C32=STDERR_LINES:{len(err.splitlines())},STDERR_TIMESTAMPS:{sum(bool(re.search(r'\\b\\d{2}:\\d{2}:\\d{2}',line)) for line in err.splitlines())},CONFIG_AUDIT_PRESENT:{int(bool(audit))},SESSION_SETTINGS_PRESENT:{int(bool(settings))}")
+assert all(re.fullmatch(r"G21_FULL_R[12]_(?:SUMMARY|RECIPE|TIMING|A[0-9]{1,2}|C[0-9]{1,2})=[A-Z0-9_:+,]{1,500}",line) for line in lines), "REPORT_FORMAT"
 (run/"snapshot-diagnostic.json").write_text(json.dumps(private,indent=2),encoding="utf-8")
 nonce=sys.argv[4]
 assert re.fullmatch("[a-f0-9]{32}",nonce)
