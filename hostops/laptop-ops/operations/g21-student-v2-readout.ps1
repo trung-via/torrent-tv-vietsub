@@ -4,7 +4,7 @@ if($env:GITHUB_ACTIONS -eq 'true' -or -not [Environment]::UserInteractive){throw
 $spool=Join-Path $env:ProgramData 'TorrentTVVietsub\LaptopHostOps'
 $rq=Get-Content -LiteralPath (Join-Path $spool 'Requests\request.json') -Raw | ConvertFrom-Json
 $root=Join-Path $env:LOCALAPPDATA 'TorrentTVVietsub\NativeBrowserTest'
-$run=Join-Path $root ('g21-v34-deterministic-output-'+$rq.nonce)
+$run=Join-Path $root ('g21-v35-integrated-benchmark-'+$rq.nonce)
 New-Item -ItemType Directory -Path $run -ErrorAction Stop|Out-Null
 $py=@'
 import pathlib,sys,json,re,time,statistics,copy
@@ -82,66 +82,68 @@ def publish(path,data):
     with tmp.open("xb") as f:
         f.write(data);f.flush();os.fsync(f.fileno())
     os.replace(tmp,path)
+# V3.5: compare integrated deterministic pipeline with the exact V3.3 repeated-read reference.
+# Both arms use identical synthetic data and identical V3.4 report consumer. Not a V2 AGY replay.
 def main():
-    p=run/"inventory-fixture.json";out=run/"synthetic-report.json"
-    tests={};times=[]
-    def put(d):p.write_text(json.dumps(d,ensure_ascii=False),encoding="utf-8")
-    def attempt(d,rev):
-        put(d);reader=Reader(p);result=deterministic(reader,"fixture-session",rev)
-        data=encode_report(result,"fixture-session",rev)
-        return result,data,reader.reads
-    base=fixture(1);base["records"][0]["label"]="Mẫu tiếng Việt"
-    result,data,reads=attempt(base,1)
-    tests["V33_PRODUCER_READY"]=result["status"]=="READY" and reads==1
-    doc=consume(data,"fixture-session",1)
-    tests["CONSUMER_PARITY"]=doc["records"]==sorted(result["records"],key=lambda r:r["id"])
-    tests["UTF8_ROUNDTRIP"]=doc["records"][0]["label"]=="Mẫu tiếng Việt"
-    tests["BYTE_STABLE"]=all(encode_report(result,"fixture-session",1)==data for _ in range(5))
-    rev_order={"status":"READY","records":list(reversed(result["records"]))}
-    tests["ORDER_STABLE"]=encode_report(rev_order,"fixture-session",1)==data
-    publish(out,data)
-    tests["PUBLISH_BYTES"]=out.read_bytes()==data and not out.with_suffix(".tmp").exists()
-    next_doc=fixture(2);next_doc["records"][0]["label"]="Nhãn mới"
-    next_result,next_data,_=attempt(next_doc,2)
-    publish(out,next_data)
-    next_read=consume(out.read_bytes(),"fixture-session",2)
-    tests["REPLACEMENT_FRESH"]=next_read["records"][0]["label"]=="Nhãn mới" and next_read["records"][0]["value"]==3 and next_data!=data
-    try:consume(data,"fixture-session",2)
-    except ValueError:tests["STALE_REPORT_REJECTED"]=True
-    else:tests["STALE_REPORT_REJECTED"]=False
-    try:consume(next_data,"other-session",2)
-    except ValueError:tests["SESSION_MISMATCH_REJECTED"]=True
-    else:tests["SESSION_MISMATCH_REJECTED"]=False
-    bad=fixture(3);bad["records"][0].pop("value")
-    _,bad_data,_=attempt(bad,3)
-    bad_read=consume(bad_data,"fixture-session",3)
-    tests["UNKNOWN_PRESERVED"]=bad_read["status"]=="DYNAMIC_FIELD_UNKNOWN" and bad_read["records"]==[]
-    tampered=copy.deepcopy(next_read);tampered["records"][0]["revision"]=1
-    try:consume(json.dumps(tampered).encode(),"fixture-session",2)
-    except ValueError:tests["INVALID_RECORD_REJECTED"]=True
-    else:tests["INVALID_RECORD_REJECTED"]=False
-    try:consume(next_data[:-10],"fixture-session",2)
-    except ValueError:tests["TRUNCATED_REJECTED"]=True
-    else:tests["TRUNCATED_REJECTED"]=False
-    for _ in range(5):
-        t=time.perf_counter_ns();b=encode_report(next_result,"fixture-session",2);times.append(time.perf_counter_ns()-t)
-        assert b==next_data
+    p=run/"inventory-fixture.json"
+    times={"A":[],"B":[]};reads={"A":0,"B":0};tests={}
+    def execute(fn,arm,revision,session):
+        r=Reader(p);out=run/("report-"+arm+".json")
+        t=time.perf_counter_ns()
+        result=fn(r,session,revision)
+        data=encode_report(result,session,revision)
+        publish(out,data)
+        consumed=consume(out.read_bytes(),session,revision)
+        elapsed=time.perf_counter_ns()-t
+        return data,consumed,r.reads,elapsed
+    for rev in range(1,21):
+        doc=fixture(rev)
+        doc["records"][0]["label"]="Mẫu "+str(rev)
+        if rev%2==0:doc["records"].reverse()
+        p.write_text(json.dumps(doc,ensure_ascii=False),encoding="utf-8")
+        results={}
+        for arm,fn in ((("A",reference),("B",deterministic)) if rev%2 else (("B",deterministic),("A",reference))):
+            result=execute(fn,arm,rev,"fixture-session")
+            results[arm]=result
+            times[arm].append(result[3]);reads[arm]+=result[2]
+        a,b=results["A"],results["B"]
+        tests["PARITY_"+str(rev)]=a[0]==b[0] and a[1]==b[1] and b[1]["status"]=="READY"
+        first=b[1]["records"][0]
+        tests["FRESH_"+str(rev)]=first["label"]=="Mẫu "+str(rev) and first["value"]==rev+1 and first["revision"]==rev
+    cases=[("STALE",fixture(20),21,"fixture-session","SESSION_OR_REVISION_MISMATCH"),
+           ("OTHER_SESSION",fixture(21,"other"),21,"fixture-session","SESSION_OR_REVISION_MISMATCH"),
+           ("NEW_SCHEMA",fixture(21,schema=2),21,"fixture-session","SCHEMA_UNSUPPORTED")]
+    d=fixture(21);d["records"][0].pop("value");cases.append(("MISSING_VALUE",d,21,"fixture-session","DYNAMIC_FIELD_UNKNOWN"))
+    d=fixture(21);d["records"][0]["revision"]=20;cases.append(("STALE_ROW",d,21,"fixture-session","STALE_RECORD"))
+    for name,d,rev,sess,expected in cases:
+        p.write_text(json.dumps(d),encoding="utf-8")
+        a=execute(reference,"A",rev,sess)
+        b=execute(deterministic,"B",rev,sess)
+        tests[name]=a[0]==b[0] and b[1]["status"]==expected and b[1]["records"]==[]
+    tests["READ_COUNT"]=reads=={"A":60,"B":20}
+    tests["NO_TEMP_FILES"]=not any(run.glob("report-*.tmp"))
+    def p95(vals):return sorted(vals)[18]
+    metrics={"tests":len(tests),"passed":sum(tests.values()),"pairs":20,"fixture_rows":12,
+             "reference_reads":reads["A"],"deterministic_reads":reads["B"],
+             "reference_p50_us":round(statistics.median(times["A"])/1000),
+             "deterministic_p50_us":round(statistics.median(times["B"])/1000),
+             "reference_p95_us":round(p95(times["A"])/1000),
+             "deterministic_p95_us":round(p95(times["B"])/1000),
+             "agy_calls":0,"production_changed":0}
     status="FIXTURE_PASS" if all(tests.values()) else "FIXTURE_FAIL"
-    metrics={"tests":len(tests),"passed":sum(tests.values()),"fixture_rows":12,
-             "serializer_p50_us":round(statistics.median(times)/1000),"report_bytes":len(next_data),
-             "producer_reads":reads,"agy_calls":0,"production_changed":0}
-    (run/"V34_OUTPUT_RESULT.json").write_text(json.dumps({"status":status,"metrics":metrics,"checks":tests,"report_sha256":hashlib.sha256(next_data).hexdigest()},indent=2),encoding="utf-8")
+    result={"status":status,"metrics":metrics,"checks":tests,"limitations":"Repeated-read synthetic reference vs deterministic fixture, same serializer and file publication; no CLI/provider/live catalog/production performance measurement."}
+    (run/"V35_BENCHMARK_RESULT.json").write_text(json.dumps(result,indent=2),encoding="utf-8")
     lines=["G21_FULL_R1_SUMMARY=STATUS:"+status+",FIXTURE:LOCAL_SYNTHETIC,AGY_CALLS:0,PRODUCTION_CHANGED:0"]
     for i,(k,v) in enumerate(metrics.items(),1):lines.append(f"G21_FULL_R1_C{i}={k.upper()}:{v}")
     for i,(k,v) in enumerate(tests.items(),1):lines.append(f"G21_FULL_R2_A{i}={k}:{'PASS' if v else 'FAIL'}")
     assert len(lines)<=100 and all(re.fullmatch(r"G21_FULL_R[12]_(?:SUMMARY|RECIPE|TIMING|A[0-9]{1,2}|C[0-9]{1,2})=[A-Z0-9_:+,]{1,500}",l) for l in lines)
     assert re.fullmatch("[a-f0-9]{32}",nonce)
     (spool/"Receipts"/("g21-full-report-"+nonce+".json")).write_text(json.dumps({"schema":"G21_TRAINING_FULL_REPORT_V1","nonce":nonce,"lines":lines}),encoding="utf-8")
-    print("G21_V34_"+status)
+    print("G21_V35_"+status)
 try:main()
 except Exception as e:
     (run/"fixture-error.txt").write_text(type(e).__name__+":"+str(e),encoding="utf-8")
-    print("G21_V34_LOCAL_ERROR")
+    print("G21_V35_LOCAL_ERROR")
 '@
 $f=Join-Path $run 'readout.py'
 [IO.File]::WriteAllText($f,$py,[Text.UTF8Encoding]::new($false))
