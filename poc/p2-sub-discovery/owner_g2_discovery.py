@@ -374,6 +374,35 @@ def review_cold_selection(trace, query, request_id, *, source_url,
     return result
 
 
+def prepare_cold_selection_output(trace, query, request_id, *, source_url,
+                                  authorized_source, process_state):
+    """Serialize a completed authorized Cold review for the existing G2.2 reader.
+
+    No file publication, discovery, provider call or media action. The caller
+    retains the original private trace and all existing authority checks.
+    Non-ready reviews have no handoff document; never manufacture a selection.
+    The current Cold review contract remains a single completed JSON final.
+    """
+    if not isinstance(request_id, str) or not re.fullmatch(r"[a-f0-9]{32}", request_id):
+        raise ValueError("G2_REQUEST_ID_INVALID")
+    review = review_cold_selection(
+        trace, query, request_id, source_url=source_url,
+        authorized_source=authorized_source, process_state=process_state,
+    )
+    if review["status"] != "SELECTION_READY":
+        return review, None
+    # Reuse the existing selection object and downstream request schema.
+    # Cold evaluation is search-only: this adapter never enables playback.
+    payload = {
+        "schema": "TTV-G2-SELECTED-RELEASE-V1",
+        "request_id": request_id,
+        "play": False,
+        "selection": review["selection"],
+    }
+    return review, (json.dumps(payload, sort_keys=True, ensure_ascii=True,
+                               separators=(",", ":"), allow_nan=False) + "\n").encode("utf-8")
+
+
 def _prompt(query, source_url, request_id):
     if query.select_release:
         return (
