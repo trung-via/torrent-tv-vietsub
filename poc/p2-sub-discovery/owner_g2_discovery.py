@@ -362,11 +362,17 @@ def _review_cold_payload(payload, query, request_id, source_host, trace):
             isinstance(nomination, str)
             and _normalized(nomination) == _normalized(result["release_name"])
             and _link_hash(picked.get("link")) == result["selection"]["expected_hash"]
-            if result.get("status") == "SELECTION_READY" else None
+            if result.get("status") == "SELECTION_READY" and isinstance(picked, dict) else None
         ),
     }
+    # Metadata-only diagnostic: one row per reported candidate in input order.
+    # No private identifiers, locator details, ranking changes or extra reads.
+    result["cold_review"]["candidate_dispositions"] = [
+        {"index": index, "metadata_identity": (
+            "MATCH" if _identity_matches(row, query, picked) else "MISMATCH")}
+        for index, row in enumerate(payload["candidates"])
+    ]
     return result
-
 
 
 def review_cold_selection(trace, query, request_id, *, source_url,
@@ -452,8 +458,14 @@ def prepare_cold_captured_output(run, query, request_id, *, source_url,
     run = Path(run)
     if not run.is_dir() or run.is_symlink():
         raise WarmSessionError("G2_COLD_CAPTURE_INVALID")
+    return prepare_cold_snapshot_output(
+        run / "agy-stdout.jsonl", query, request_id,
+        snapshot=_read_cold_capture(run), source_url=source_url,
+        authorized_source=authorized_source, process_state="EXITED")
+
+
+def _read_cold_capture(run):
     snapshot = run / "captured-snapshot.json"
-    trace = run / "agy-stdout.jsonl"
     try:
         if snapshot.is_symlink() or not snapshot.is_file():
             raise ValueError
@@ -464,9 +476,35 @@ def prepare_cold_captured_output(run, query, request_id, *, source_url,
         payload = json.loads(raw)
     except (OSError, ValueError) as exc:
         raise WarmSessionError("G2_COLD_CAPTURE_INVALID") from exc
-    return prepare_cold_snapshot_output(
-        trace, query, request_id, snapshot=payload, source_url=source_url,
-        authorized_source=authorized_source, process_state="EXITED")
+    return payload
+
+
+def run_cold_metadata_capture(root, query, request_id, *, capture):
+    """Run one caller-supplied, authorized metadata-only capture in a fresh directory.
+
+    The caller owns the provider invocation and source authority. This boundary
+    never chooses a source, writes a media handoff, or retries a capture.
+    The callback returns the observed subprocess exit code after stdout closes.
+    """
+    query = _query(query)
+    if query.select_release or query.play:
+        raise ValueError("G2_METADATA_ONLY_REQUIRED")
+    _cold_output_request_id(request_id)
+    root = Path(root)
+    if not root.is_dir() or root.is_symlink():
+        raise WarmSessionError("G2_COLD_CAPTURE_INVALID")
+    run = root / request_id
+    # A request directory already present is not a new invocation.
+    run.mkdir(exist_ok=False)
+    exit_code = capture(run)
+    if type(exit_code) is not int or exit_code != 0:
+        raise WarmSessionError("G2_COLD_PROCESS_UNVERIFIED")
+    if _cold_final(run / "agy-stdout.jsonl").strip() != "SNAPSHOT_RECEIVED":
+        raise WarmSessionError("G2_COLD_SNAPSHOT_ACK_INVALID")
+    payload = _read_cold_capture(run)
+    if not isinstance(payload, dict):
+        raise WarmSessionError("G2_COLD_SNAPSHOT_INVALID")
+    return _metadata(payload, query, request_id)
 
 
 def _prompt(query, source_url, request_id):
