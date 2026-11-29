@@ -253,7 +253,7 @@ def bind_owner_g2(factory, runner):
         # G1's browser, lock, priority counters and pending marker are not
         # dependencies of G2. Missing G2 profile blocks only this request.
         with movie_lock:
-            # V3 is a single metadata request on the existing G2 lane.
+            # V4 is a single metadata request on the existing G2 lane.
             # Preserve the legacy selection/play and multi-query paths.
             queries = tuple(queries)
             cold_metadata = (len(queries) == 1 and not queries[0].select_release
