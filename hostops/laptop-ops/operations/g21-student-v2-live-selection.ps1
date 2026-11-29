@@ -1,47 +1,49 @@
 Set-StrictMode -Version Latest
 $ErrorActionPreference='Stop'
 if($env:GITHUB_ACTIONS -eq 'true' -or -not [Environment]::UserInteractive){throw 'OWNER_CONTEXT_REQUIRED'}
-$profile=Join-Path $env:LOCALAPPDATA 'TorrentTVVietsub\NativeBrowserTest\CDP9555Profile'
+$g2root=Join-Path $env:LOCALAPPDATA 'TorrentTVVietsub'
+$pending=Join-Path $g2root 'subtitle-trials\movie-discovery\.native-v13\browser.pending'
+$inbox=Join-Path $g2root 'OwnerBridge\inbox'
+if(Test-Path -LiteralPath $pending){throw 'G2_BUSY'}
+if(-not (Test-Path -LiteralPath $inbox -PathType Container)){throw 'G2_INBOX_UNVERIFIED'}
+$unhandled=@(Get-ChildItem -LiteralPath $inbox -File -Filter 'g2-*.json' | Where-Object {$_.Name -cmatch '^g2-[a-f0-9]{32}\.json$' -and -not (Test-Path -LiteralPath ([IO.Path]::ChangeExtension($_.FullName,'.receipt.json')))})
+if($unhandled.Count){throw 'G2_BUSY'}
+$profile=Join-Path $env:LOCALAPPDATA 'TorrentTVVietsub\NativeBrowserTest\CDP9556MovieProfile'
 $chrome=Join-Path $env:ProgramFiles 'Google\Chrome\Application\chrome.exe'
 function Listeners([int]$port){@(Get-NetTCPConnection -LocalPort $port -State Listen -ErrorAction SilentlyContinue)}
 function Roots {@(Get-CimInstance Win32_Process -Filter "Name='chrome.exe'" | Where-Object {$_.CommandLine -and $_.CommandLine -notmatch '--type=' -and $_.CommandLine.IndexOf($profile,[StringComparison]::OrdinalIgnoreCase) -ge 0})}
 function Ready {
- $ls=@(Listeners 9555)
+ $ls=@(Listeners 9556)
  if($ls.Count -eq 0){return $false}
  $ids=@($ls.OwningProcess | Sort-Object -Unique)
  if($ids.Count -ne 1 -or @($ls | Where-Object {$_.LocalAddress -notin @('127.0.0.1','::1')}).Count){throw 'G21_CDP_PORT_IDENTITY_CONFLICT'}
  $r=@(Roots)
- if($r.Count -ne 1 -or $r[0].ProcessId -ne $ids[0] -or $r[0].CommandLine -notmatch '--remote-debugging-port=9555(?:\s|"|$)'){throw 'G21_CDP_PROFILE_CONFLICT'}
- try{$v=Invoke-RestMethod -Uri 'http://127.0.0.1:9555/json/version' -NoProxy -TimeoutSec 3; return ($v.Browser -match '^Chrome/' -and $v.webSocketDebuggerUrl -match '^ws://127\.0\.0\.1:9555/')}catch{return $false}
+ if($r.Count -ne 1 -or $r[0].ProcessId -ne $ids[0] -or $r[0].CommandLine -notmatch '--remote-debugging-port=9556(?:\s|"|$)'){throw 'G21_CDP_PROFILE_CONFLICT'}
+ try{$v=Invoke-RestMethod -Uri 'http://127.0.0.1:9556/json/version' -NoProxy -TimeoutSec 3; return ($v.Browser -match '^Chrome/' -and $v.webSocketDebuggerUrl -match '^ws://127\.0\.0\.1:9556/')}catch{return $false}
 }
 $before9444=@(Listeners 9444 | ForEach-Object OwningProcess | Sort-Object -Unique) -join ','
+$before9555=@(Listeners 9555 | ForEach-Object OwningProcess | Sort-Object -Unique) -join ','
 $action='REUSED'
 if(-not (Ready)){
  if(-not (Test-Path -LiteralPath $profile -PathType Container) -or -not (Test-Path -LiteralPath $chrome -PathType Leaf)){throw 'G21_EXISTING_PROFILE_OR_CHROME_MISSING'}
  $r=@(Roots)
  if($r.Count -gt 1){throw 'G21_PROFILE_NOT_UNIQUE'}
- if($r.Count -eq 1){
-  $busy=@(Get-CimInstance Win32_Process | Where-Object {$_.ProcessId -ne $PID -and $_.CommandLine -and ($_.Name -match '^agy(?:\.exe)?$' -or ($_.Name -match '^(node|python|pythonw)\.exe$' -and $_.CommandLine -match 'chrome-devtools-mcp|--browser-url=http://127\.0\.0\.1:9555'))})
-  if($busy.Count){throw 'G21_ACTIVE_BROWSER_CONSUMER'}
-  $proc=Get-Process -Id $r[0].ProcessId -ErrorAction Stop
-  if(-not $proc.CloseMainWindow()){throw 'G21_GRACEFUL_CLOSE_UNAVAILABLE'}
-  if(-not $proc.WaitForExit(10000)){throw 'G21_GRACEFUL_CLOSE_TIMEOUT'}
-  $action='RESTARTED'
- }else{$action='STARTED'}
- if(@(Listeners 9555).Count -ne 0 -or @(Roots).Count -ne 0){throw 'G21_RECOVERY_PRECONDITION_CHANGED'}
- Start-Process -FilePath $chrome -ArgumentList @('--user-data-dir="'+$profile+'"','--remote-debugging-port=9555','--remote-debugging-address=127.0.0.1','--no-first-run','--no-default-browser-check','--new-window','about:blank')
+ if($r.Count -eq 1){throw 'G21_PROFILE_RUNNING_NO_LISTENER'}else{$action='STARTED'}
+ if(@(Listeners 9556).Count -ne 0 -or @(Roots).Count -ne 0){throw 'G21_RECOVERY_PRECONDITION_CHANGED'}
+ Start-Process -FilePath $chrome -ArgumentList @('--user-data-dir="'+$profile+'"','--remote-debugging-port=9556','--remote-debugging-address=127.0.0.1','--no-first-run','--no-default-browser-check','--new-window','about:blank')
  $ok=$false
  for($i=0;$i -lt 20;$i++){Start-Sleep -Milliseconds 500;if(Ready){$ok=$true;break}}
  if(-not $ok){throw 'G21_CDP_RECOVERY_NOT_READY'}
 }
 if(-not (Ready)){throw 'G21_CDP_FINAL_NOT_READY'}
 $after9444=@(Listeners 9444 | ForEach-Object OwningProcess | Sort-Object -Unique) -join ','
-if($before9444 -cne $after9444){throw 'G21_OTHER_CDP_CHANGED'}
+$after9555=@(Listeners 9555 | ForEach-Object OwningProcess | Sort-Object -Unique) -join ','
+if($before9444 -cne $after9444 -or $before9555 -cne $after9555){throw 'G21_OTHER_CDP_CHANGED'}
 $spool=Join-Path $env:ProgramData 'TorrentTVVietsub\LaptopHostOps'
 $rq=Get-Content -LiteralPath (Join-Path $spool 'Requests\request.json') -Raw | ConvertFrom-Json
 $owner=Join-Path $env:LOCALAPPDATA 'TorrentTVVietsub\OwnerBridge'
 $root=Join-Path $env:LOCALAPPDATA 'TorrentTVVietsub\NativeBrowserTest'
-$run=Join-Path $root ('g21-student-v2-live-selection-'+$rq.nonce)
+$run=Join-Path $root ('g21-student-v2-guided-'+$rq.nonce)
 New-Item -ItemType Directory -Path $run -ErrorAction Stop | Out-Null
 $env:TTV_PINNED_SOURCE=[string]$rq.source_commit
 $env:TTV_READOUT_NONCE=[string]$rq.nonce
@@ -92,11 +94,11 @@ def probe():
     # Retain actual documented CLI flag evidence in the private run directory.
     write(run/"config-audit.json",{"relative_rule_locations":[{"source":i,"path":[str(v) for v in t]} for i,t,_ in hits],"session_settings_flag":session_flag,"global_mcp_count":len(servers),"global_ttv_conflict":False})
     agents=run/".agents";agents.mkdir()
-    write(agents/"mcp_config.json",{"mcpServers":{"ttv-browser":{"command":"cmd.exe","args":["/d","/c","npx","-y","chrome-devtools-mcp@1.14.0","--browser-url=http://127.0.0.1:9555","--no-usage-statistics"]}}})
+    write(agents/"mcp_config.json",{"mcpServers":{"ttv-browser":{"command":"cmd.exe","args":["/d","/c","npx","-y","chrome-devtools-mcp@1.14.0","--browser-url=http://127.0.0.1:9556","--no-usage-statistics"]}}})
     # Confirm loopback Chrome without reading tabs or visiting a website.
     opener=urllib.request.build_opener(urllib.request.ProxyHandler({}))
-    with opener.open("http://127.0.0.1:9555/json/version",timeout=3) as f:version=json.load(f)
-    if not str(version.get("Browser","")).startswith("Chrome/") or not str(version.get("webSocketDebuggerUrl","")).startswith("ws://127.0.0.1:9555/"):return "TR04A_ENDPOINT_UNVERIFIED"
+    with opener.open("http://127.0.0.1:9556/json/version",timeout=3) as f:version=json.load(f)
+    if not str(version.get("Browser","")).startswith("Chrome/") or not str(version.get("webSocketDebuggerUrl","")).startswith("ws://127.0.0.1:9556/"):return "TR04A_ENDPOINT_UNVERIFIED"
     if not session_flag:
         return "TR04A_NO_SESSION_FLAG_R%dS%d"%(sum(i==0 for i,_,_ in hits),sum(i==1 for i,_,_ in hits))
     if any(i!=0 for i,_,_ in hits):return "TR04A_SHARED_RULE_NEEDS_SCOPE"
@@ -114,7 +116,7 @@ def probe():
     for key in ("deny","ask"):
         for rule in perms.get(key,[]):
             if isinstance(rule,str) and (rule.startswith("mcp(ttv-browser") or rule=="mcp(*)"):return "TR04A_EXISTING_RESTRICTION"
-    # Explicit tool grants limited to this benchmark and native 9555 server.
+    # Explicit tool grants limited to this benchmark and native 9556 server.
     tools=("list_pages","select_page","navigate_page","take_snapshot","click","fill","press_key","wait_for","evaluate_script")
     for k in ("deny","ask"):
         if any(isinstance(v,str) and (v.startswith("mcp(ttv-browser") or v=="mcp(*)") for v in perms.get(k,[])):return "TR04B_EXISTING_RESTRICTION"
@@ -128,29 +130,27 @@ def probe():
     env["TTV_SESSION_SETTINGS"]=str(override)
     env["TTV_AGY_MODEL"]=_validated_antigravity_alias("gemini-4-hydrogen-low","low")
     # New task page, existing dedicated browser; no browsing of unrelated tabs.
-    with opener.open("http://127.0.0.1:9555/json/list",timeout=3) as f:tabs=json.load(f)
+    with opener.open("http://127.0.0.1:9556/json/list",timeout=3) as f:tabs=json.load(f)
     site=[t for t in tabs if t.get("type")=="page" and urllib.parse.urlsplit(t.get("url","")).hostname in ("ext.to","www.ext.to")]
     if len(site)>1:return "G21_STUDENT_TASK_TAB_AMBIGUOUS"
     if not site:
-        with opener.open(urllib.request.Request("http://127.0.0.1:9555/json/new?https://ext.to/",method="PUT"),timeout=5) as f:target=json.load(f)
+        with opener.open(urllib.request.Request("http://127.0.0.1:9556/json/new?https://ext.to/",method="PUT"),timeout=5) as f:target=json.load(f)
     else:target=site[0]
     if not target.get("id"):return "G21_STUDENT_TASK_TAB_UNVERIFIED"
     # Exact Human-approved Draft. Do not append instructions.
     prompt="""# G2.1 — Student Cold V2 — Best Candidate Training
 
-**Nhiệm vụ:** Tìm kiếm Other Mommy (2026) trên EXT.TO bằng Student Cold Recipe V2 đã được training.
+**Nhiệm vụ:** Tìm kiếm Heart of the Beast (2026) trên EXT.TO bằng Student Cold Recipe V2 đã được training.
 
 ### Phương pháp
 
 1. Sử dụng `list_pages` và `select_page`.
 2. Sử dụng cùng `pageId` dạng số cho mọi thao tác trên trang.
 3. Áp dụng phương pháp đọc DOM ngắn gọn bằng `evaluate_script` đã training.
-4. Xác định đúng tên phim và năm phát hành.
-5. Đánh giá metadata của các ứng viên thực tế.
-6. Chọn một ứng viên tốt nhất theo tiêu chí xếp hạng.
-7. Trả báo cáo kết quả.
-8. Lưu magnet của ứng viên được chọn.
-9. Kết thúc phiên.
+4. Nhập tên phim và năm phát hành vào ô tìm kiếm và bấm tìm kiếm, chọn 1 ứng viên tốt nhất theo tiêu chí xếp hạng.
+5. Trả báo cáo kết quả.
+6. Lưu magnet của ứng viên được chọn.
+7. Kết thúc phiên.
 
 ### Tiêu chí lựa chọn
 
