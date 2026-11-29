@@ -194,18 +194,6 @@ def probe():
             try:ingest(*events.get(timeout=.2))
             except queue.Empty:pass
             if p.poll() is not None and eof:rc=p.returncode;process_state="EXITED";break
-            now=time.monotonic()-start
-            # Preserve a validated final event; bound only this owned CLI process tree.
-            if now>=120 or (final_time is not None and now>=final_time/1000+8):
-                process_state="FINAL_EXIT_TIMEOUT" if final_time is not None else "TIMEOUT"
-                if p.poll() is None:
-                    subprocess.run(["taskkill.exe","/PID",str(p.pid),"/T","/F"],capture_output=True,timeout=10,check=False)
-                try:p.wait(timeout=10)
-                except subprocess.TimeoutExpired:process_state="CLEANUP_UNVERIFIED"
-                while True:
-                    try:ingest(*events.get_nowait())
-                    except queue.Empty:break
-                break
         if process_state=="EXITED" and rc!=0:process_state="CLI_FAILED"
     raw="".join(lines)
     err=(run/"agy-stderr.txt").read_text(encoding="utf-8",errors="replace")
