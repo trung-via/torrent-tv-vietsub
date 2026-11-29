@@ -4,6 +4,6 @@
   "category": "diagnostics",
   "risk": "ROUTINE",
   "script_path": "hostops/laptop-ops/operations/g21-student-v2-readout.ps1",
-  "script_sha256": "fed70ef416fe9369eeb820465cab8f6f9e3bf588b9664b0972ed5deb5049a9bd",
+  "script_sha256": "5c423f15173b68a2a85d9b809618bc08335e21cf7a037860ff72fa639de0dfaa",
   "arguments": []
 }
