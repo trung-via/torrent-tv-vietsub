@@ -469,19 +469,19 @@ class WarmTests(unittest.TestCase):
 
     def test_owner_cold_metadata_actual_entrypoint_uses_capture(self):
         # Entire normal discovery entrypoint, with fake local browser/CLI.
-        from owner_g2_discovery import _capture_cold_metadata
         with tempfile.TemporaryDirectory() as d:
             root = Path(d)
-            profile = root / "profile"
+            profile = root / "CDP9556MovieProfile"
             profile.mkdir()
             baseline = {"id": "a"*32, "url": "about:blank", "type": "page"}
             task = {"id": "b"*32, "url": "https://example.org/fixture", "type": "page"}
             pages = [baseline]
             def open_cdp(request, timeout):
                 url = request.full_url
+                self.assertTrue(url.startswith("http://127.0.0.1:9556/"))
                 if "/json/version" in url:
                     value = {"Browser": "Chrome/1", "webSocketDebuggerUrl":
-                             "ws://127.0.0.1:9555/devtools/browser/fixture"}
+                             "ws://127.0.0.1:9556/devtools/browser/fixture"}
                 elif "/json/list" in url:
                     value = pages
                 elif "/json/new?" in url:
@@ -495,7 +495,8 @@ class WarmTests(unittest.TestCase):
                 return io.BytesIO(json.dumps(value).encode())
             def write(path, payload):
                 Path(path).write_text(json.dumps(payload), encoding="utf-8")
-            def settings(run, home):
+            def settings(run, home, browser_port):
+                self.assertEqual(browser_port, 9556)
                 path = run / "session-settings.json"
                 write(path, {})
                 return path
@@ -528,7 +529,9 @@ class WarmTests(unittest.TestCase):
                  patch("subprocess.run", cold):
                 rows = discover_movie_batch(profile, [q], root/"cache",
                             source_url="https://example.org/fixture", authorized_source=True,
-                            session_factory=warm, owner_request_id="7"*32, cold_metadata=True)
+                            session_factory=warm, owner_request_id="7"*32,
+                            browser_port=9556, cold_metadata=True)
+            support._ensure_browser_listener.assert_called_once_with("pwsh", profile, 9556)
             self.assertEqual(rows[0]["status"], "MATCH_FOUND")
             self.assertEqual(rows[0]["candidates"][0]["title"], q.title)
             self.assertNotIn("selection", rows[0])
@@ -538,30 +541,46 @@ class WarmTests(unittest.TestCase):
             self.assertEqual(len(list(root.rglob("captured-snapshot.json"))), 1)
             self.assertEqual(len(list(root.rglob("completed.json"))), 1)
 
-    def test_explicit_owner_submit_cold_metadata_route(self):
-        from owner_g2_submit import run_private_cold_metadata
+    def test_owner_g2_routes_v3_through_existing_inbox_and_movie_lane(self):
+        from owner_g2_inbox import bind_owner_g2, enqueue_g2_metadata, poll_owner_g2_idle
+        from threading import Lock
+        from dataclasses import asdict
         with tempfile.TemporaryDirectory() as d:
             root = Path(d)
-            request_file = root / "request.json"
+            runner = SimpleNamespace(profile=root/"CDP9555Profile", _browser_lock=Lock())
+            factory = SimpleNamespace()
+            q = MovieQuery("Synthetic licensed fixture", 2026)
             rid = "8"*32
             doc = {"schema": "TTV-OWNER-G2-METADATA-V1", "request_id": rid,
                    "source_url": "https://example.org/fixture", "authorized_source": True,
-                   "queries": [{"title": "Synthetic licensed fixture", "year": 2026}]}
-            request_file.write_text(json.dumps(doc), encoding="utf-8")
-            with patch("owner_g2_discovery.discover_movie_batch",
-                       return_value=[{"status": "MATCH_FOUND"}]) as discover:
-                result = run_private_cold_metadata(root, request_file, root/"profile")
-                self.assertEqual(result, [{"status": "MATCH_FOUND"}])
-                self.assertTrue(discover.call_args.kwargs["cold_metadata"])
-                self.assertEqual(discover.call_args.kwargs["browser_port"], 9555)
-                self.assertEqual(discover.call_args.kwargs["owner_request_id"], rid)
-                self.assertEqual(discover.call_args.args[2], root/"cold-metadata")
-                doc["schema"] = "TTV-OWNER-G2-SELECTION-V1"
-                doc["queries"][0].update(select_release=True, media_authorized=True)
-                request_file.write_text(json.dumps(doc), encoding="utf-8")
-                with self.assertRaisesRegex(ValueError, "METADATA_ONLY_REQUIRED"):
-                    run_private_cold_metadata(root, request_file, root/"profile")
-                self.assertEqual(discover.call_count, 1)
+                   "queries": [asdict(q)]}
+            enqueue_g2_metadata(owner_root=root, request=doc)
+            handoff = Mock(side_effect=AssertionError("metadata cannot hand off"))
+            def discover(profile, queries, cache_root, **kwargs):
+                self.assertFalse(runner._browser_lock.locked())
+                self.assertEqual(profile, root/"CDP9556MovieProfile")
+                self.assertEqual(cache_root, root/"cache"/"movie-discovery")
+                self.assertEqual(kwargs["browser_port"], 9556)
+                self.assertEqual(kwargs["owner_request_id"], rid)
+                self.assertEqual(tuple(queries), (q,))
+                self.assertTrue(kwargs["cold_metadata"])
+                return [{"status": "MATCH_FOUND", "candidates": []}]
+            with patch("owner_g2_discovery.discover_movie_batch", side_effect=discover) as call:
+                bind_owner_g2(factory, runner)
+                args = dict(factory=factory, owner_root=root, cache_root=root/"cache",
+                            submit=lambda work: work(), handoff=handoff, emit=lambda _: None)
+                self.assertEqual(poll_owner_g2_idle(active={object()}, **args), 0)
+                call.assert_not_called()
+                self.assertEqual(poll_owner_g2_idle(active=set(), **args), 1)
+                self.assertEqual(poll_owner_g2_idle(active=set(), **args), 0)
+                call.assert_called_once()
+                handoff.assert_not_called()
+            receipt = json.loads((root/"inbox"/("g2-"+rid+".receipt.json")).read_text())
+            self.assertEqual(receipt["status"], "COMPLETE")
+            self.assertFalse(list((root/"inbox").glob("*.selected.json")))
+            with self.assertRaisesRegex(ValueError, "METADATA_ONLY_REQUIRED"):
+                discover_movie_batch(None, [q], None, source_url="https://example.org",
+                                     authorized_source=True, browser_port=9555, cold_metadata=True)
 
     def test_metadata_exact_identity_soft_size_and_resolution(self):
         q = MovieQuery("Example", 2026)
