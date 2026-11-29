@@ -197,9 +197,9 @@ class WarmTests(unittest.TestCase):
             other = row("C", 900, title="Different synthetic fixture")
             unobserved = row("D", 999)
             rows = [low, best, other, unobserved]
-            def write(status="MATCH_FOUND", request="cold", duplicate=False):
+            def write(status="MATCH_FOUND", request="cold", duplicate=False, nomination=low):
                 payload = {"request_id": request, "status": status,
-                           "candidates": rows, "selected": low}
+                           "candidates": rows, "selected": nomination}
                 def event(info):
                     return {"step_update": {"tool_name": "call_mcp_tool", "tool_info": info}}
                 events = [
@@ -225,6 +225,12 @@ class WarmTests(unittest.TestCase):
             self.assertEqual(result["cold_review"], {"reported_count": 4,
                 "exact_identity_count": 3, "model_nomination_matches_owner": False})
             self.assertEqual(result["selection"]["expected_hash"], "b"*40)
+            # Same label, distinct synthetic identity must not count as agreement.
+            write(nomination=dict(best, link=low["link"]))
+            self.assertFalse(review()["cold_review"]["model_nomination_matches_owner"])
+            write(nomination=best)
+            self.assertTrue(review()["cold_review"]["model_nomination_matches_owner"])
+            write()
             with self.assertRaisesRegex(ValueError, "AUTHORITY_REQUIRED"):
                 review(authorized_source=False)
             with self.assertRaisesRegex(WarmSessionError, "PROCESS_UNVERIFIED"):
