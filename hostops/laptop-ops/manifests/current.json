@@ -3,7 +3,7 @@
   "operation": "agy-native-browser-readout-1124",
   "category": "diagnostics",
   "risk": "ROUTINE",
-  "script_path": "hostops/laptop-ops/operations/g21-skill-heart-trace-audit.ps1",
-  "script_sha256": "21e4b074447be6ef478133fc889e52826121350fc0882da42eab8232c8f3d69e",
+  "script_path": "hostops/laptop-ops/operations/g21-skill-heart-call-audit.ps1",
+  "script_sha256": "7240d2036039cc2e55308899988f4656ace64c182e5d77e0b0c8993eb9e9f36d",
   "arguments": []
 }
