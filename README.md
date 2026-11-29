@@ -37,7 +37,7 @@ Human đã chọn cho phép chuyển repo sang PUBLIC và **tiếp tục trên c
 - [ADR-0001 — Windows/NAS](docs/DECISIONS/ADR-0001-client-server.md), [ADR-0002 — OMP](docs/DECISIONS/ADR-0002-omp-baseline.md), [ADR-0006 — external subtitle](docs/DECISIONS/ADR-0006-p1-source-agnostic-external-subtitle.md).
 - [OMP feasibility draft](planning/OMP-EVAL-001-DRAFT.md), [AGENTS.md](AGENTS.md), [ChatGPT instructions](chatgpt/PROJECT_INSTRUCTIONS.md).
 
-**Trạng thái:** `main` và nhiều Draft PR/PoC có lịch sử riêng; tài liệu mới ở PR review chưa đồng nghĩa code/build/TV/server/agent đã PASS. Kiểm tra commit, runner, real TV/server evidence trước kết luận. Chỉ merge PR sau **Brain review độc lập PASS + kiểm tra HEAD/base, CI, security và acceptance** theo [Issue #42](https://github.com/trung-via/torrent-tv-vietsub/issues/42); không tự trigger workflow, thay Windows/TV/network hay publish APK.
+**Trạng thái:** `main` và nhiều Draft PR/PoC có lịch sử riêng; tài liệu mới ở PR review chưa đồng nghĩa code/build/TV/server/agent đã PASS. Kiểm tra commit, runner, real TV/server evidence trước kết luận. Chỉ merge PR sau **Brain review PASS (có thể cùng phiên Engineering) + kiểm tra HEAD/base, CI, security và acceptance** theo [Issue #42](https://github.com/trung-via/torrent-tv-vietsub/issues/42); không tự trigger workflow, thay Windows/TV/network hay publish APK.
 
 **License:** audit OMP GPL-3.0-only, submodule và third-party licenses trước import/phân phối; repo PRIVATE không tự miễn nghĩa vụ GPL.
 
