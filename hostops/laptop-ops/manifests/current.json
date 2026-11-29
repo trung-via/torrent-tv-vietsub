@@ -1,9 +1,9 @@
 {
   "schema": "TTV-LAPTOP-HOSTOPS-OPERATION-V1",
   "operation": "agy-native-browser-readout-1124",
-  "category": "diagnostics",
+  "category": "owner-maintenance",
   "risk": "ROUTINE",
-  "script_path": "hostops/laptop-ops/operations/g21-skill-heart-call-audit.ps1",
-  "script_sha256": "7240d2036039cc2e55308899988f4656ace64c182e5d77e0b0c8993eb9e9f36d",
+  "script_path": "hostops/laptop-ops/operations/g21-neon-skill-audit.ps1",
+  "script_sha256": "c1377e076f05c472c787b40a1e7f3375fbb1962c147cf2387a1865428e09f710",
   "arguments": []
 }
