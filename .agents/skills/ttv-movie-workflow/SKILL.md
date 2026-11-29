@@ -7,11 +7,11 @@ description: Tự động tìm kiếm, lựa chọn phim và lưu kết quả đ
 
 ## 1. Kích hoạt
 
-Khi nhận được tên phim và năm phát hành, thực hiện workflow sau.
+Khi nhận được tên phim và năm phát hành, thực hiện workflow tìm kiếm trên EXT.TO.
 
 ## 2. Phương pháp
 
-1. Sử dụng `list_pages` và `select_page` trên tab nguồn đã cấu hình.
+1. Sử dụng `list_pages` và `select_page` trên tab EXT.TO.
 2. Sử dụng cùng `pageId` dạng số cho mọi thao tác trên trang.
 3. Áp dụng phương pháp đọc DOM ngắn gọn bằng `evaluate_script` đã training.
 4. Nhập tên phim và năm phát hành vào ô tìm kiếm và bấm tìm kiếm, chọn 1 ứng viên phù hợp nhất theo tiêu chí xếp hạng trong phạm vi nội dung được phép sử dụng.
