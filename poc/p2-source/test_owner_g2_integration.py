@@ -21,6 +21,49 @@ from owner_g2_submit import submit_private_file
 
 class OwnerIntegrationTests(unittest.TestCase):
 
+    def test_authorized_source_preferences(self):
+        from owner_g2_discovery import _release_rank
+        q = MovieQuery("Licensed fixture", 2026, select_release=True, media_authorized=True)
+        def row(resolution, seeds, size_mb):
+            return dict(resolution=resolution, seeds=seeds, size_mb=size_mb)
+        preferred = row("1080p", 200, 8000)
+        high_seed_4k = row("2160p", 300, 16000)
+        self.assertGreater(_release_rank(high_seed_4k, q), _release_rank(preferred, q))
+        self.assertGreater(_release_rank(preferred, q), _release_rank(row("720p", 900, 8000), q))
+        self.assertGreater(_release_rank(preferred, q), _release_rank(row("1080p", 200, 16000), q))
+        self.assertGreater(_release_rank(row("1080p", 0, 16000), q),
+                           _release_rank(row("1080p", None, 8000), q))
+        self.assertGreater(_release_rank(preferred, q), _release_rank(row("1080p", True, 8000), q))
+        # Read-only metadata order is unchanged.
+        metadata = MovieQuery("Licensed fixture", 2026)
+        self.assertGreater(_release_rank(preferred, metadata), _release_rank(high_seed_4k, metadata))
+        prompt = _prompt(q, "https://example.org/releases", "a"*32)
+        self.assertIn("1080p or 2160p equally", prompt)
+        self.assertIn("soft 5000-12000 MB", prompt)
+        self.assertIn("explicit numeric pageId", prompt)
+
+    def test_authorized_source_selection_soft_size_and_fallback(self):
+        # Synthetic catalog data; no actual media, network or acquisition.
+        q = MovieQuery("Licensed fixture", 2026, select_release=True, media_authorized=True)
+        rid = "a"*32
+        def candidate(res, seeds, size, label, token):
+            return dict(title=q.title, year=q.year, resolution=res, seeds=seeds,
+                        size_mb=size, release_name=label, link="magnet:?xt=urn:btih:"+token*40)
+        first = candidate("2160p", 300, 16000, "fixture-a", "b")
+        second = candidate("1080p", 200, 8000, "fixture-b", "c")
+        fallback = candidate("720p", 900, 2000, "fixture-c", "d")
+        def choose(rows, observed):
+            payload = dict(request_id=rid, status="MATCH_FOUND", candidates=rows,
+                           selected=dict(release_name=rows[0]["release_name"], link=rows[0]["link"]))
+            with patch("owner_g2_discovery._observed_locator",
+                       side_effect=lambda trace, host, name, link, **kw: name in observed):
+                return _selected_metadata(payload, q, rid, "example.org", [])
+        self.assertEqual(choose([second, first, fallback], {"fixture-a","fixture-b","fixture-c"})["release_name"], "fixture-a")
+        self.assertEqual(choose([first, second, fallback], {"fixture-b","fixture-c"})["release_name"], "fixture-b")
+        self.assertEqual(choose([fallback], {"fixture-c"})["release_name"], "fixture-c")
+        self.assertEqual(choose([first], set())["status"], "SELECTED_LOCATOR_UNVERIFIED")
+
+
     def test_selection_private_consumer_publishes_exact_g22_input_once(self):
         from dataclasses import asdict
         with tempfile.TemporaryDirectory() as d:
