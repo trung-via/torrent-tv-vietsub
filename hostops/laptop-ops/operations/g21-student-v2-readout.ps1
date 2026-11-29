@@ -4,7 +4,7 @@ if($env:GITHUB_ACTIONS -eq 'true' -or -not [Environment]::UserInteractive){throw
 $spool=Join-Path $env:ProgramData 'TorrentTVVietsub\LaptopHostOps'
 $rq=Get-Content -LiteralPath (Join-Path $spool 'Requests\request.json') -Raw | ConvertFrom-Json
 $root=Join-Path $env:LOCALAPPDATA 'TorrentTVVietsub\NativeBrowserTest'
-$run=Join-Path $root ('g21-v3-9556-reconcile-'+$rq.nonce)
+$run=Join-Path $root ('g21-v3-9556-reconcile-r2-'+$rq.nonce)
 New-Item -ItemType Directory -Path $run -ErrorAction Stop|Out-Null
 $py=@'
 import pathlib,sys,json,re,datetime,subprocess,urllib.request,os
@@ -113,12 +113,20 @@ if($ids.Count -ne 1 -or @($l|Where-Object {$_.LocalAddress -notin @('127.0.0.1',
 $all=@(Get-CimInstance Win32_Process)
 $p=@($all|Where-Object {$_.ProcessId -eq $ids[0]})
 if($p.Count -ne 1 -or $p[0].Name -ne 'chrome.exe' -or $p[0].CommandLine -notmatch 'CDP9556MovieProfile'){exit 4}
-$busy=@($all|Where-Object {$_.Name -ne 'chrome.exe' -and $_.CommandLine -and ($_.CommandLine.Contains($env:TTV_OLD_RUN) -or ($_.CommandLine -match 'chrome-devtools-mcp' -and $_.CommandLine -match '9556'))})
+$matchesOld=@($all|Where-Object {$_.Name -ne 'chrome.exe' -and $_.CommandLine -and ($_.CommandLine.Contains($env:TTV_OLD_RUN) -or ($_.CommandLine -match 'chrome-devtools-mcp' -and $_.CommandLine -match '9556'))})
+$selfMatch=@($matchesOld|Where-Object {$_.ProcessId -eq $PID}).Count
+$busy=@($matchesOld|Where-Object {$_.ProcessId -ne $PID})
+Write-Output ('OBSERVER_MATCH='+$selfMatch)
+Write-Output ('OTHER_MATCHES='+$busy.Count)
 if($busy.Count){exit 5}
 """
     env=dict(os.environ,TTV_OLD_RUN=str(p.parent))
     cp=subprocess.run(["pwsh","-NoProfile","-NonInteractive","-Command",cmd],env=env,capture_output=True,timeout=20)
+    for name in ("OBSERVER_MATCH","OTHER_MATCHES"):
+        matches=re.findall(r"(?m)^"+name+r"=(\d+)\s*$",cp.stdout.decode("utf-8",errors="replace"))
+        if len(matches)==1:result[name.lower()]=int(matches[0])
     if cp.returncode:return finish("PROCESS_UNVERIFIED",process_code=cp.returncode,**result)
+    if result.get("other_matches")!=0:return finish("PROCESS_EVIDENCE_MISSING",**result)
     op=urllib.request.build_opener(urllib.request.ProxyHandler({}))
     def state():
         with op.open("http://127.0.0.1:9556/json/version",timeout=3) as f:v=json.load(f)
