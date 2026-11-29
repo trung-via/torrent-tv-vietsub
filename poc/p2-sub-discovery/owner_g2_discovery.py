@@ -499,12 +499,48 @@ def run_cold_metadata_capture(root, query, request_id, *, capture):
     exit_code = capture(run)
     if type(exit_code) is not int or exit_code != 0:
         raise WarmSessionError("G2_COLD_PROCESS_UNVERIFIED")
-    if _cold_final(run / "agy-stdout.jsonl").strip() != "SNAPSHOT_RECEIVED":
+    final = _cold_final(run / "agy-stdout.jsonl").strip()
+    if final == "UNKNOWN":
+        if (run / "captured-snapshot.json").exists() or (run / "captured-snapshot.json").is_symlink():
+            raise WarmSessionError("G2_COLD_SNAPSHOT_CONTRADICTORY")
+        return {"status": "UNKNOWN", "candidates": [], "evidence": "NO_STRUCTURED_SNAPSHOT"}
+    if final != "SNAPSHOT_RECEIVED":
         raise WarmSessionError("G2_COLD_SNAPSHOT_ACK_INVALID")
     payload = _read_cold_capture(run)
     if not isinstance(payload, dict):
         raise WarmSessionError("G2_COLD_SNAPSHOT_INVALID")
     return _metadata(payload, query, request_id)
+
+
+def _decode_cold_metadata_outcome(output):
+    """Decode a single complete structured value, not arbitrary text fragments.
+
+    Accept a JSON value, an explicit JSON fence, or a single MCP text-content
+    envelope. The caller still binds the outcome to the current request/page
+    and the metadata-only field contract. Unknown formats remain unverified.
+    """
+    def parse(value):
+        if not isinstance(value, str):
+            return value
+        value = value.strip()
+        fence = re.fullmatch(r"\x60{3}(?:json)?\s*(.*?)\s*\x60{3}", value, re.S)
+        if fence:
+            value = fence.group(1)
+        try:
+            return json.loads(value)
+        except ValueError:
+            return None
+
+    value = parse(output)
+    if isinstance(value, dict) and set(value) == {"content"}:
+        blocks = value["content"]
+        if (not isinstance(blocks, list) or len(blocks) != 1
+                or not isinstance(blocks[0], dict)
+                or set(blocks[0]) != {"type", "text"}
+                or blocks[0]["type"] != "text"):
+            return None
+        value = parse(blocks[0]["text"])
+    return value if isinstance(value, dict) else None
 
 
 def _capture_cold_metadata(run, query, request_id, *, ps, env, source_url, on_exit):
@@ -516,7 +552,9 @@ def _capture_cold_metadata(run, query, request_id, *, ps, env, source_url, on_ex
     import subprocess
     from agy_owner_warm_session import _page_argument, _source_page, _DENIAL
     source_host = _source(source_url)
-    prompt = _prompt(query, source_url, request_id) + (
+    prompt = _prompt(query, source_url, request_id).replace(
+        "Return immediately with compact JSON, no prose.",
+        "Use the structured tool outcome and final response contract below.") + (
         "\nFor this metadata-only capture, the fresh authorized page read must "
         "return one JSON object with request_id, status, candidates using the "
         "metadata schema above. Do not invent records. After the structured "
@@ -540,7 +578,8 @@ def _capture_cold_metadata(run, query, request_id, *, ps, env, source_url, on_ex
     if proc.returncode != 0:
         return proc.returncode
     # The existing final reader checks complete JSONL and a unique final.
-    if _cold_final(trace).strip() != "SNAPSHOT_RECEIVED":
+    final = _cold_final(trace).strip()
+    if final not in ("SNAPSHOT_RECEIVED", "UNKNOWN"):
         raise WarmSessionError("G2_COLD_SNAPSHOT_ACK_INVALID")
     page = None
     pending = None
@@ -574,12 +613,7 @@ def _capture_cold_metadata(run, query, request_id, *, ps, env, source_url, on_ex
                 # No search/extraction heuristic: accept only the exact
                 # structured metadata contract already returned by the tool.
                 snapshot = None
-                if not isinstance(output, str):
-                    continue
-                try:
-                    candidate = json.loads(output)
-                except ValueError:
-                    continue
+                candidate = _decode_cold_metadata_outcome(output)
                 if (isinstance(candidate, dict)
                         and set(candidate) == {"request_id", "status", "candidates"}
                         and candidate.get("request_id") == request_id
@@ -588,6 +622,9 @@ def _capture_cold_metadata(run, query, request_id, *, ps, env, source_url, on_ex
                                 {"title", "year", "resolution", "size_mb", "seeds", "codec"}
                                 for row in candidate["candidates"])):
                     snapshot = candidate
+    if final == "UNKNOWN":
+        # A negative final does not authenticate any candidate or snapshot.
+        return proc.returncode
     if snapshot is None:
         raise WarmSessionError("G2_COLD_STRUCTURED_METADATA_UNOBSERVED")
     # Validate the existing metadata contract before writing the same bytes.
