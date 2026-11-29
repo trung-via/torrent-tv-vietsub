@@ -126,9 +126,16 @@ class WarmTests(unittest.TestCase):
                 return _selected_metadata(payload,q,"turn","example.org",trace)
             result=decide([exact,large,lower,higher,wrong])
             self.assertEqual(result["status"],"SELECTION_READY")
+            # Approved preference: 1080p/4K share the preferred class; higher seeds win.
+            self.assertEqual(result["release_name"],"Higher")
+            self.assertTrue(result["quality_fallback"])  # differs from the exact requested 1080p
+            result=decide([lower,higher,unknown,wrong])
+            self.assertEqual(result["release_name"],"Higher")
+            self.assertTrue(result["quality_fallback"])
+            result=decide([exact,large,lower,wrong])
             self.assertEqual(result["release_name"],"Large")
             self.assertFalse(result["quality_fallback"])
-            result=decide([lower,higher,unknown,wrong])
+            result=decide([lower,unknown,wrong])
             self.assertEqual(result["release_name"],"Lower")
             self.assertTrue(result["quality_fallback"])
             self.assertEqual(decide([unknown])["release_name"],"Unknown")

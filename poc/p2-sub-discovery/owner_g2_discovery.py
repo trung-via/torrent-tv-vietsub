@@ -248,6 +248,11 @@ def _release_rank(row, query):
     seeds = seeds if type(seeds) is int and seeds >= 0 else -1
     size = row.get("size_mb")
     preferred = type(size) is int and 5000 <= size <= 12000
+    if query.select_release and query.media_authorized is True:
+        # 1080p and 4K are peers in the preferred class. Reported seeds
+        # outrank the soft size preference; neither is an admission gate.
+        # Preserve the existing requested-resolution/codec tie break.
+        return (height in (1080, 2160), seeds, preferred, quality)
     return (quality, seeds, preferred)
 
 
@@ -311,10 +316,13 @@ def _prompt(query, source_url, request_id):
         return (
             "Find one best available authorized release of this exact film. "
             "Use only the approved source and ttv-browser task tab: list_pages, "
-            "then a fresh read with that pageId. Stop when a usable match is found; "
-            "compare visible alternatives only, no exhaustive search. "
-            "Rank quality (nearest resolution, requested codec), then reported seeds, "
-            "then soft 5000-12000 MB. Never reject an exact-film release solely for quality, seed or size. "
+            "select the approved tab, then pass its explicit numeric pageId to every page-specific call. "
+            "Prefer compact fresh reads; compare visible authorized alternatives before choosing, no exhaustive search. "
+            "Prefer 1080p or 2160p equally as a resolution class, then higher observed reported seeds, "
+            "then soft 5000-12000 MB, then nearest requested resolution and requested codec. "
+            "Fallback to other available exact-film authorized releases if necessary. "
+            "Unknown seed counts rank below known counts; seed count does not guarantee speed. "
+            "Never reject an exact-film release solely for quality, seed or size. "
             "Read the release label and direct magnet from its source row; normal snapshot is enough. "
             "Unknown metadata including year is null, never invent. Match explicit release_contains. "
             "Stop if rights or access unclear. No bypass, login, other source, download, add, playback or shell. "
