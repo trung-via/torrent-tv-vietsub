@@ -45,11 +45,26 @@ def main():
             if report.get("status")=="G2_BROWSER_NOT_READY" and report.get("agy_calls")==0:prior.append(n)
         except (OSError,ValueError,TypeError):continue
     if len(prior)!=1:return finish("PRIOR_ZERO_CALL_UNVERIFIED",agy_calls=0)
-    # Reuse enrolled dedicated movie profile. The actual candidate owns
-    # listener readiness and can start it if absent; never kill/reset Chrome.
-    profile=local/"CDP9556MovieProfile"
-    if not profile.is_dir() or profile.is_symlink() or not profile.resolve().is_relative_to(local.resolve()):
-        return finish("G2_PROFILE_UNVERIFIED",agy_calls=0)
+    # Prior continuation also stopped before AGY. Bind both terminal receipts.
+    start2=datetime.datetime(2026,11,29,14,52,0,tzinfo=datetime.timezone.utc).timestamp()
+    end2=datetime.datetime(2026,11,29,14,52,30,tzinfo=datetime.timezone.utc).timestamp()
+    prior2=[]
+    for path in (spool/"History").glob("request-*.json"):
+        try:
+            req=json.loads(path.read_text(encoding="utf-8-sig"))
+            n=req.get("nonce","")
+            if req.get("source_commit")!="156a094b34ac3d159879a92485f805f13f4eafc6" or not re.fullmatch("[a-f0-9]{32}",n) or not start2<=req.get("requested_utc_epoch",0)<=end2:continue
+            rec=json.loads((spool/"History"/("receipt-"+n+".json")).read_text(encoding="utf-8-sig"))
+            if rec.get("source_commit")!=req["source_commit"] or rec.get("nonce")!=n or rec.get("result")!="SUCCESS":continue
+            report=json.loads((root/("g21-v4-9556-acceptance-"+n)/"V4_NATIVE_RESULT.json").read_text(encoding="utf-8"))
+            if report.get("status")=="G2_PROFILE_UNVERIFIED" and report.get("agy_calls")==0:prior2.append(n)
+        except (OSError,ValueError,TypeError):continue
+    if len(prior2)!=1:return finish("PRIOR_SECOND_ZERO_CALL_UNVERIFIED",agy_calls=0)
+    # Exact enrolled path from configuration run 46253487290, source 48a2aac0.
+    # root is NativeBrowserTest, not its parent. Reuse the profile; do not create/reset it.
+    profile=root/"CDP9556MovieProfile"
+    if not profile.is_dir() or profile.is_symlink() or not profile.resolve().is_relative_to(root.resolve()):
+        return finish("G2_ENROLLED_PROFILE_UNVERIFIED",agy_calls=0)
     inbox=owner/"inbox"
     if not inbox.is_dir():return finish("OWNER_INBOX_UNVERIFIED",agy_calls=0)
     if any(re.fullmatch(r"g2-[a-f0-9]{32}\.json",p.name) and not p.with_suffix(".receipt.json").is_file() for p in inbox.glob("g2-*.json")):
