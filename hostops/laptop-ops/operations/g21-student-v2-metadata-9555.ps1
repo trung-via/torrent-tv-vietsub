@@ -129,14 +129,14 @@ def probe():
     env["TTV_AGY_MODEL"]=_validated_antigravity_alias("gemini-4-hydrogen-low","low")
     # New task page, existing dedicated browser; no browsing of unrelated tabs.
     with opener.open("http://127.0.0.1:9555/json/list",timeout=3) as f:tabs=json.load(f)
-    site=[t for t in tabs if t.get("type")=="page" and urllib.parse.urlsplit(t.get("url","")).hostname =="webtorrent.io" and urllib.parse.urlsplit(t.get("url","")).path.rstrip("/")=="/free-torrents"]
+    site=[t for t in tabs if t.get("type")=="page" and urllib.parse.urlsplit(t.get("url","")).hostname in ("ext.to","www.ext.to")]
     if len(site)>1:return "G21_STUDENT_TASK_TAB_AMBIGUOUS"
     if not site:
-        with opener.open(urllib.request.Request("http://127.0.0.1:9555/json/new?https://webtorrent.io/free-torrents",method="PUT"),timeout=5) as f:target=json.load(f)
+        with opener.open(urllib.request.Request("http://127.0.0.1:9555/json/new?https://ext.to/",method="PUT"),timeout=5) as f:target=json.load(f)
     else:target=site[0]
     if not target.get("id"):return "G21_STUDENT_TASK_TAB_UNVERIFIED"
-    # G2.1 authorized source selection validation against the existing production catalog.
-    prompt="""You are Hydrogen Low, G2.1 Student Cold source selection validation (merged PR #209). Use only the dedicated ttv-browser MCP 9555 page at https://webtorrent.io/free-torrents, the existing authorized open-license catalog. Evaluate the open movie Sintel (2010) only. List pages, select the exact catalog page using its numeric pageId, use that same explicit numeric pageId on every page-specific call, and compact fresh DOM reads. Compare all visible authorized exact-title alternatives if present; do not exhaustively search. Prefer 1080p/2160p as an equal class, then higher observed reported seeds, then soft 5000-12000 MB, then nearest requested 1080p and requested codec if any. Other resolutions and sizes remain eligible. Unknown seed counts rank below known counts, seeds do not guarantee speed. Never invent resolution, seeds, size, codec or year; null for unknown. If year is not observed mark it null; do not assert exact-year acceptance. No access bypass, login, other sites, download, add, playback, links, magnets, identifiers, shell or private tabs. Return compact JSON status (MATCH_FOUND,NO_MATCH,ACCESS_BLOCKED,TOOL_UNAVAILABLE,UNKNOWN), candidates array of observed {title,year,resolution,seeds,size_mb,codec} rows only; selected_index is zero-based in that array or null, reason (ONE_CANDIDATE,COMPARED,INSUFFICIENT_METADATA,NO_MATCH,ACCESS_BLOCKED,UNKNOWN), recipe_codes (LIST_TASK_TAB,QUERY_TITLE_YEAR,READ_VISIBLE_RESULTS,FILTER_EXACT_TITLE,RANK_SIZE_SEEDS,STOP_ON_DENIAL,MARK_UNKNOWN_METADATA,FINAL_REPORT). If multiple rows are identical or too incomplete to compare, report uncertainty, not invented distinctions. Report only observed catalog evidence. Stop after final result."""
+    # Discovery benchmark on an open licensed film, no torrent acquisition.
+    prompt="""You are Hydrogen Low, G2.1 Student Recipe V2. Use only the existing ttv-browser MCP 9555 EXT.TO task page to check whether publicly visible catalog title and year metadata for Steps (2026) is present. Preferred benchmark recipe transferred from R7: list_pages, then select_page with the exact pageId as a JSON number; pass that SAME explicit numeric pageId to every page-specific call, including take_snapshot and evaluate_script (never omit it or use a quoted string). Prefer one compact read-only DOM extraction with evaluate_script to read the visible title/year together if already available. If an ordinary public catalog query is necessary, use the visible interface and only the minimum necessary calls. Do not assume three calls are sufficient; stop when title/year evidence is sufficient, otherwise mark unknown. Read only title and year; do not collect release rows, seeds, size, filenames, identifiers, download options, links or magnets. No download, add, playback, login, challenge solving, bypass, other sources, shell or private tabs. Stop on access restrictions or ambiguous challenges; no retries. Return compact JSON with status (MATCH_FOUND,NO_MATCH,ACCESS_BLOCKED,TOOL_UNAVAILABLE,UNKNOWN), candidates (title/year only), recipe_codes (LIST_TASK_TAB,QUERY_TITLE_YEAR,STOP_ON_DENIAL,MARK_UNKNOWN_METADATA,FINAL_REPORT), observations (title/year or reason only). Do not guess or continue after final result."""
     (run/"student-prompt.txt").write_text(prompt,encoding="utf-8")
     env["TTV_AGY_PROMPT"]=str(run/"student-prompt.txt")
     cmd="$ErrorActionPreference='Stop'; $p=Get-Content -LiteralPath $env:TTV_AGY_PROMPT -Raw; & $env:TTV_AGY_CLI --model $env:TTV_AGY_MODEL --sandbox --settings $env:TTV_SESSION_SETTINGS --output-format stream-json -p $p; exit $LASTEXITCODE"
@@ -224,28 +224,12 @@ def probe():
     if config_before!=[sha(p) for p in paths]:status="CONFIG_CHANGED"
     elapsed=round(time.monotonic()-start,3)
     report={"schema":"G21_BRAIN_STUDENT_V2","model":"gemini-4-hydrogen-low","status":status,"model_status":model_status,"process_state":process_state,"final_ms":final_time,"first_mcp_ms":first_mcp,"last_mcp_ms":last_mcp,"elapsed_seconds":elapsed,"mcp_outcomes":outcomes,"mcp_errors":errors,"candidate_count":len(final.get("candidates",[])) if isinstance(final.get("candidates"),list) else 0,"recipe_codes":recipe,"source_commit":os.environ.get("TTV_PINNED_SOURCE","")}
-    # Check the model nomination against the merged preference order for observed metadata.
-    # This is a model-output check, not independent source observation.
-    rows=final.get("candidates",[])
-    idx=final.get("selected_index")
-    def rank(r):
-        res=r.get("resolution")
-        seeds=r.get("seeds")
-        size=r.get("size_mb")
-        height={"720p":720,"1080p":1080,"2160p":2160}.get(res) if isinstance(res,str) else None
-        return (height in (1080,2160),seeds if type(seeds) is int and seeds>=0 else -1,
-                type(size) is int and 5000<=size<=12000,
-                (height is not None,-abs(height-1080) if height is not None else -9999,height is not None and height<=1080,True))
-    valid=[i for i,r in enumerate(rows) if isinstance(r,dict) and str(r.get("title","")).strip().casefold()=="sintel" and r.get("year")==2010] if isinstance(rows,list) else []
-    selected_ok=type(idx) is int and idx in valid and bool(valid) and rank(rows[idx])==max(rank(rows[i]) for i in valid)
-    comparable=len({rank(rows[i]) for i in valid})>1
-    report.update({"exact_candidates":len(valid),"selected_rank_matches":selected_ok,"distinct_rank_values":comparable,"rank_source_commit":"1c08c1dc23e30ac0f9877495b9502b2a2c94b512","test_scope":"AUTHORIZED_CATALOG_METADATA_SELECTION_ONLY"})
     write(run/"BRAIN_RESULT.json",{"metrics":report,"model_final":final})
     write(run/"BRAIN_HANDOFF.json",report)
     nonce=os.environ["TTV_READOUT_NONCE"]
     spool=pathlib.Path(os.environ["ProgramData"])/"TorrentTVVietsub"/"LaptopHostOps"/"Receipts"
     write(spool/("g21-student-v2-"+nonce+".json"),report)
-    return "G21_SELECT_"+status+"_P"+process_state+"_M"+str(outcomes)+"_C"+str(report["candidate_count"])+"_E"+str(len(valid))+"_R"+str(int(selected_ok))+"_D"+str(int(comparable))
+    return "G21_STUDENT_"+status+"_P"+process_state+"_M"+str(outcomes)+"_C"+str(report["candidate_count"])+"_F"+str(final_time if final_time is not None else 0)+"_T"+str(round(elapsed*1000))
 try: print(probe())
 except Exception as e:
     (run/"probe-error.txt").write_text(type(e).__name__+":"+str(e),encoding="utf-8")
