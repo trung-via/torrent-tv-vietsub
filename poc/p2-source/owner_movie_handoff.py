@@ -431,6 +431,58 @@ def publish_observed_request(private_root: Path, request_id: str,
                                       post=post, outbox=outbox)
 
 
+
+def publish_observed_magnet_request(private_root: Path, request_id: str,
+                                    observation_path: Path, trusted_path: Path,
+                                    *, post=_post, outbox=None):
+    """Use a locally observed magnet without copying it into trusted caller input.
+
+    The local caller supplies the existing selection authority, expected hash,
+    title, year, release and play intent. The observation supplies only the
+    magnet. Neither the model nor its observation can grant authority.
+    Delegate persistence, ADD reconciliation and receipt delivery unchanged.
+    """
+    root = Path(private_root)
+    if not isinstance(request_id, str) or not re.fullmatch(r"[a-f0-9]{32}", request_id):
+        raise HandoffHold("G2_REQUEST_ID_INVALID")
+    if not root.is_absolute() or not root.is_dir() or root.is_symlink():
+        raise HandoffHold("G2_PRIVATE_ROOT_REQUIRED")
+    paths = (Path(observation_path), Path(trusted_path))
+    for path, limit in zip(paths, (262144, 32768)):
+        if (not path.is_absolute() or path.is_symlink() or not path.is_file()
+                or not 0 < path.stat().st_size <= limit):
+            raise HandoffHold("G2_OBSERVED_INPUT_MISSING")
+    try:
+        observation, trusted = [json.loads(path.read_text(encoding="utf-8")) for path in paths]
+        if (not isinstance(trusted, dict) or
+                set(trusted) != {"schema", "request_id", "selection", "play", "auto_vietsub",
+                                 "observed_release", "observed_year"} or
+                trusted["schema"] != "TTV-G2-SELECTED-RELEASE-V1" or
+                trusted["request_id"] != request_id):
+            raise ValueError
+        fields = trusted["selection"]
+        if (not isinstance(fields, dict) or
+                set(fields) not in ({"expected_hash", "title", "source_authorized",
+                                      "media_authorized", "release_matched"},
+                                     {"expected_hash", "title", "source_authorized",
+                                      "media_authorized", "release_matched", "file_id"})):
+            raise ValueError
+        final = observation["model_final"]
+        candidate = final["candidate"]
+        if (type(trusted["observed_year"]) is not type(final.get("year")) or
+                trusted["observed_year"] != final.get("year") or
+                not isinstance(candidate, dict) or
+                not isinstance(candidate.get("magnet"), str)):
+            raise ValueError
+        selection = SelectedRelease(link=candidate["magnet"], **fields)
+    except (OSError, ValueError, TypeError, KeyError, AttributeError):
+        raise HandoffHold("G2_OBSERVED_INPUT_INVALID") from None
+    return publish_observed_selection(root, request_id, observation, selection,
+                                      release_label=trusted["observed_release"],
+                                      play=trusted["play"], auto_vietsub=trusted["auto_vietsub"],
+                                      post=post, outbox=outbox)
+
+
 def main(argv=None, *, post=_post, outbox=None):
     import sys
     args = list(sys.argv[1:] if argv is None else argv)
@@ -440,6 +492,9 @@ def main(argv=None, *, post=_post, outbox=None):
         elif len(args) == 4 and args[2] == "--observed":
             status = publish_observed_request(Path(args[0]), args[1], Path(args[3]),
                                               post=post, outbox=outbox)
+        elif len(args) == 5 and args[2] == "--observed":
+            status = publish_observed_magnet_request(Path(args[0]), args[1], Path(args[3]),
+                                                     Path(args[4]), post=post, outbox=outbox)
         else:
             raise HandoffHold("G2_ARGUMENTS_INVALID")
         print(status)
