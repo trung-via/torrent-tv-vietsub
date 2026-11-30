@@ -1,6 +1,7 @@
 """Focused E1 receipt parser tests; never launch AGY or access Windows/browser."""
 import ast
 import json
+import re
 from pathlib import Path
 import unittest
 
@@ -15,8 +16,8 @@ class MovieColdReceiptTests(unittest.TestCase):
         tree = ast.parse(embedded)
         compile(tree, str(SOURCE), "exec")
         functions = ast.Module(body=[n for n in tree.body if isinstance(n, ast.FunctionDef)
-                                      and n.name in {"final_result", "marker_observed", "movie_request"}], type_ignores=[])
-        self.ns = {"json": json}
+                                      and n.name in {"final_result", "marker_observed", "movie_request", "site_evidence"}], type_ignores=[])
+        self.ns = {"json": json, "re": re}
         exec(compile(functions, str(SOURCE), "exec"), self.ns)
 
     def test_final_receipt_bound_to_request(self):
@@ -46,3 +47,21 @@ class MovieColdReceiptTests(unittest.TestCase):
         row["year"] = True
         with self.assertRaises(ValueError):
             read(json.dumps(row),"abc","sha")
+
+    def test_extto_evidence_requires_bound_browser_snapshot(self):
+        def event(info):
+            return {"step_update": {"tool_name": "call_mcp_tool", "tool_info": info}}
+        def page(out, host):
+            return 1 if host == "ext.to" and out == "1: https://ext.to/" else None
+        def arg(params):
+            return params.get("pageId")
+        listing = [event({"parameters":{"ToolName":"list_pages","ServerName":"ttv-browser"}}),
+                   event({"output":"1: https://ext.to/"})]
+        def snapshot(index, body):
+            return [event({"parameters":{"ToolName":"take_snapshot","ServerName":"ttv-browser","pageId":index}}),
+                    event({"output":body})]
+        read = self.ns["site_evidence"]
+        self.assertEqual(read(listing,page,arg),"SITE_UNVERIFIED")
+        self.assertEqual(read(listing+snapshot(2,"catalog"),page,arg),"SITE_UNVERIFIED")
+        self.assertEqual(read(listing+snapshot(1,"catalog"),page,arg),"SITE_READ")
+        self.assertEqual(read(listing+snapshot(1,"verify you are human"),page,arg),"ACCESS_BLOCKED")
