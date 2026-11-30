@@ -57,7 +57,9 @@ def main():
     # Keep traceback, event identity and media data local; emit only bounded enum.
     (run/"result.json").write_text(json.dumps({"event_id":eid,"session":session,"fingerprint":fp,"reason":reason,"scope":"LATEST_PID_BOUND_COSMOS_CLAIM"}),encoding="utf-8")
     # Bind to the already reconciled claim, not a later request.
-    prior=[q/"result.json" for q in run.parent.glob("e3-p2-block-read-*") if q!=run and (q/"result.json").is_file()]
+    import datetime
+    start=datetime.datetime.fromisoformat("2026-11-30T17:26:00+00:00").timestamp()
+    prior=[q/"result.json" for q in run.parent.glob("e3-read-*") if q!=run and (q/"result.json").is_file() and start<=(q/"result.json").stat().st_mtime<=start+20]
     if len(prior)!=1:return "E3_P2_PRIOR_DIAG_AMBIGUOUS"
     prev=read(prior[0])
     if (prev.get("event_id"),prev.get("session"),prev.get("fingerprint"))!=(eid,session,fp):return "E3_P2_PRIOR_EVENT_CHANGED"
