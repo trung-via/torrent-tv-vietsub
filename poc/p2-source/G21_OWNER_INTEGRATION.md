@@ -1,4 +1,7 @@
-# G2.1 — minimal Owner integration slice
+# G2.1 — minimal Owner integration slice — RETIRED (historical)
+
+**2026-11-30 E0:** This Movie/G2 architecture is superseded by FLOW3-AGY-FIRST ([roadmap](../../docs/ROADMAP.md), [#215](https://github.com/trung-via/torrent-tv-vietsub/issues/215)). Do not deploy or execute the legacy orchestration or package. The historical Git objects remain available for source and rollback evidence only. Shared G1/browser primitives and media/device interfaces are not retired by this notice. Installed runtime reconciliation remains separate.
+
 
 Core #200 and selected-release handoff/play #199 are merged. This candidate
 extracts G2 private request submission/claim/receipt and native primitives
