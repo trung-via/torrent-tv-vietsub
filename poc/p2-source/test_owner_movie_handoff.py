@@ -160,6 +160,10 @@ class HandoffTests(unittest.TestCase):
             receipt=json.loads((outbox/("g2-"+rid+".library.json")).read_text())
             self.assertEqual((receipt["file_id"],receipt["play"],receipt["auto_vietsub"]),(7,True,True))
             self.assertNotIn("link",receipt)
+            saved=json.loads((root/("g2-"+rid+".selected.json")).read_text())
+            self.assertEqual((saved["observed_release"],saved["observed_year"]),(label,2026))
+            with self.assertRaisesRegex(HandoffHold,"SELECTED_REQUEST_CONFLICT"):
+                publish_observed_selection(root,rid,{**obs,"model_final":{**obs["model_final"],"year":2025}},S,**args)
             with self.assertRaisesRegex(HandoffHold,"SELECTED_REQUEST_CONFLICT"):
                 publish_observed_selection(root,rid,obs,S,**{**args,"auto_vietsub":False})
 
@@ -179,6 +183,7 @@ class HandoffTests(unittest.TestCase):
                 (obs,S,{**args,"release_label":"Other fixture"}),
                 (obs,replace(S,expected_hash="b"*40),args),
                 (obs,replace(S,title="Other film"),args),
+                (obs,replace(S,file_id=-1),args),
             ]:
                 with self.assertRaises(HandoffHold):
                     publish_observed_selection(root,rid,o,s,**kw)
