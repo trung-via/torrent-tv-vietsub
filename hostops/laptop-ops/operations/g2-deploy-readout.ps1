@@ -14,37 +14,62 @@ try {
  $q=Get-Content -LiteralPath $i -Raw|ConvertFrom-Json -AsHashtable
  if($x.request_id -cne $original -or $q.request_id -cne $original -or $q.source_commit -cne '36dc9faf31804e947e00a71fe006c956ebbe09eb' -or $q.schema -cne 'TTV-AGY-MOVIE-CHECK-V1' -or $q.title -cne 'Model Citizen' -or $q.year -ne 2026){throw 'E1_READ_BINDING'}
  $py=@'
-import ast,json,re,pathlib,sys
-from urllib.parse import urlsplit
+import ast,json,re,pathlib,sys,os,hashlib,unicodedata
+from urllib.request import Request,build_opener,ProxyHandler,HTTPRedirectHandler
 run=pathlib.Path(sys.argv[1]);root=run.parent.parent
-result=json.loads((run/"result.json").read_text(encoding="utf-8-sig"))
-final=result.get("model_final")
-if not isinstance(final,dict) or final.get("status")!="CANDIDATE_SELECTED" or final.get("title")!="Model Citizen" or final.get("year")!=2026 or final.get("request_id")!=result.get("request_id"):print("E1_REEVAL_FINAL_INVALID");sys.exit(0)
-label=final.get("candidate",{}).get("release")
-if not isinstance(label,str) or not label.strip():print("E1_REEVAL_LABEL_INVALID");sys.exit(0)
-rows=[]
-for line in (run/"agy-stdout.jsonl").read_text(encoding="utf-8-sig",errors="replace").splitlines():
-    try:
-        e=json.loads(line)
-        if isinstance(e,dict):rows.append(e)
-    except ValueError:pass
-helper=root/"OwnerBridge/app/poc/p2-sub-discovery/agy_owner_warm_session.py"
-tree=ast.parse(helper.read_text(encoding="utf-8-sig"))
-ns={"json":json,"re":re,"urlsplit":urlsplit}
-exec(compile(ast.Module(body=[n for n in tree.body if isinstance(n,ast.FunctionDef) and n.name in ("_source_page","_page_argument")],type_ignores=[]),str(helper),"exec"),ns)
-oldsrc="def site_evidence(records, source_page, page_argument):\n    \"\"\"Read-only public site observation, no acquisition evidence.\"\"\"\n    pending = None\n    selected = None\n    bound_read = False\n    denial = re.compile(r\"access denied|403 forbidden|verify (?:you are|that you are) human|making sure you.re not a bot|anti.bot challenge|just a moment|captcha\",re.I)\n    for event in records:\n        step = event.get(\"step_update\")\n        if not isinstance(step,dict) or step.get(\"tool_name\") != \"call_mcp_tool\":\n            continue\n        info = step.get(\"tool_info\")\n        if not isinstance(info,dict):\n            continue\n        params = info.get(\"parameters\")\n        if isinstance(params,dict) and params.get(\"ToolName\"):\n            pending = (params[\"ToolName\"],next((params[k] for k in (\"ServerName\",\"Server\",\"serverName\",\"server\") if k in params),None),page_argument(params))\n        if \"output\" not in info and not info.get(\"error\"):\n            continue\n        if pending and pending[1] == \"ttv-browser\" and not info.get(\"error\") and not step.get(\"error\"):\n            output = info.get(\"output\")\n            if pending[0] == \"list_pages\":\n                pages = [source_page(output,h) for h in (\"ext.to\",\"www.ext.to\")]\n                pages = [p for p in pages if p is not None]\n                selected = pages[0] if len(pages)==1 else None\n            elif pending[0] == \"take_snapshot\" and selected is not None and pending[2] == selected and isinstance(output,str) and output.strip():\n                if denial.search(output):\n                    return \"ACCESS_BLOCKED\"\n                bound_read = True\n        pending = None\n    return \"SITE_READ\" if bound_read else \"SITE_UNVERIFIED\""
-newsrc="def site_evidence(records, source_page, page_argument, selected_release=None):\n    \"\"\"Observe a bound browser read; never authorize acquisition.\"\"\"\n    pending = None\n    by_id = {}\n    selected = None\n    bound_read = False\n    denial = re.compile(r\"access denied|403 forbidden|verify (?:you are|that you are) human|making sure you.re not a bot|anti.bot challenge|just a moment|captcha\",re.I)\n\n    def identity(event, step, info):\n        for obj in (info, step, event):\n            for key in (\"tool_call_id\",\"toolCallId\",\"step_id\",\"stepId\",\"call_id\",\"callId\"):\n                value = obj.get(key)\n                if type(value) in (str,int) and value != \"\":\n                    return key, str(value)\n        return None\n\n    def normalize(text):\n        return \" \".join(text.casefold().split())\n\n    label = normalize(selected_release) if isinstance(selected_release,str) else \"\"\n    for event in records:\n        step = event.get(\"step_update\")\n        if not isinstance(step,dict) or step.get(\"tool_name\") != \"call_mcp_tool\":\n            continue\n        info = step.get(\"tool_info\")\n        if not isinstance(info,dict):\n            continue\n        key = identity(event,step,info)\n        params = info.get(\"parameters\")\n        if isinstance(params,dict) and params.get(\"ToolName\"):\n            pending = (params[\"ToolName\"],next((params[k] for k in (\"ServerName\",\"Server\",\"serverName\",\"server\") if k in params),None),page_argument(params))\n            if key is not None:\n                by_id[key] = pending\n        if \"output\" not in info and not info.get(\"error\") and not step.get(\"error\"):\n            continue\n        pair = by_id.pop(key,None) if key is not None else pending\n        if pair and pair[1] == \"ttv-browser\" and not info.get(\"error\") and not step.get(\"error\"):\n            output = info.get(\"output\")\n            if pair[0] == \"list_pages\":\n                pages = [source_page(output,h) for h in (\"ext.to\",\"www.ext.to\")]\n                pages = [p for p in pages if p is not None]\n                selected = pages[0] if len(pages)==1 else None\n            elif pair[0] in (\"take_snapshot\",\"evaluate_script\") and selected is not None and pair[2] == selected and isinstance(output,str) and output.strip():\n                if denial.search(output):\n                    return \"ACCESS_BLOCKED\"\n                # The native CLI may return a DOM read via evaluate_script,\n                # rather than a snapshot. For that path require the model's\n                # selected release label in the actual bound read output.\n                if pair[0] == \"take_snapshot\" or (label and label in normalize(output)):\n                    bound_read = True\n        if pair == pending:\n            pending = None\n    return \"SITE_READ\" if bound_read else \"SITE_UNVERIFIED\""
-before={"re":re};after={"re":re}
-exec(compile(oldsrc,"old","exec"),before)
-exec(compile(newsrc,"candidate","exec"),after)
-page=ns["_source_page"];arg=ns["_page_argument"]
-prior=before["site_evidence"](rows,page,arg)
-current=after["site_evidence"](rows,page,arg,label)
-negative=after["site_evidence"](rows,page,arg,"__UNOBSERVED_SYNTHETIC_LABEL__")
-if prior=="SITE_UNVERIFIED" and current=="SITE_READ" and negative=="SITE_UNVERIFIED":
-    print("E1_REEVAL_OLD_UNVERIFIED_NEW_READ_NEGATIVE_PASS")
-else:
-    print("E1_REEVAL_"+prior+"_"+current+"_"+negative)
+result=json.loads((run/"result.json").read_text(encoding="utf-8-sig"));f=result.get("model_final")
+if not isinstance(f,dict) or f.get("status")!="CANDIDATE_SELECTED" or f.get("title")!="Model Citizen" or f.get("year")!=2026 or f.get("request_id")!=result.get("request_id"):
+    print("E2_LOCAL_CANDIDATE_INVALID");sys.exit(0)
+candidate=f.get("candidate",{})
+if not isinstance(candidate,dict) or not isinstance(candidate.get("release"),str) or not candidate["release"].strip():
+    print("E2_LOCAL_CANDIDATE_INVALID");sys.exit(0)
+# Check only the exact retained request and existing private paths. Do not export any identifiers.
+rid=result["request_id"];spool=pathlib.Path(os.environ["ProgramData"])/"TorrentTVVietsub/LaptopHostOps"
+name="g2-"+rid+".selected.json";roots=(run,root/"OwnerBridge",root/"OwnerBridge/app/poc/p2-source",root/"movie-discovery",spool/"Requests")
+selected=[p/name for p in roots if (p/name).is_file()]
+installed=root/"OwnerBridge/app/poc/p2-source/owner_movie_handoff.py"
+# Read-only inventory includes files whose Library title may be an alias.
+class NoRedirect(HTTPRedirectHandler):
+    def redirect_request(self,*a,**k):return None
+op=build_opener(ProxyHandler({}),NoRedirect())
+def post(payload):
+    req=Request("http://127.0.0.1:8090/torrents",data=json.dumps(payload).encode(),headers={"Content-Type":"application/json"},method="POST")
+    with op.open(req,timeout=4) as r:
+        raw=r.read(2*1024*1024+1)
+        if r.status!=200 or len(raw)>2*1024*1024:raise ValueError("response")
+        return json.loads(raw)
+def norm(x):
+    return " ".join(re.sub(r"[^a-z0-9]+"," ",unicodedata.normalize("NFKC",str(x)).casefold()).split())
+def title(x):return bool(re.search(r"(?:^| )model citizen(?: |$)",norm(x)))
+def year(x):return bool(re.search(r"(?:^| )2026(?: |$)",norm(x)))
+def video(x):return bool(re.search(r"\.(mp4|mkv|webm|avi|mov|m4v|ts|m2ts)$",x,re.I)) and not bool(re.search(r"(?:^|[\\/\s._-])(sample|trailer|extras?|bonus)(?:[\\/\s._-]|$)",x,re.I))
+try:
+    rows=post({"action":"list"})
+    if rows is None:rows=[]
+    if not isinstance(rows,list) or len(rows)>1000:raise ValueError("inventory")
+    matches=0;errors=0;complete=0
+    for row in rows:
+        try:
+            if not isinstance(row,dict):raise ValueError()
+            h=row.get("hash","")
+            if not isinstance(h,str) or not re.fullmatch(r"[a-fA-F0-9]{40}",h):raise ValueError()
+            m=post({"action":"get","hash":h})
+            if not isinstance(m,dict) or str(m.get("hash","")).lower()!=h.lower():raise ValueError()
+            files=m.get("file_stats")
+            if not files:
+                files=json.loads(m.get("data") or "{}").get("TorrServer",{}).get("Files",[])
+            if not isinstance(files,list) or not files:raise ValueError()
+            complete+=1
+            context=[row.get("name",""),row.get("title",""),m.get("name",""),m.get("title","")]
+            for v in files:
+                if not isinstance(v,dict) or not isinstance(v.get("path"),str):continue
+                p=v["path"];leaf=re.split(r"[\\/]",p)[-1]
+                if video(p) and title(leaf) and (year(p) or any(title(x) and year(x) for x in context)):
+                    matches+=1
+        except Exception:errors+=1
+    loc=int(any(k in candidate for k in ("link","magnet","expected_hash","source_url")))
+    print("E2_LOCAL_LIBRARY_N"+str(len(rows))+"_READ"+str(complete)+"_ERR"+str(errors)+"_MATCH"+str(matches)+"_LOC"+str(loc)+"_SEL"+str(len(selected))+"_HELP"+str(int(installed.is_file())))
+except Exception:print("E2_LOCAL_LIBRARY_READ_ERROR")
 '@
  $tmp=Join-Path $env:TEMP ('ttv-e1-trace-'+$rq.nonce+'.py')
  [IO.File]::WriteAllText($tmp,$py,[Text.UTF8Encoding]::new($false))
