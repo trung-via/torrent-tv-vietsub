@@ -81,7 +81,7 @@ def selection_prompt(request, nonce):
              "candidate":{"release":"observed release label","resolution":1080,
                           "seeds":None,"size_mb":None,"codec":None}}
     return ("Use existing ttv-browser MCP on CDP 9556, EXT.TO only. "
-            "Read public metadata for this authorized-media selection request: "
+            "Read the available release metadata for the requested movie: "
             +json.dumps(request,ensure_ascii=True)+". "
             "Use the installed tool schemas; use the actual numeric pageId from list_pages "
             "for calls whose schema requires pageId. If a call reports an ID error, "
