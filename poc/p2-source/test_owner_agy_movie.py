@@ -15,7 +15,7 @@ class MovieColdReceiptTests(unittest.TestCase):
         tree = ast.parse(embedded)
         compile(tree, str(SOURCE), "exec")
         functions = ast.Module(body=[n for n in tree.body if isinstance(n, ast.FunctionDef)
-                                      and n.name in {"final_result", "marker_observed"}], type_ignores=[])
+                                      and n.name in {"final_result", "marker_observed", "movie_request"}], type_ignores=[])
         self.ns = {"json": json}
         exec(compile(functions, str(SOURCE), "exec"), self.ns)
 
@@ -33,3 +33,16 @@ class MovieColdReceiptTests(unittest.TestCase):
         self.assertTrue(self.ns["marker_observed"]([start, output], "exact-marker"))
         self.assertFalse(self.ns["marker_observed"]([output], "exact-marker"))
         self.assertFalse(self.ns["marker_observed"]([start, output], "wrong-marker"))
+
+    def test_dynamic_payload_preserves_optional_year_and_binding(self):
+        row = {"schema":"TTV-AGY-MOVIE-CHECK-V1","request_id":"abc",
+               "source_commit":"sha","title":"Synthetic Film A","year":None}
+        read = self.ns["movie_request"]
+        self.assertEqual(read(json.dumps(row),"abc","sha"),{"title":"Synthetic Film A","year":None})
+        row["year"] = 2026
+        self.assertEqual(read(json.dumps(row),"abc","sha")["year"],2026)
+        with self.assertRaises(ValueError):
+            read(json.dumps(row),"other","sha")
+        row["year"] = True
+        with self.assertRaises(ValueError):
+            read(json.dumps(row),"abc","sha")
