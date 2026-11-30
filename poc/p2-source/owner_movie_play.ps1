@@ -1,5 +1,6 @@
 # G2.3: reuse #191 paired remote protocol; input is private G2.2 receipt.
-param([Parameter(Mandatory=$true)][ValidatePattern('^[a-f0-9]{32}$')][string]$RequestId)
+param([Parameter(Mandatory=$true)][ValidatePattern('^[a-f0-9]{32}$')][string]$RequestId,
+      [ValidatePattern('^[a-f0-9]{32}$')][string]$PlaybackRequestId = $RequestId)
 $LibraryReceipt=Join-Path $env:ProgramData ('TorrentTVVietsub\LaptopHostOps\Receipts\g2-'+$RequestId+'.library.json')
 $ErrorActionPreference='Stop'
 Set-StrictMode -Version Latest
@@ -118,9 +119,9 @@ try{
  if($null -ne $before -and $before -ge 10){$start=$before}
  $stage='LAUNCH_ONCE'
  # One-shot receipt prevents duplicate dispatch after uncertain HTTP response.
- $receipt=Join-Path $dir ('g23-'+$selected.request_id+'-launch-attempt.json')
+ $receipt=Join-Path $dir ('g23-'+$PlaybackRequestId+'-launch-attempt.json')
  if(Test-Path -LiteralPath $receipt){Write-Host 'G23_PLAY=HOLD_PRIOR_ATTEMPT_EXISTS';exit 0}
- $marker=@{attempt=[string]$selected.request_id;utc=[DateTime]::UtcNow.ToString('o');state='DISPATCH_STARTED';hash=$hash;file=$idx}|ConvertTo-Json -Compress
+ $marker=@{attempt=$PlaybackRequestId;library_request_id=$RequestId;utc=[DateTime]::UtcNow.ToString('o');state='DISPATCH_STARTED';hash=$hash;file=$idx}|ConvertTo-Json -Compress
  $stream=[IO.File]::Open($receipt,[IO.FileMode]::CreateNew,[IO.FileAccess]::Write,[IO.FileShare]::None)
  try{
   $bytes=[Text.Encoding]::UTF8.GetBytes($marker)
@@ -130,7 +131,7 @@ try{
  $params=@{torrent=$hash;file=$idx;t=$start;from='Torrent TV Windows Runner'}
  # Only an explicit concierge request, bound through the private receipt,
  # carries the one-shot intent. Ordinary play uses the unchanged protocol.
- if($autoVietsub){$params.flow3Vietsub=[string]$selected.request_id}
+ if($autoVietsub){$params.flow3Vietsub=$PlaybackRequestId}
  $body=@{params=$params}|ConvertTo-Json -Depth 4 -Compress
  $r=Invoke-RestMethod -Uri ($base+'/omp/launch') -Method POST -Headers @{Authorization=('Bearer '+$token)} -ContentType 'application/json' -Body $body -TimeoutSec 8 -NoProxy -MaximumRedirection 0
  if($r.ok -ne $true){throw 'LAUNCH_NOT_ACKNOWLEDGED'}
