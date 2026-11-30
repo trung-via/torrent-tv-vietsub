@@ -56,7 +56,29 @@ def main():
     # Only allowlisted source-owned codes, never free exception text or private paths.
     # Keep traceback, event identity and media data local; emit only bounded enum.
     (run/"result.json").write_text(json.dumps({"event_id":eid,"session":session,"fingerprint":fp,"reason":reason,"scope":"LATEST_PID_BOUND_COSMOS_CLAIM"}),encoding="utf-8")
-    return "E3_P2_COSMOS_BLOCK_"+reason
+    # Bind to the already reconciled claim, not a later request.
+    prior=[q/"result.json" for q in run.parent.glob("e3-p2-block-read-*") if q!=run and (q/"result.json").is_file()]
+    if len(prior)!=1:return "E3_P2_PRIOR_DIAG_AMBIGUOUS"
+    prev=read(prior[0])
+    if (prev.get("event_id"),prev.get("session"),prev.get("fingerprint"))!=(eid,session,fp):return "E3_P2_PRIOR_EVENT_CHANGED"
+    modules={"automatic_vietsub_flow":"AUTO_FLOW","agy_opensubtitles_acquisition":"AGY_ACQ","agy_v13_native_producer":"AGY_NATIVE","agy_owner_warm_session":"AGY_WARM","owner_session_bridge":"BRIDGE","owner_p3_p4_runtime":"RUNTIME","cached_en_direct_handoff":"EN_HANDOFF","subtitle_api":"SUB_API","opensubtitles_client":"OST_CLIENT","agy_cli_provider":"AGY_CLI","lean120":"LEAN120"}
+    frames=[]
+    types=[]
+    for l in seg:
+        fm=re.search(r'File "([^"]+)", line (\d+), in ([A-Za-z_][A-Za-z0-9_]*)',l)
+        if fm:
+            name=re.split(r"[/\\]",fm[1])[-1].removesuffix(".py")
+            if name in modules:frames.append((modules[name],int(fm[2])))
+        ex=re.match(r"^\s*(?:[A-Za-z_][A-Za-z0-9_.]*\.)?(ValueError|RuntimeError|TypeError|KeyError|AttributeError|OSError|FileNotFoundError|PermissionError|TimeoutError|TimeoutExpired|ConnectionError|ConnectionResetError|JSONDecodeError|UnicodeDecodeError|SubtitleApiError|HTTPError|URLError|AssertionError|CalledProcessError|ImportError|ModuleNotFoundError)(?::\s*(.*))?$",l)
+        if ex:types.append((ex[1].upper(),ex[2] or ""))
+    kind,msg=types[-1] if types else ("UNKNOWN","")
+    file,line=frames[-1] if frames else ("UNKNOWN",0)
+    lower=msg.lower()
+    category="OTHER"
+    for k,pat in [("NO_MATCH",r"no (matching|suitable|valid|eligible|english|subtitle|candidate)|not found|no_match"),("ACCESS",r"captcha|cloudflare|forbidden|access denied|401|403"),("TIMEOUT",r"timed? ?out|timeout"),("CONFIG",r"not configured|not provisioned|configuration|missing.*key|not enabled"),("BROWSER",r"browser|cdp|devtools|mcp"),("DOWNLOAD",r"download|archive|zip"),("INDEX",r"index|fingerprint|digest|sha256"),("CUES",r"cue|subtitle.*parse|srt|vtt"),("CLI",r"agy|cli|provider|model")]:
+        if re.search(pat,lower):category=k;break
+    # Exports only fixed classes and source-module aliases, not exception text.
+    return "E3_P2_ERR_"+kind+"_"+file+"_L"+str(line)+"_"+category
 try:print(main())
 except Exception:print("E3_P2_READ_LOCAL_ERROR")
 '@
