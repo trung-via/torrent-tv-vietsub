@@ -4,6 +4,6 @@
   "category": "diagnostics",
   "risk": "ROUTINE",
   "script_path": "hostops/laptop-ops/operations/g2-deploy-readout.ps1",
-  "script_sha256": "acc94acf7c62533a43f441837a9389785bcc34e169904f9f41cb9676fdd0824b",
+  "script_sha256": "5ad8fd08bf6076d0c79d6d03df118aca5a50d6a64fd7249de449d25da502c72f",
   "arguments": []
 }
