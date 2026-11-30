@@ -1,64 +1,44 @@
-# Compare installed source to the already verified standalone G2 candidate.
-# No install, start/stop, provider, TV or TorrServer operation.
+# Read only the exact failed E1 task. No AGY, media or device effects.
 Set-StrictMode -Version Latest
 $ErrorActionPreference='Stop'
-if($env:GITHUB_ACTIONS -eq 'true' -or -not [Environment]::UserInteractive){throw 'OWNER_CONTEXT_REQUIRED'}
 $spool=Join-Path $env:ProgramData 'TorrentTVVietsub\LaptopHostOps'
 $rq=Get-Content -LiteralPath (Join-Path $spool 'Requests\request.json') -Raw|ConvertFrom-Json
 if($rq.schema -cne 'TTV-LAPTOP-HOSTOPS-REQUEST-V1' -or $rq.nonce -cnotmatch '^[a-f0-9]{32}$'){throw 'REQUEST_INVALID'}
-$owner=Join-Path $env:LOCALAPPDATA 'TorrentTVVietsub\OwnerBridge'
-$d2=Join-Path $owner 'app\poc\p2-sub-discovery'
-$files=[ordered]@{
- 'agy_owner_warm_session.py'='9cbc45c643d99cc9655fe9a7357eafd07cd227d0'
- 'agy_v13_native_producer.py'='cfd8af916f73eff84cbb46ca75f0eab184540641'
- 'owner_g2_discovery.py'='4b4a0ccd9b7657bd687e390b287cc41ba3c2cde2'
- 'owner_g2_inbox.py'='6ae25b5d222752019c7999ac8945626f1a2ceb89'
- 'owner_g2_submit.py'='0eafd74eeb08dac8d461a353dbe96447e5a783c1'
- 'owner_movie_handoff.py'='0e5d351af58d089bd53d3fd78b4a6f46509ecbbb'
- 'owner_p3_p4_runtime.py'='33277f5ea67cabf95cb096ba87a6c2c659bfb6e1'
- 'owner_session_bridge.py'='3b6faaeb4481ea8c1a06b0bcd777dbdad336070e'
- 'agy_v13_browser_evidence.py'='37913c008f2cc521494ac076fe1e7b8fa2ba08b2'
- 'start-owner-session-agent.ps1'='bcf78d240aca9a73d1f2d6bf679d2ea7fd0f085b'
-}
-$code='G2_DEPLOY_LOCAL_ERROR'
-try{
- $t=Get-ScheduledTask -TaskName 'TorrentTV-Vietsub-OwnerAgent' -TaskPath '\'
- $state=([string]$t.State).ToUpperInvariant()
- if($state -cnotin @('DISABLED','READY','RUNNING','QUEUED')){$state='UNKNOWN'}
- $mask=''
- foreach($name in $files.Keys){
-  $path=if($name -ceq 'start-owner-session-agent.ps1'){Join-Path $owner $name}else{Join-Path $d2 $name}
-  if(-not (Test-Path -LiteralPath $path -PathType Leaf)){$mask+='A';continue}
-  $item=Get-Item -LiteralPath $path
-  if($item.Attributes -band [IO.FileAttributes]::ReparsePoint){$mask+='U';continue}
-  $blob=(& git hash-object --no-filters -- $path 2>$null|Out-String).Trim()
-  if($LASTEXITCODE -ne 0 -or $blob -cnotmatch '^[a-f0-9]{40}$'){$mask+='U'}
-  elseif($blob -ceq $files[$name]){$mask+='M'}else{$mask+='D'}
+$original='000000000000000000000001b22d277c'
+$run=Join-Path $env:LOCALAPPDATA ('TorrentTVVietsub\LaptopHostOps\agy-movie-'+$original)
+$code='E1_READ_LOCAL_ERROR'
+try {
+ $p=Join-Path $run 'result.json'
+ $i=Join-Path $spool ('Requests\agy-movie-'+$original+'.json')
+ $x=Get-Content -LiteralPath $p -Raw|ConvertFrom-Json -AsHashtable
+ $q=Get-Content -LiteralPath $i -Raw|ConvertFrom-Json -AsHashtable
+ if($x.request_id -cne $original -or $q.request_id -cne $original -or $q.source_commit -cne '2b6ecef1b1930b2235a60c848082fa07bc417f70' -or $q.schema -cne 'TTV-AGY-MOVIE-CHECK-V1'){throw 'E1_READ_BINDING'}
+ $f=$x.model_final
+ $b=if($x.browser_marker_observed -eq $true){1}else{0}
+ $v=if($null -ne $f){1}else{0}
+ $s=0;$m=0;$t=0;$y=0;$r=0
+ if($v){
+  if($f['status'] -ceq 'REQUEST_CHECK_OK'){$s=1}
+  if($f['marker'] -is [string] -and $f['marker'] -cmatch ('^TTV_E1_'+$original+'_[a-f0-9]{16}$')){$m=1}
+  if($f['title'] -ceq $q.title){$t=1}
+  if($f.Contains('year') -and $null -eq $f['year'] -and $null -eq $q.year){$y=1}
+  if($f['request_id'] -ceq $original){$r=1}
  }
- # Configuration presence only. No environment secrets or values are logged.
- $launch=Join-Path $owner 'start-owner-session-agent.ps1'
- $text=if(Test-Path -LiteralPath $launch -PathType Leaf){Get-Content -LiteralPath $launch -Raw}else{''}
- function Flag([string]$name){
-  if($text -match ('(?im)^\s*\$env:'+ [regex]::Escape($name) +'\s*=\s*[''"]1[''"]')){return 'L'}
-  if([Environment]::GetEnvironmentVariable($name,'User') -ceq '1'){return 'U'}
-  if([Environment]::GetEnvironmentVariable($name,'Machine') -ceq '1'){return 'M'}
-  if([Environment]::GetEnvironmentVariable($name,'Process') -ceq '1'){return 'P'}
-  return '0'
+ $last=$null
+ foreach($line in Get-Content -LiteralPath (Join-Path $run 'agy-stdout.jsonl')){
+  try{$e=$line|ConvertFrom-Json -AsHashtable -ErrorAction Stop}catch{continue}
+  if($e -is [System.Collections.IDictionary] -and $e['event'] -ceq 'result' -and $e['result'] -is [System.Collections.IDictionary] -and $e['result']['response'] -is [string]){$last=$e['result']['response']}
  }
- $hooks=''
- foreach($entry in @('owner_session_bridge.py','owner_p3_p4_runtime.py','agy_v13_native_producer.py')){
-  $f=Join-Path $d2 $entry
-  if(-not (Test-Path -LiteralPath $f -PathType Leaf)){$hooks+='A';continue}
-  if((Get-Item -LiteralPath $f).Attributes -band [IO.FileAttributes]::ReparsePoint){$hooks+='U';continue}
-  $src=Get-Content -LiteralPath $f -Raw
-  $hooks+=if($src -match 'owner_g2_(inbox|discovery|submit)|poll_owner_g2_idle|g2_discover|TTV_G2_WARM'){'Y'}else{'N'}
+ $j=0;$id=0;$shape='NONE'
+ if($null -ne $last){
+  $shape='TEXT'
+  $str=$last.Trim()
+  $fence=[string][char]96+[string][char]96+[string][char]96
+  if($str.StartsWith($fence) -and $str.EndsWith($fence)){$shape='FENCED';$str=$str.Substring(3,$str.Length-6).Trim();if($str.StartsWith('json')){$str=$str.Substring(4).Trim()}}
+  try{$obj=$str|ConvertFrom-Json -AsHashtable -ErrorAction Stop;if($obj -is [System.Collections.IDictionary]){$j=1;if($obj['request_id'] -ceq $original){$id=1}}}catch{}
  }
- $ports=''
- foreach($port in @(9555,9556)){
-  $ports+=if(@(Get-NetTCPConnection -State Listen -LocalPort $port -ErrorAction SilentlyContinue).Count -gt 0){'Y'}else{'N'}
- }
- $code='E0_READ_T'+$state+'_F'+$mask+'_N'+(Flag 'TTV_NATIVE_V13')+'_W'+(Flag 'TTV_G2_WARM')+'_H'+$hooks+'_P'+$ports
-}catch{$code='G2_DEPLOY_LOCAL_ERROR'}
+ $code='E1_READ_B'+$b+'_F'+$v+'_S'+$s+'_M'+$m+'_T'+$t+'_Y'+$y+'_R'+$r+'_J'+$j+'_I'+$id+'_'+$shape
+}catch{$code='E1_READ_LOCAL_ERROR'}
 $doc=@{schema='TTV-ODYSSEY-STAGE-V1';nonce=$rq.nonce;reason=$code}
 [IO.File]::WriteAllText((Join-Path $spool ('Receipts\odyssey-stage-'+$rq.nonce+'.json')),($doc|ConvertTo-Json -Compress),[Text.UTF8Encoding]::new($false))
 Write-Output $code
