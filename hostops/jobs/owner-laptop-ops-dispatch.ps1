@@ -373,13 +373,16 @@ if (Test-Path -LiteralPath $requestFile) {
         $oldReceipt.result -cnotin @('SUCCESS','FAILED_NO_RETRY')) {
         throw 'HOSTOPS_OWNER_OPS_UNRESOLVED_PREVIOUS_REQUEST'
     }
-    if ($movieIngress -and $oldRequest.manifest_path -ceq 'hostops/laptop-ops/manifests/agy-movie.json' -and
-        $oldReceipt.source_commit -ceq $oldRequest.source_commit -and
-        $oldReceipt.result -ceq 'FAILED_NO_RETRY' -and $oldReceipt.operation -ceq 'NONE') {
+    # Reconcile only the retired E1.2 distribution attempt before moving on.
+    if ($movieIngress -and $oldRequest.source_commit -ceq 'cefe23682648f7a8c3ea67bb24c51266a77bec85') {
         $oldStage = Join-Path $outbox ('odyssey-stage-' + $oldRequest.nonce + '.json')
-        if (-not (Test-Path -LiteralPath $oldStage)) {
-            Write-Output ('E1_PREVIOUS_PREOP_REJECTION_SOURCE=' + $oldRequest.source_commit)
+        if ($oldRequest.nonce -cne ([UInt64]7284152317).ToString('x32') -or
+            $oldReceipt.source_commit -cne $oldRequest.source_commit -or
+            $oldReceipt.result -cne 'FAILED_NO_RETRY' -or $oldReceipt.operation -cne 'NONE' -or
+            (Test-Path -LiteralPath $oldStage)) {
+            throw 'E1_PREVIOUS_EFFECT_RECONCILE_REQUIRED'
         }
+        Write-Output ('E1_PREVIOUS_PREOP_REJECTION_SOURCE=' + $oldRequest.source_commit)
     }
     # Archive the service-owned request. The Owner-owned receipt has a
     # different ACL and must be COPIED, not moved by NETWORK_SERVICE.
