@@ -1,6 +1,7 @@
 # G2.3: reuse #191 paired remote protocol; input is private G2.2 receipt.
 param([Parameter(Mandatory=$true)][ValidatePattern('^[a-f0-9]{32}$')][string]$RequestId,
-      [ValidatePattern('^[a-f0-9]{32}$')][string]$PlaybackRequestId = $RequestId)
+      [ValidatePattern('^[a-f0-9]{32}$')][string]$PlaybackRequestId = $RequestId,
+      [switch]$EnableVietsub)
 $LibraryReceipt=Join-Path $env:ProgramData ('TorrentTVVietsub\LaptopHostOps\Receipts\g2-'+$RequestId+'.library.json')
 $ErrorActionPreference='Stop'
 Set-StrictMode -Version Latest
@@ -21,10 +22,10 @@ try{
     $selected.play -isnot [bool] -or -not $selected.play -or [string]$selected.request_id -cne $RequestId -or
     [string]$selected.selection_digest -cnotmatch '^[a-f0-9]{64}$' -or [string]$selected.torrent_hash -cnotmatch '^[a-f0-9]{40}$' -or
     ($selected.file_id -isnot [int] -and $selected.file_id -isnot [long]) -or $selected.file_id -lt 0 -or $selected.file_id -gt [int]::MaxValue){throw 'RECEIPT_INVALID'}
- $autoVietsub=$false
+ $autoVietsub=$EnableVietsub.IsPresent
  if($selected.PSObject.Properties['auto_vietsub']){
   if($selected.auto_vietsub -isnot [bool]){throw 'RECEIPT_AUTO_VIETSUB_INVALID'}
-  $autoVietsub=$selected.auto_vietsub
+  $autoVietsub=$autoVietsub -or $selected.auto_vietsub
  }
  $hash=[string]$selected.torrent_hash
  $idx=[int]$selected.file_id
@@ -129,7 +130,7 @@ try{
   $stream.Flush($true)
  }finally{$stream.Dispose()}
  $params=@{torrent=$hash;file=$idx;t=$start;from='Torrent TV Windows Runner'}
- # Only an explicit concierge request, bound through the private receipt,
+ # Only an explicit trusted play intent or an existing private concierge receipt
  # carries the one-shot intent. Ordinary play uses the unchanged protocol.
  if($autoVietsub){$params.flow3Vietsub=$PlaybackRequestId}
  $body=@{params=$params}|ConvertTo-Json -Depth 4 -Compress
