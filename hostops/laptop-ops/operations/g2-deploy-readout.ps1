@@ -4,7 +4,7 @@ $ErrorActionPreference='Stop'
 $spool=Join-Path $env:ProgramData 'TorrentTVVietsub\LaptopHostOps'
 $rq=Get-Content -LiteralPath (Join-Path $spool 'Requests\request.json') -Raw|ConvertFrom-Json
 if($rq.schema -cne 'TTV-LAPTOP-HOSTOPS-REQUEST-V1' -or $rq.nonce -cnotmatch '^[a-f0-9]{32}$'){throw 'REQUEST_INVALID'}
-$original='000000000000000000000001b2642cf8'
+$original='000000000000000000000001b27e0df3'
 $run=Join-Path $env:LOCALAPPDATA ('TorrentTVVietsub\LaptopHostOps\agy-movie-'+$original)
 $code='E1_READ_LOCAL_ERROR'
 try {
@@ -12,64 +12,70 @@ try {
  $i=Join-Path $spool ('Requests\agy-movie-'+$original+'.json')
  $x=Get-Content -LiteralPath $p -Raw|ConvertFrom-Json -AsHashtable
  $q=Get-Content -LiteralPath $i -Raw|ConvertFrom-Json -AsHashtable
- if($x.request_id -cne $original -or $q.request_id -cne $original -or $q.source_commit -cne '36dc9faf31804e947e00a71fe006c956ebbe09eb' -or $q.schema -cne 'TTV-AGY-MOVIE-CHECK-V1' -or $q.title -cne 'Model Citizen' -or $q.year -ne 2026){throw 'E1_READ_BINDING'}
+ if($x.request_id -cne $original -or $q.request_id -cne $original -or $q.source_commit -cne '54838cc2947df326976433db5858e54c47a0bc9d' -or $q.schema -cne 'TTV-AGY-MOVIE-CHECK-V1' -or $q.title -cne 'Model Citizen' -or $q.year -ne 2026){throw 'E1_READ_BINDING'}
  $py=@'
-import ast,json,re,pathlib,sys,os,hashlib,unicodedata
-from urllib.request import Request,build_opener,ProxyHandler,HTTPRedirectHandler
+import ast,json,re,pathlib,sys,collections
+from urllib.parse import urlsplit
 run=pathlib.Path(sys.argv[1]);root=run.parent.parent
-result=json.loads((run/"result.json").read_text(encoding="utf-8-sig"));f=result.get("model_final")
-if not isinstance(f,dict) or f.get("status")!="CANDIDATE_SELECTED" or f.get("title")!="Model Citizen" or f.get("year")!=2026 or f.get("request_id")!=result.get("request_id"):
-    print("E2_LOCAL_CANDIDATE_INVALID");sys.exit(0)
-candidate=f.get("candidate",{})
-if not isinstance(candidate,dict) or not isinstance(candidate.get("release"),str) or not candidate["release"].strip():
-    print("E2_LOCAL_CANDIDATE_INVALID");sys.exit(0)
-# Check only the exact retained request and existing private paths. Do not export any identifiers.
-rid=result["request_id"];spool=pathlib.Path(os.environ["ProgramData"])/"TorrentTVVietsub/LaptopHostOps"
-name="g2-"+rid+".selected.json";roots=(run,root/"OwnerBridge",root/"OwnerBridge/app/poc/p2-source",root/"movie-discovery",spool/"Requests")
-selected=[p/name for p in roots if (p/name).is_file()]
-installed=root/"OwnerBridge/app/poc/p2-source/owner_movie_handoff.py"
-# Read-only inventory includes files whose Library title may be an alias.
-class NoRedirect(HTTPRedirectHandler):
-    def redirect_request(self,*a,**k):return None
-op=build_opener(ProxyHandler({}),NoRedirect())
-def post(payload):
-    req=Request("http://127.0.0.1:8090/torrents",data=json.dumps(payload).encode(),headers={"Content-Type":"application/json"},method="POST")
-    with op.open(req,timeout=4) as r:
-        raw=r.read(2*1024*1024+1)
-        if r.status!=200 or len(raw)>2*1024*1024:raise ValueError("response")
-        return json.loads(raw)
-def norm(x):
-    return " ".join(re.sub(r"[^a-z0-9]+"," ",unicodedata.normalize("NFKC",str(x)).casefold()).split())
-def title(x):return bool(re.search(r"(?:^| )model citizen(?: |$)",norm(x)))
-def year(x):return bool(re.search(r"(?:^| )2026(?: |$)",norm(x)))
-def video(x):return bool(re.search(r"\.(mp4|mkv|webm|avi|mov|m4v|ts|m2ts)$",x,re.I)) and not bool(re.search(r"(?:^|[\\/\s._-])(sample|trailer|extras?|bonus)(?:[\\/\s._-]|$)",x,re.I))
-try:
-    rows=post({"action":"list"})
-    if rows is None:rows=[]
-    if not isinstance(rows,list) or len(rows)>1000:raise ValueError("inventory")
-    matches=0;errors=0;complete=0
-    for row in rows:
-        try:
-            if not isinstance(row,dict):raise ValueError()
-            h=row.get("hash","")
-            if not isinstance(h,str) or not re.fullmatch(r"[a-fA-F0-9]{40}",h):raise ValueError()
-            m=post({"action":"get","hash":h})
-            if not isinstance(m,dict) or str(m.get("hash","")).lower()!=h.lower():raise ValueError()
-            files=m.get("file_stats")
-            if not files:
-                files=json.loads(m.get("data") or "{}").get("TorrServer",{}).get("Files",[])
-            if not isinstance(files,list) or not files:raise ValueError()
-            complete+=1
-            context=[row.get("name",""),row.get("title",""),m.get("name",""),m.get("title","")]
-            for v in files:
-                if not isinstance(v,dict) or not isinstance(v.get("path"),str):continue
-                p=v["path"];leaf=re.split(r"[\\/]",p)[-1]
-                if video(p) and title(leaf) and (year(p) or any(title(x) and year(x) for x in context)):
-                    matches+=1
-        except Exception:errors+=1
-    loc=int(any(k in candidate for k in ("link","magnet","expected_hash","source_url")))
-    print("E2_LOCAL_LIBRARY_N"+str(len(rows))+"_READ"+str(complete)+"_ERR"+str(errors)+"_MATCH"+str(matches)+"_LOC"+str(loc)+"_SEL"+str(len(selected))+"_HELP"+str(int(installed.is_file())))
-except Exception:print("E2_LOCAL_LIBRARY_READ_ERROR")
+result=json.loads((run/"result.json").read_text(encoding="utf-8-sig"))
+final=result.get("model_final") or {}
+status=final.get("status")
+s={"CANDIDATE_SELECTED":"C","NO_MATCH":"N","ACCESS_BLOCKED":"A","UNKNOWN":"U"}.get(status,"X")
+if final.get("title")!="Model Citizen" or final.get("year")!=2026 or final.get("request_id")!=result["request_id"]:s="X"
+release=(final.get("candidate") or {}).get("release") if isinstance(final.get("candidate"),dict) else None
+needle=" ".join(release.casefold().split()) if isinstance(release,str) else ""
+helper=root/"OwnerBridge/app/poc/p2-sub-discovery/agy_owner_warm_session.py"
+tree=ast.parse(helper.read_text(encoding="utf-8-sig"))
+ns={"json":json,"re":re,"urlsplit":urlsplit}
+exec(compile(ast.Module(body=[n for n in tree.body if isinstance(n,ast.FunctionDef) and n.name in ("_source_page","_page_argument")],type_ignores=[]),str(helper),"exec"),ns)
+counts=collections.Counter();pending=None;page=None;byid={}
+def ident(st,info,e):
+    for obj in (info,st,e):
+        for k in ("tool_call_id","toolCallId","step_id","stepId","call_id","callId"):
+            v=obj.get(k)
+            if type(v) in (str,int) and v!="":return (k,str(v))
+    return None
+for line in (run/"agy-stdout.jsonl").read_text(encoding="utf-8-sig",errors="replace").splitlines():
+    try:e=json.loads(line)
+    except ValueError:continue
+    if not isinstance(e,dict):continue
+    st=e.get("step_update")
+    if not isinstance(st,dict) or st.get("tool_name")!="call_mcp_tool":continue
+    info=st.get("tool_info")
+    if not isinstance(info,dict):continue
+    key=ident(st,info,e);p=info.get("parameters")
+    if isinstance(p,dict) and p.get("ToolName"):
+        server=next((p[k] for k in ("ServerName","Server","serverName","server") if k in p),None)
+        pending=(p["ToolName"],server,ns["_page_argument"](p))
+        if key is not None:byid[key]=pending
+        if server=="ttv-browser":
+            counts["calls"]+=1
+            if pending[0] in ("take_snapshot","evaluate_script"):counts["reads"]+=1
+    err=info.get("error") or st.get("error")
+    if err:
+        counts["errors"]+=1
+        if re.search(r"page.?id|select.page|no page",str(err),re.I):counts["pageerr"]+=1
+    if "output" not in info and not err:continue
+    pair=byid.pop(key,None) if key is not None else pending
+    if "output" in info:
+        counts["output"]+=1
+        if pair is None:counts["unpaired"]+=1
+    if pair and pair[1]=="ttv-browser" and not err:
+        t,_,pid=pair;out=info.get("output")
+        if t=="list_pages":
+            ids=[ns["_source_page"](out,h) for h in ("ext.to","www.ext.to")]
+            ids=[i for i in ids if i is not None]
+            page=ids[0] if len(ids)==1 else None
+            if page is not None:counts["listed"]+=1
+        elif t in ("take_snapshot","evaluate_script"):
+            if isinstance(out,str) and out.strip():
+                counts["text"]+=1
+                if page is not None and pid==page:
+                    counts["bound"]+=1
+                    if needle and needle in " ".join(out.casefold().split()):counts["hit"]+=1
+            elif isinstance(out,(dict,list)):counts["structured"]+=1
+    if pair==pending:pending=None
+print("E1_DIAG_"+s+"_C"+str(counts["calls"])+"_R"+str(counts["reads"])+"_O"+str(counts["output"])+"_U"+str(counts["unpaired"])+"_L"+str(counts["listed"])+"_T"+str(counts["text"])+"_J"+str(counts["structured"])+"_B"+str(counts["bound"])+"_H"+str(counts["hit"])+"_E"+str(counts["errors"])+"_P"+str(counts["pageerr"]))
 '@
  $tmp=Join-Path $env:TEMP ('ttv-e1-trace-'+$rq.nonce+'.py')
  [IO.File]::WriteAllText($tmp,$py,[Text.UTF8Encoding]::new($false))
