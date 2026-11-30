@@ -96,7 +96,7 @@ jobs:
             $sha = $Matches[1]
             if ($command.StartsWith('/tv-hostops agy-movie ', [StringComparison]::Ordinal)) {
               $jobId = 'owner-laptop-ops-dispatch'
-              $branch = 'hostops/owner-agy-movie'
+              $branch = 'hostops/owner-laptop-ops-dispatch'
             } else {
               $jobId = $Matches[2]
               if ($jobId -cin @('production-movie','production-movie-v2')) { throw 'FLOW3_LEGACY_RETIRED' }
