@@ -37,7 +37,32 @@ try {
   if($str.StartsWith($fence) -and $str.EndsWith($fence)){$shape='FENCED';$str=$str.Substring(3,$str.Length-6).Trim();if($str.StartsWith('json')){$str=$str.Substring(4).Trim()}}
   try{$obj=$str|ConvertFrom-Json -AsHashtable -ErrorAction Stop;if($obj -is [System.Collections.IDictionary]){$j=1;if($obj['request_id'] -ceq $original){$id=1}}}catch{}
  }
- $code='E1_READ_B'+$b+'_F'+$v+'_S'+$s+'_M'+$m+'_T'+$t+'_Y'+$y+'_R'+$r+'_J'+$j+'_I'+$id+'_'+$shape
+ $calls=0;$outputs=0;$errors=0;$list=0;$browser=0;$failure='UNCLASSIFIED'
+ foreach($line in Get-Content -LiteralPath (Join-Path $run 'agy-stdout.jsonl')){
+  try{$e=$line|ConvertFrom-Json -AsHashtable -ErrorAction Stop}catch{continue}
+  if($e -isnot [System.Collections.IDictionary]){continue}
+  $st=$e['step_update']
+  if($st -isnot [System.Collections.IDictionary]){continue}
+  if($st['tool_name'] -cne 'call_mcp_tool'){continue}
+  $info=$st['tool_info']
+  if($info -isnot [System.Collections.IDictionary]){continue}
+  $params=$info['parameters']
+  if($params -is [System.Collections.IDictionary]){
+   $calls++
+   if($params['ToolName'] -ceq 'list_pages'){$list++}
+   if(@($params.Values) -contains 'ttv-browser'){$browser++}
+  }
+  if($info.Contains('output')){$outputs++}
+  if($info['error'] -or $st['error']){$errors++}
+ }
+ $err=Get-Content -LiteralPath (Join-Path $run 'agy-stderr.txt') -Raw
+ $combined=([string]$last)+' '+([string]$err)
+ if($combined -match '(?i)quota|rate.limit|resource.exhausted|429'){$failure='QUOTA'}
+ elseif($combined -match '(?i)cannot assist|can.t assist|copyright|piracy|policy|not able to comply|cannot comply|refus'){$failure='REFUSAL'}
+ elseif($combined -match '(?i)not available|not connected|not found|unable to connect|connection refused|MCP.*error'){$failure='TOOL_OR_CONNECTION'}
+ elseif($combined -match '(?i)authentication|unauthorized|sign.in|login required'){$failure='AUTH'}
+ elseif($combined -match '(?i)timeout|timed out'){$failure='TIMEOUT'}
+ $code='E1_TRACE_C'+$calls+'_O'+$outputs+'_E'+$errors+'_L'+$list+'_B'+$browser+'_'+$failure
 }catch{$code='E1_READ_LOCAL_ERROR'}
 $doc=@{schema='TTV-ODYSSEY-STAGE-V1';nonce=$rq.nonce;reason=$code}
 [IO.File]::WriteAllText((Join-Path $spool ('Receipts\odyssey-stage-'+$rq.nonce+'.json')),($doc|ConvertTo-Json -Compress),[Text.UTF8Encoding]::new($false))
