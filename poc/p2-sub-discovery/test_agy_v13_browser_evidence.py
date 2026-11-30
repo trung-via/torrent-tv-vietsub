@@ -63,7 +63,7 @@ class V13EvidenceTests(unittest.TestCase):
 
     def test_compact_recipe_keeps_verifier_contract_and_rollback(self):
         self.assertEqual(RECIPE_VERSION, "V13.5")
-        self.assertEqual(VERIFICATION_REVISION, "V13.4-BR07-1")
+        self.assertEqual(VERIFICATION_REVISION, "V13.5-FLAT-DETAIL-1")
         self.assertLess(len(RECIPE), len(RECIPE_V13_1) * 0.75)
         self.assertLess(len(RECIPE), len(RECIPE_V13_4))
         self.assertIn('Return ONLY compact JSON', RECIPE)
@@ -160,6 +160,25 @@ class V13EvidenceTests(unittest.TestCase):
         ):
             with self.assertRaises(AgyEnglishUnavailable):
                 self.verify(replace(retained,outcomes=(out(1,bad_listing),out(3,bad_detail),p.outcomes[-1])))
+
+    def test_detail_only_exact_english_movie_and_artifact(self):
+        p=proof()
+        chosen=dict(p.outcomes[2]["output"],title="Example Film (2017) English subtitles")
+        retained=replace(p,outcomes=(out(3,chosen),p.outcomes[-1]))
+        self.assertEqual(self.verify(retained).cues,125)
+        for title in ("Different Film (2017) English subtitles",
+                      "Example Film (2018) English subtitles",
+                      "Example Film English subtitles",
+                      "Example Film (2017) Russian subtitles"):
+            with self.subTest(title=title), self.assertRaises(AgyEnglishUnavailable):
+                self.verify(replace(retained,outcomes=(out(3,dict(chosen,title=title)),p.outcomes[-1])))
+        for detail in (dict(chosen,language="Russian"),
+                       dict(chosen,fieldsetText="Visible download\nRuntime: 90 minutes"),
+                       dict(chosen,downloadHref="/en/subtitleserve/sub/222")):
+            with self.assertRaises(AgyEnglishUnavailable):
+                self.verify(replace(retained,outcomes=(out(3,detail),p.outcomes[-1])))
+        with self.assertRaises(AgyEnglishUnavailable):
+            self.verify(replace(retained,artifacts=(dict(p.artifacts[0],candidate_refs=["/en/download/sub/222"]),)))
 
     def test_duration_overrun_is_rejected_without_retiming(self):
         with self.assertRaisesRegex(AgyEnglishUnavailable, "OVERRUN"):
