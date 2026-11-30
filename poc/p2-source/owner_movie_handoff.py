@@ -375,19 +375,82 @@ def publish_observed_selection(private_root: Path, request_id: str, observation:
             else:
                 os.link(tmp, source)
         except FileExistsError:
-            if source.is_symlink() or not source.is_file() or source.read_bytes() != raw:
+            try:
+                if (source.is_symlink() or not source.is_file()
+                        or not 0 < source.stat().st_size <= 32768):
+                    raise ValueError
+                saved = json.loads(source.read_text(encoding="utf-8"))
+                if json.dumps(saved, sort_keys=True, separators=(",", ":")).encode("utf-8") != raw:
+                    raise ValueError
+            except (OSError, ValueError, TypeError):
                 raise HandoffHold("G2_SELECTED_REQUEST_CONFLICT") from None
     finally:
         Path(tmp).unlink(missing_ok=True)
     return publish_library_receipt(root, request_id, post=post, outbox=outbox)
 
 
-if __name__ == "__main__":
-    import sys
+def publish_observed_request(private_root: Path, request_id: str,
+                             observation_path: Path, *, post=_post, outbox=None):
+    """Existing local CLI: consume the private trusted selected request and AGY result.
+
+    The Owner's trusted caller must already supply the authorized selection.
+    The AGY observation does not create or grant that authority.
+    No additional input queue, ranking, browser call or worker.
+    """
+    root = Path(private_root)
+    if not isinstance(request_id, str) or not re.fullmatch(r"[a-f0-9]{32}", request_id):
+        raise HandoffHold("G2_REQUEST_ID_INVALID")
+    if not root.is_absolute() or not root.is_dir() or root.is_symlink():
+        raise HandoffHold("G2_PRIVATE_ROOT_REQUIRED")
+    source = root / ("g2-" + request_id + ".selected.json")
+    observation_path = Path(observation_path)
+    for path, limit in ((source, 32768), (observation_path, 262144)):
+        if (not path.is_absolute() or path.is_symlink() or not path.is_file()
+                or not 0 < path.stat().st_size <= limit):
+            raise HandoffHold("G2_OBSERVED_INPUT_MISSING")
     try:
-        if len(sys.argv) != 3:
+        payload = json.loads(source.read_text(encoding="utf-8"))
+        observation = json.loads(observation_path.read_text(encoding="utf-8"))
+        if (not isinstance(payload, dict) or
+                set(payload) != {"schema", "request_id", "selection", "play", "auto_vietsub",
+                                 "observed_release", "observed_year"} or
+                payload["schema"] != "TTV-G2-SELECTED-RELEASE-V1" or
+                payload["request_id"] != request_id):
+            raise ValueError
+        selection = SelectedRelease(**payload["selection"])
+        if not isinstance(observation, dict) or not isinstance(observation.get("model_final"), dict):
+            raise ValueError
+        if (type(payload["observed_year"]) is not type(observation["model_final"].get("year"))
+                or payload["observed_year"] != observation["model_final"].get("year")):
+            raise ValueError
+    except (OSError, ValueError, TypeError, KeyError):
+        raise HandoffHold("G2_OBSERVED_INPUT_INVALID") from None
+    return publish_observed_selection(root, request_id, observation, selection,
+                                      release_label=payload["observed_release"],
+                                      play=payload["play"], auto_vietsub=payload["auto_vietsub"],
+                                      post=post, outbox=outbox)
+
+
+def main(argv=None, *, post=_post, outbox=None):
+    import sys
+    args = list(sys.argv[1:] if argv is None else argv)
+    try:
+        if len(args) == 2:
+            status = publish_library_receipt(Path(args[0]), args[1], post=post, outbox=outbox)
+        elif len(args) == 4 and args[2] == "--observed":
+            status = publish_observed_request(Path(args[0]), args[1], Path(args[3]),
+                                              post=post, outbox=outbox)
+        else:
             raise HandoffHold("G2_ARGUMENTS_INVALID")
-        print(publish_library_receipt(Path(sys.argv[1]), sys.argv[2]))
+        print(status)
+        return 0
+    except HandoffHold as exc:
+        print(str(exc))
+        return 1
     except Exception:
         print("G2_LIBRARY_HANDOFF_REVIEW_REQUIRED")
-        sys.exit(1)
+        return 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

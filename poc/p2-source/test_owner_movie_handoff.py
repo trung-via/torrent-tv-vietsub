@@ -1,11 +1,13 @@
 """Synthetic only. No provider, real torrent, network or TV."""
 from dataclasses import replace, asdict
 import json
+from contextlib import redirect_stdout
+from io import StringIO
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import Mock
-from owner_movie_handoff import SelectedRelease, HandoffHold, add_selected_release, resolve_existing_file, handoff_private_request, publish_library_receipt, publish_observed_selection
+from owner_movie_handoff import SelectedRelease, HandoffHold, add_selected_release, resolve_existing_file, handoff_private_request, publish_library_receipt, publish_observed_selection, main
 
 H = "a" * 40
 S = SelectedRelease("magnet:?xt=urn:btih:" + H, H, "Licensed fixture",
@@ -189,6 +191,46 @@ class HandoffTests(unittest.TestCase):
                     publish_observed_selection(root,rid,o,s,**kw)
             p.assert_not_called()
             self.assertEqual(list(root.iterdir()),[])
+
+
+
+    def test_existing_cli_consumes_observation_and_trusted_selected_request(self):
+        with TemporaryDirectory() as d:
+            root=Path(d)/"owner"
+            root.mkdir()
+            outbox=Path(d)/"Receipts"
+            outbox.mkdir()
+            rid="e"*32
+            label="Licensed fixture 2026 1080p"
+            name="g2-"+rid
+            payload={"schema":"TTV-G2-SELECTED-RELEASE-V1","request_id":rid,
+                     "selection":asdict(S),"play":True,"auto_vietsub":True,
+                     "observed_release":label,"observed_year":2026}
+            selected=root/(name+".selected.json")
+            selected.write_text(json.dumps(payload,indent=2),encoding="utf-8")
+            before=selected.read_bytes()
+            obs=root/"result.json"
+            record={"request_id":rid,"cli_exit":0,"site_evidence":"SITE_READ",
+                    "model_final":{"request_id":rid,"title":S.title,"year":2026,
+                                   "status":"CANDIDATE_SELECTED","candidate":{"release":label}}}
+            obs.write_text(json.dumps(record),encoding="utf-8")
+            p=Mock(side_effect=[[],[],{"hash":H},[{"hash":H}],META])
+            argv=[str(root),rid,"--observed",str(obs)]
+            with redirect_stdout(StringIO()) as output:
+                self.assertEqual(main(argv,post=p,outbox=outbox),0)
+                self.assertEqual(main(argv,post=p,outbox=outbox),0)
+            self.assertEqual(output.getvalue().splitlines(),["LIBRARY_READY","LIBRARY_READY"])
+            self.assertEqual(selected.read_bytes(),before)
+            self.assertEqual([v.args[0]["action"] for v in p.call_args_list].count("add"),1)
+            receipt=json.loads((outbox/(name+".library.json")).read_text())
+            self.assertEqual((receipt["request_id"],receipt["file_id"],receipt["auto_vietsub"]),(rid,7,True))
+            record["model_final"]["year"]=2025
+            obs.write_text(json.dumps(record),encoding="utf-8")
+            untouched=Mock()
+            with redirect_stdout(StringIO()) as output:
+                self.assertEqual(main(argv,post=untouched,outbox=outbox),1)
+            self.assertEqual(output.getvalue().strip(),"G2_OBSERVED_INPUT_INVALID")
+            untouched.assert_not_called()
 
 
 if __name__ == "__main__":
