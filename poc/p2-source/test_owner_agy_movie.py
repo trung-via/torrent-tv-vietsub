@@ -16,7 +16,7 @@ class MovieColdReceiptTests(unittest.TestCase):
         tree = ast.parse(embedded)
         compile(tree, str(SOURCE), "exec")
         functions = ast.Module(body=[n for n in tree.body if isinstance(n, ast.FunctionDef)
-                                      and n.name in {"final_result", "marker_observed", "movie_request", "site_evidence"}], type_ignores=[])
+                                      and n.name in {"final_result", "marker_observed", "movie_request", "site_evidence", "selection_prompt", "selection_result"}], type_ignores=[])
         self.ns = {"json": json, "re": re}
         exec(compile(functions, str(SOURCE), "exec"), self.ns)
 
@@ -65,3 +65,24 @@ class MovieColdReceiptTests(unittest.TestCase):
         self.assertEqual(read(listing+snapshot(2,"catalog"),page,arg),"SITE_UNVERIFIED")
         self.assertEqual(read(listing+snapshot(1,"catalog"),page,arg),"SITE_READ")
         self.assertEqual(read(listing+snapshot(1,"verify you are human"),page,arg),"ACCESS_BLOCKED")
+
+
+    def test_selection_prompt_delegates_ranking_without_add(self):
+        prompt=self.ns["selection_prompt"]({"title":"Synthetic Film A","year":2026},"abc")
+        for fragment in ("CANDIDATE_SELECTED","1080p/2160p","soft preference",
+                         "actual numeric pageId","No download or add"):
+            self.assertIn(fragment,prompt)
+
+    def test_selection_result_requires_one_candidate_but_not_size_filter(self):
+        request={"title":"Synthetic Film A","year":2026}
+        read=self.ns["selection_result"]
+        row={**request,"request_id":"abc","status":"CANDIDATE_SELECTED",
+             "candidate":{"release":"Synthetic Film A 2026","resolution":720,
+                          "seeds":3,"size_mb":14000,"codec":None}}
+        self.assertEqual(read(row,request),"CANDIDATE_SELECTED")
+        self.assertEqual(read({**row,"candidate":{**row["candidate"],"seeds":None}},request),"CANDIDATE_SELECTED")
+        self.assertIsNone(read({**row,"candidate":None},request))
+        self.assertIsNone(read({**row,"year":2025},request))
+        self.assertIsNone(read({**row,"status":"MATCH_FOUND","candidate":None},request))
+        self.assertIsNone(read({**row,"candidate":{**row["candidate"],"seeds":True}},request))
+        self.assertEqual(read({**row,"status":"NO_MATCH","candidate":None},request),"NO_MATCH")
