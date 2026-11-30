@@ -1,9 +1,11 @@
 {
   "schema": "TTV-LAPTOP-HOSTOPS-OPERATION-V1",
-  "operation": "owner-flow3-overlay-apply",
+  "operation": "owner-agy-movie",
   "category": "owner-maintenance",
   "risk": "ROUTINE",
-  "script_path": "hostops/laptop-ops/operations/flow3-overlay-apply.ps1",
-  "script_sha256": "f1a5cbd02b4bf43e852b709a03e2ca770282ec1b4938437ab233593f01e4d0b4",
-  "arguments": []
+  "script_path": "hostops/laptop-ops/operations/owner-agy-movie.ps1",
+  "script_sha256": "e6a30251d101ed13a932547e86c4d8283f39b322569311e7b6040330b637a51f",
+  "arguments": [
+    "-Smoke"
+  ]
 }
