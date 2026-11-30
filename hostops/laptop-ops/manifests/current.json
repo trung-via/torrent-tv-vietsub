@@ -1,9 +1,9 @@
 {
   "schema": "TTV-LAPTOP-HOSTOPS-OPERATION-V1",
-  "operation": "owner-g2-deploy-delta",
-  "category": "owner-maintenance",
+  "operation": "owner-g2-deploy-readout",
+  "category": "diagnostics",
   "risk": "ROUTINE",
-  "script_path": "hostops/laptop-ops/operations/g2-deploy-delta.ps1",
-  "script_sha256": "5d8c88d6bf0ebd6aa9ac052a389de228441ce3a96330ee4ee73f02d9de3da429",
+  "script_path": "hostops/laptop-ops/operations/g2-deploy-readout.ps1",
+  "script_sha256": "783a63a3ab031db6ef51753d9274b01c8d059fbc58e7e361777c7ba4dae239d0",
   "arguments": []
 }
