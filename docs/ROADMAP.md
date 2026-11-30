@@ -70,3 +70,29 @@
 ## 2026-11-29 — HUMAN-ONLY GATE AUTHORITY (Human DECIDED)
 
 **HUMAN-ONLY GATE AUTHORITY (2026-11-29, [quyết định Human](https://github.com/trung-via/torrent-tv-vietsub/issues/191#issuecomment-7251225390)):** Brain chỉ được đề xuất điều kiện kiểm chứng/kiểm thử/nghiệm thu mới dưới trạng thái PROPOSED; không được tự đưa vào roadmap, prompt, code, workflow hoặc dùng để chặn tiến độ trước khi Human phê duyệt. Bỏ thủ tục xác nhận lại và yêu cầu tài liệu riêng từng phim do Brain tự thêm; tái sử dụng phạm vi vận hành đã phê duyệt. Không biến thiếu bằng chứng quan sát thành điều kiện sản phẩm mới; báo đúng UNVERIFIED khi chưa có bằng chứng, không báo PASS giả. Giữ tiêu chí Human đã chốt, chính sách #42 hiện hành và quyền sử dụng nội dung/giới hạn truy cập áp dụng độc lập; không suy ra quyền bên thứ ba từ phê duyệt nội bộ.
+
+## 2026-11-30 — FLOW3-AGY-FIRST (HUMAN APPROVED, implementation E0–E3)
+
+Decision: Human approved the consolidated R1–R6 design and authorized starting E0–E3. This supersedes the old Flow 3/G2 Student, concierge, mandatory prefetch and semantic Python ranking design where conflicting, not G1 or G3. See [reset #215](https://github.com/trung-via/torrent-tv-vietsub/issues/215) and [roadmap decision](https://github.com/trung-via/torrent-tv-vietsub/issues/215#issuecomment-7268899161). Historical evidence remains historical.
+
+**Production:** one Human play request → Brain → existing HostOps #196 → existing Windows Owner task → one AGY CLI Single Cold movie session (proposed default Gemini 4 Hydrogen Low; verify actual installed alias) → authorized media discovery on EXT.TO only, Chrome persistent profile CDP 9556, AGY owns selection → existing TorrServer Library → paired OMP/Redmi playback → existing G1 Vietsub activation for the exact media/session. Prepare TV/OMP in parallel when feasible; preserve current playback until the new media is ready. Do not bypass source access restrictions; internal project authorization is not third-party rights proof.
+
+| Research | Consolidated design |
+| --- | --- |
+| R1 | Reuse owner-authenticated transport and enrolled Owner task; one fixed movie operation, dynamic data-only request, existing nonce/receipt, one CLI process, no per-film branch or G2 submit. |
+| R2 | Chrome 9556 persistent, separate from G1 9555 and unrelated Chrome. Reuse existing browser capability; AGY selects by film identity and approved preferences (#209) for authorized content. No second semantic ranker or mandatory Student/Teacher runtime. |
+| R3 | Reuse existing local TorrServer/OMP interfaces; one thin local media helper if needed; exact media/file identity, reconcile ambiguous effects, no duplicate Library or database. |
+| R4 | Reuse ADB and paired OMP Remote; wake/open only when needed. Verify actual Owner/Runner pairing context, preserve credential locality; no new gateway. Distinguish launch ACK, foreground and actual media playback. |
+| R5 | Auto Vietsub only for explicit Brain play intent; call existing G1 handler for the initial native VLC session, not fake P3 messages. Preserve manual Library button, LEAN120, checkpoint A→B→A, OFF/OTHER, G1 9555 and signed P4. Movie agent does not wait for full translation. |
+| R6 | One terminal movie receipt with COMPLETE/PARTIAL/FAILED/UNKNOWN reflecting observations; G1 continues independently. Reconcile unknown effects before replay. No extra orchestrator, worker, supervisor, database or repeated Human gates. |
+
+| Delivery | Scope |
+| --- | --- |
+| E0 | Remove/retire only obsolete Flow 3 runtime and ingress; inventory consumers first, preserve shared interfaces, G1/G3, Library, checkpoints and historical evidence. Separate source and installed-state reconciliation. |
+| E1 | Fixed AGY dispatch + persistent CDP 9556 + one cold movie session; reuse enrolled transport. |
+| E2 | Local media/device tools, paired OMP playback, no new service. |
+| E3 | Reuse existing G1 auto activation, integrate receipt and production E2E. |
+
+Use scoped existing CI and #42 same-session Brain review; no redundant benchmark or unrelated tests. Reuse valid historical evidence without claiming new runtime PASS. One native dispatch smoke where necessary, one representative authorized-media E2E and manual G1 regression if affected; diagnose and recheck only impacted scope. Preserve G1 targets (first visible cue ≤120s; 50 then 120 cues) as existing targets, not new claims. Source/CI, Windows deployment, provider and actual Redmi playback/cue observations remain separate; apply operational authority as appropriate.
+
+**Status:** HUMAN_APPROVED / E0_SOURCE_CANDIDATE_STARTED; E0 installed cleanup and E1–E3 implementation/native acceptance pending. No old candidate replay. Roll back only the affected Flow 3 delta; do not reset shared production branch or G1.
