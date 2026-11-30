@@ -1,0 +1,11 @@
+{
+  "schema": "TTV-LAPTOP-HOSTOPS-OPERATION-V1",
+  "operation": "owner-agy-movie",
+  "category": "owner-maintenance",
+  "risk": "ROUTINE",
+  "script_path": "hostops/laptop-ops/operations/owner-agy-movie.ps1",
+  "script_sha256": "2142be0721f0d5c760f8d71c6963ede505c7db92d7278015315104b9857a2c71",
+  "arguments": [
+    "-RequestCheck"
+  ]
+}
