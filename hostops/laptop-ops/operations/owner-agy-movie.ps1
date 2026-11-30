@@ -127,12 +127,26 @@ def selection_result(final, request):
     return status
 
 
-def site_evidence(records, source_page, page_argument):
-    """Read-only public site observation, no acquisition evidence."""
+def site_evidence(records, source_page, page_argument, selected_release=None):
+    """Observe a bound browser read; never authorize acquisition."""
     pending = None
+    by_id = {}
     selected = None
     bound_read = False
     denial = re.compile(r"access denied|403 forbidden|verify (?:you are|that you are) human|making sure you.re not a bot|anti.bot challenge|just a moment|captcha",re.I)
+
+    def identity(event, step, info):
+        for obj in (info, step, event):
+            for key in ("tool_call_id","toolCallId","step_id","stepId","call_id","callId"):
+                value = obj.get(key)
+                if type(value) in (str,int) and value != "":
+                    return key, str(value)
+        return None
+
+    def normalize(text):
+        return " ".join(text.casefold().split())
+
+    label = normalize(selected_release) if isinstance(selected_release,str) else ""
     for event in records:
         step = event.get("step_update")
         if not isinstance(step,dict) or step.get("tool_name") != "call_mcp_tool":
@@ -140,23 +154,33 @@ def site_evidence(records, source_page, page_argument):
         info = step.get("tool_info")
         if not isinstance(info,dict):
             continue
+        key = identity(event,step,info)
         params = info.get("parameters")
         if isinstance(params,dict) and params.get("ToolName"):
             pending = (params["ToolName"],next((params[k] for k in ("ServerName","Server","serverName","server") if k in params),None),page_argument(params))
-        if "output" not in info and not info.get("error"):
+            if key is not None:
+                by_id[key] = pending
+        if "output" not in info and not info.get("error") and not step.get("error"):
             continue
-        if pending and pending[1] == "ttv-browser" and not info.get("error") and not step.get("error"):
+        pair = by_id.pop(key,None) if key is not None else pending
+        if pair and pair[1] == "ttv-browser" and not info.get("error") and not step.get("error"):
             output = info.get("output")
-            if pending[0] == "list_pages":
+            if pair[0] == "list_pages":
                 pages = [source_page(output,h) for h in ("ext.to","www.ext.to")]
                 pages = [p for p in pages if p is not None]
                 selected = pages[0] if len(pages)==1 else None
-            elif pending[0] == "take_snapshot" and selected is not None and pending[2] == selected and isinstance(output,str) and output.strip():
+            elif pair[0] in ("take_snapshot","evaluate_script") and selected is not None and pair[2] == selected and isinstance(output,str) and output.strip():
                 if denial.search(output):
                     return "ACCESS_BLOCKED"
-                bound_read = True
-        pending = None
+                # The native CLI may return a DOM read via evaluate_script,
+                # rather than a snapshot. For that path require the model's
+                # selected release label in the actual bound read output.
+                if pair[0] == "take_snapshot" or (label and label in normalize(output)):
+                    bound_read = True
+        if pair == pending:
+            pending = None
     return "SITE_READ" if bound_read else "SITE_UNVERIFIED"
+
 
 def main():
     # E1.2 selects one candidate using public metadata; never acquisition/playback.
@@ -245,7 +269,9 @@ def main():
                 records.append(event)
         final=final_result(records,nonce)
         observed=marker_observed(records,marker) if request is None else False
-        site=site_evidence(records,_source_page,_page_argument) if request is not None else None
+        status=selection_result(final,request) if request is not None else None
+        label=final["candidate"]["release"] if status=="CANDIDATE_SELECTED" else None
+        site=site_evidence(records,_source_page,_page_argument,label) if request is not None else None
         write(run/"result.json",{"request_id":nonce,"cli_exit":rc,"browser_marker_observed":observed,"site_evidence":site,"model_final":final,"elapsed_seconds":round(time.monotonic()-start,3)})
         if rc != 0:
             return "E1_CLI_FAILED"
@@ -254,7 +280,6 @@ def main():
                 return "E1_EXTTO_ACCESS_BLOCKED"
             if site != "SITE_READ":
                 return "E1_EXTTO_SITE_UNVERIFIED"
-            status=selection_result(final,request)
             if status is None:
                 return "E1_EXTTO_DYNAMIC_RESULT_UNVERIFIED"
             # A valid model selection is not independent proof of release identity
