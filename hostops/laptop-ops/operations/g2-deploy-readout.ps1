@@ -1,61 +1,67 @@
-# Read only the exact failed E1 task. No AGY, media or device effects.
+# E2.1: read-only exact merged Library helper against previously accepted open-film fixture.
 Set-StrictMode -Version Latest
 $ErrorActionPreference='Stop'
 $spool=Join-Path $env:ProgramData 'TorrentTVVietsub\LaptopHostOps'
 $rq=Get-Content -LiteralPath (Join-Path $spool 'Requests\request.json') -Raw|ConvertFrom-Json
 if($rq.schema -cne 'TTV-LAPTOP-HOSTOPS-REQUEST-V1' -or $rq.nonce -cnotmatch '^[a-f0-9]{32}$'){throw 'REQUEST_INVALID'}
-$original='000000000000000000000001b2351bc6'
-$run=Join-Path $env:LOCALAPPDATA ('TorrentTVVietsub\LaptopHostOps\agy-movie-'+$original)
-$code='E1_READ_LOCAL_ERROR'
-try {
- $p=Join-Path $run 'result.json'
- $i=Join-Path $spool ('Requests\agy-movie-'+$original+'.json')
- $x=Get-Content -LiteralPath $p -Raw|ConvertFrom-Json -AsHashtable
- $q=Get-Content -LiteralPath $i -Raw|ConvertFrom-Json -AsHashtable
- if($x.request_id -cne $original -or $q.request_id -cne $original -or $q.source_commit -cne 'efbb96282468148fc86013c9ce8333576f82d9a7' -or $q.schema -cne 'TTV-AGY-MOVIE-CHECK-V1'){throw 'E1_READ_BINDING'}
- $list=0;$hostSeen=0;$snap=0;$snapOut=0;$explicit=0;$strOut=0;$meta=0;$errors=0;$final=0;$status='NONE'
- $pending='';$browser=$false;$pidArg=$false
- foreach($line in Get-Content -LiteralPath (Join-Path $run 'agy-stdout.jsonl')){
-  try{$e=$line|ConvertFrom-Json -AsHashtable -ErrorAction Stop}catch{continue}
-  if($e -isnot [System.Collections.IDictionary]){continue}
-  $st=$e['step_update']
-  if($st -isnot [System.Collections.IDictionary] -or $st['tool_name'] -cne 'call_mcp_tool'){continue}
-  $info=$st['tool_info']
-  if($info -isnot [System.Collections.IDictionary]){continue}
-  $params=$info['parameters']
-  if($params -is [System.Collections.IDictionary] -and $params['ToolName']){
-   $pending=[string]$params['ToolName'];$browser=@($params.Values) -contains 'ttv-browser';$pidArg=$false
-   if($browser -and $pending -ceq 'list_pages'){$list++}
-   if($browser -and $pending -ceq 'take_snapshot'){
-    $snap++
-    $argsList=@($params)
-    foreach($key in @('Arguments','arguments','ToolArguments','toolArguments','Args','args','Parameters','parameters')){
-     $v=$params[$key]
-     if($v -is [string]){try{$v=$v|ConvertFrom-Json -AsHashtable -ErrorAction Stop}catch{continue}}
-     if($v -is [System.Collections.IDictionary]){$argsList+=,$v}
-    }
-    foreach($v in $argsList){if($v['pageId'] -is [long] -or $v['pageId'] -is [int]){$pidArg=$true}}
-   }
-  }
-  if($info['error'] -or $st['error']){$errors++}
-  if(-not $info.Contains('output')){continue}
-  $out=$info['output'];$raw=if($out -is [string]){$out}else{ConvertTo-Json -InputObject $out -Depth 12 -Compress}
-  if($browser -and $pending -ceq 'list_pages' -and $raw -match 'https://(?:www\.)?ext\.to(?:/|$)'){$hostSeen++}
-  if($browser -and $pending -ceq 'take_snapshot'){
-   $snapOut++
-   if($pidArg){$explicit++}
-   if($out -is [string]){$strOut++}
-   if($raw -match '(?i)\bSintel\b' -and $raw -match '\b2010\b'){$meta++}
-  }
-  $pending='';$browser=$false;$pidArg=$false
- }
- $f=$x['model_final']
- if($f -is [System.Collections.IDictionary] -and $f['request_id'] -ceq $original -and $f['title'] -ceq $q['title'] -and $f['year'] -eq $q['year']){
-  $final=1
-  if($f['status'] -cin @('MATCH_FOUND','NO_MATCH','UNKNOWN','ACCESS_BLOCKED')){$status=$f['status']}
- }
- $code='E1_SITE_L'+$list+'_H'+$hostSeen+'_S'+$snap+'_O'+$snapOut+'_P'+$explicit+'_T'+$strOut+'_M'+$meta+'_E'+$errors+'_F'+$final+'_'+$status
-}catch{$code='E1_READ_LOCAL_ERROR'}
+$run=Join-Path $env:LOCALAPPDATA ('TorrentTVVietsub\LaptopHostOps\e2-library-'+$rq.nonce)
+New-Item -ItemType Directory -Path $run -ErrorAction Stop|Out-Null
+$code='E2_LIBRARY_LOCAL_ERROR'
+try{
+$py=@'
+import hashlib, json, pathlib, re, sys, urllib.request
+spool,run=map(pathlib.Path,sys.argv[1:3])
+def read(p):
+    if p.is_symlink() or not p.is_file() or not 0<p.stat().st_size<=1048576:
+        raise ValueError("PRIVATE_RECEIPT_INVALID")
+    return json.loads(p.read_text(encoding="utf-8-sig"))
+def main():
+    matches=set()
+    for folder in (spool/"History",spool/"Receipts"):
+        for p in folder.glob("receipt*.json"):
+            try:
+                r=read(p)
+                n=r.get("nonce","")
+                if r.get("source_commit")!="890dd00767a3f5efb496d16910aeb41c7415ec20" or r.get("result")!="SUCCESS" or not re.fullmatch(r"[a-f0-9]{32}",str(n)):continue
+                stage=read(spool/"Receipts"/("odyssey-stage-"+n+".json"))
+                if stage.get("nonce")==n and stage.get("reason")=="G2_RESUME_COSMOS_LIBRARY_READY_MS5253":matches.add(n)
+            except (OSError,ValueError,AttributeError):continue
+    if len(matches)!=1:return "E2_LIBRARY_PRIOR_RECEIPT_UNVERIFIED"
+    n=next(iter(matches))
+    p=read(spool/"Receipts"/("g2-resume-"+n+".json"))
+    rid=p.get("request_id")
+    if p.get("schema")!="TTV-G2-RESUME-V1" or p.get("nonce")!=n or p.get("fixture")!="COSMOS" or not isinstance(rid,str) or not re.fullmatch(r"[a-f0-9]{32}",rid):
+        return "E2_LIBRARY_FIXTURE_BINDING_UNVERIFIED"
+    lib=read(spool/"Receipts"/("g2-"+rid+".library.json"))
+    if lib.get("schema")!="TTV-G2-LIBRARY-RECEIPT-V1" or lib.get("request_id")!=rid or lib.get("status")!="LIBRARY_READY" or type(lib.get("file_id")) is not int:
+        return "E2_LIBRARY_PRIOR_SELECTION_UNVERIFIED"
+    url="https://raw.githubusercontent.com/trung-via/torrent-tv-vietsub/398d8b8cf62485db6ae927c5932cd6e2730bf73c/poc/p2-source/owner_movie_handoff.py"
+    with urllib.request.urlopen(url,timeout=20) as response:b=response.read(1048577)
+    if len(b)>1048576 or hashlib.sha1(("blob "+str(len(b))+"\0").encode()+b).hexdigest()!="5a0c21f7cbde8491546242d9ef0029b203f200bd":
+        return "E2_LIBRARY_SOURCE_DRIFT"
+    (run/"owner_movie_handoff.py").write_bytes(b)
+    sys.path.insert(0,str(run))
+    from owner_movie_handoff import resolve_existing_file,HandoffHold
+    try:
+        result=resolve_existing_file(lib.get("torrent_hash"),lib["file_id"])
+    except HandoffHold as e:
+        reason=str(e)
+        return "E2_LIBRARY_"+reason if re.fullmatch(r"[A-Z0-9_]{3,60}",reason) else "E2_LIBRARY_LOCAL_ERROR"
+    (run/"result.json").write_text(json.dumps({"fixture":"COSMOS","original_request":rid,"status":result.status,"file_match":result.file_id==lib["file_id"],"hash_match":result.torrent_hash==str(lib["torrent_hash"]).lower(),"added_now":result.added_now}),encoding="utf-8")
+    if result.status=="LIBRARY_READY" and result.file_id==lib["file_id"] and not result.added_now:
+        return "E2_LIBRARY_EXACT_FILE_READBACK_PASS"
+    return "E2_LIBRARY_"+result.status
+try: print(main())
+except Exception:
+    import traceback
+    (run/"private-error.txt").write_text(traceback.format_exc(),encoding="utf-8")
+    print("E2_LIBRARY_LOCAL_ERROR")
+'@
+$f=Join-Path $run 'readback.py'
+[IO.File]::WriteAllText($f,$py,[Text.UTF8Encoding]::new($false))
+$out=@(& py -3 -I -B $f $spool $run 2> (Join-Path $run 'python-stderr.txt'))
+if($LASTEXITCODE -eq 0 -and $out.Count -eq 1 -and [string]$out[0] -cmatch '^[A-Z0-9_]{3,90}$'){$code=[string]$out[0]}
+}catch{}
 $doc=@{schema='TTV-ODYSSEY-STAGE-V1';nonce=$rq.nonce;reason=$code}
 [IO.File]::WriteAllText((Join-Path $spool ('Receipts\odyssey-stage-'+$rq.nonce+'.json')),($doc|ConvertTo-Json -Compress),[Text.UTF8Encoding]::new($false))
 Write-Output $code
