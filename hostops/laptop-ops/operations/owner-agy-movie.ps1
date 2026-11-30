@@ -43,6 +43,24 @@ def final_result(records, nonce):
         return None
     return obj
 
+def marker_observed(records, marker):
+    pending = None
+    for e in records:
+        st = e.get("step_update")
+        if not isinstance(st, dict) or st.get("tool_name") != "call_mcp_tool":
+            continue
+        info = st.get("tool_info")
+        if not isinstance(info, dict):
+            continue
+        params = info.get("parameters")
+        if isinstance(params, dict) and params.get("ToolName"):
+            pending = (params["ToolName"], next((params[k] for k in ("ServerName","Server","serverName","server") if k in params), None))
+        if "output" in info:
+            if pending == ("list_pages","ttv-browser") and not info.get("error") and marker in json.dumps(info["output"],ensure_ascii=True):
+                return True
+            pending = None
+    return False
+
 def main():
     # Production ingress is added separately. Missing payload must not trigger
     # an unintended provider call.
@@ -62,7 +80,8 @@ def main():
     if not str(version.get("Browser","")).startswith("Chrome/") or not str(version.get("webSocketDebuggerUrl","")).startswith("ws://127.0.0.1:9556/"):
         return "E1_CDP_UNVERIFIED"
     # One local tab with an independent random marker not in the model prompt.
-    marker = "TTV_E1_" + secrets.token_hex(8)
+    prefix = "TTV_E1_" + nonce + "_"
+    marker = prefix + secrets.token_hex(8)
     page = "data:text/html," + urllib.parse.quote("<html><head><title>"+marker+"</title></head><body>Local Torrent TV smoke</body></html>")
     with opener.open(urllib.request.Request("http://127.0.0.1:9556/json/new?" + urllib.parse.quote(page,safe=""), method="PUT"), timeout=5) as f:
         tab = json.load(f)
@@ -77,7 +96,7 @@ def main():
         env["TTV_SESSION_SETTINGS"] = str(_session_settings(run, pathlib.Path.home(), browser_port=PORT))
         env["TTV_AGY_MODEL"] = MODEL
         prompt = ("Use ONLY ttv-browser list_pages on the dedicated local test browser. "
-                  "Find the local page whose title begins TTV_E1_. Return the exact observed title. "
+                  "Find the local page whose title begins "+prefix+". Return the exact observed title. "
                   "Do not navigate, visit websites, read other pages, run shell commands or change anything. "
                   "Return one JSON object with request_id="+nonce+", status=SMOKE_OK, title=observed title. "
                   "If unavailable return status=UNKNOWN. Stop after final JSON.")
@@ -105,14 +124,7 @@ def main():
             if isinstance(event,dict):
                 records.append(event)
         final=final_result(records,nonce)
-        observed=False
-        for e in records:
-            st=e.get("step_update")
-            if not isinstance(st,dict) or st.get("tool_name")!="call_mcp_tool":
-                continue
-            info=st.get("tool_info")
-            if isinstance(info,dict) and marker in json.dumps(info.get("output"),ensure_ascii=True):
-                observed=True
+        observed=marker_observed(records,marker)
         write(run/"result.json",{"request_id":nonce,"cli_exit":rc,"browser_marker_observed":observed,"model_final":final,"elapsed_seconds":round(time.monotonic()-start,3)})
         if rc != 0:
             return "E1_CLI_FAILED"
