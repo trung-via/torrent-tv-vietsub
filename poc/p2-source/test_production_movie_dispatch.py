@@ -18,7 +18,7 @@ class ProductionMovieDispatchTests(unittest.TestCase):
     def test_dynamic_movie_check_uses_fixed_branch_not_legacy_route(self):
         source = WORKFLOW.read_text(encoding="utf-8")
         self.assertIn("/tv-hostops agy-movie ", source)
-        self.assertIn("$branch = 'hostops/owner-agy-movie'", source)
+        self.assertIn("$branch = 'hostops/owner-laptop-ops-dispatch'", source)
         self.assertIn("$jobId = 'owner-laptop-ops-dispatch'", source)
         self.assertIn("check (-|[0-9]{4})", source)
 
