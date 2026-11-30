@@ -1,6 +1,6 @@
-# PROJECT CONTRACT v2.1 — Torrent TV Vietsub (independent, OMP-first, research-aligned)
+# PROJECT CONTRACT v2.2 — Torrent TV Vietsub (independent, OMP-first, research-aligned)
 
-**Ngày cập nhật:** 2026-11-27  
+**Ngày cập nhật:** 2026-12-01  
 **Trạng thái:** `DRAFT_FOR_PR_REVIEW` — Human đã quyết định tách hoàn toàn khỏi AIOS; nội dung tài liệu này chỉ trở thành baseline trên `main` sau khi PR được review/merge.  
 **Repo sản phẩm:** `trung-via/torrent-tv-vietsub` (PRIVATE tại lần kiểm tra 2026-11-04; PUBLIC được Human cho phép sau preflight).  
 **Tên sản phẩm:** **Torrent TV Vietsub**; bỏ hậu tố “— AIOS”.  
@@ -145,6 +145,14 @@ Roadmap thể hiện thứ tự phụ thuộc, không cam kết lịch/chi phí.
 - Issues/PR/ADR, review và GitHub Actions **của Torrent TV** là hệ quản trị duy nhất cho repo này. Không yêu cầu “fresh AIOS Brain Sync”, “canonical NEXT”, “TASK admission”, “cross-repo dispatch” hoặc “AIOS reviewer”.
 - Thay đổi lớn (nền tảng client, server, giao thức search, gateway remote access, runner security, AI cloud, licensing, release) cần Human approval và ADR/PR. Việc Human đồng ý hướng nghiên cứu không phải phê duyệt tự bật hạ tầng.
 - Không sửa `AIOS-renew` hoặc bất kỳ repo AIOS nào trong một task Torrent TV nếu chưa có yêu cầu riêng và scope cụ thể.
+
+## 2026-12-01 — HUMAN-ONLY GATE / TRUE FLAT (HUMAN DECIDED)
+
+- Phạm vi: ứng dụng cá nhân Torrent TV Vietsub. EXT.TO là nguồn mặc định do Human chọn; tái sử dụng quyền vận hành và phiên truy cập đã được cấp trong đúng phạm vi. Không tự yêu cầu xác nhận lại tài khoản hoặc lựa chọn nguồn cho mỗi thao tác.
+- Brain không được tự bổ sung quy trình kiểm duyệt bản quyền trong ứng dụng, yêu cầu hồ sơ/giấy phép riêng cho từng phim hoặc cổng phê duyệt/kiểm thử sản phẩm ngoài các tiêu chí Human đã chốt. Mọi đề xuất gate mới phải ghi PROPOSED và chỉ áp dụng sau khi Human chấp thuận. Không biến một thiếu sót bằng chứng thành gate sản phẩm mới.
+- Quy tắc này điều chỉnh quản trị sản phẩm, không xác lập quyền của bên thứ ba, không mặc định đăng nhập website là giấy phép cho mọi nội dung, không thay đổi các giới hạn truy cập hoặc nghĩa vụ bên ngoài dự án. Tiếp tục các phần kỹ thuật độc lập bằng dữ liệu được phép sử dụng.
+- TRUE FLAT: giữ một tuyến hiện hữu, AGY sở hữu lựa chọn, không thêm bộ xếp hạng, worker, orchestrator hoặc cơ chế xác nhận lặp lại. Đối chiếu đúng phim/bản phát, dữ liệu đầu vào hợp lệ, định danh nguồn/file, chống thao tác trùng và giữ dữ liệu riêng tư trên Windows. Không lặp kiểm thử đã có bằng chứng còn hiệu lực.
+- Phân biệt quyết định Human, source/CI, bản đã triển khai và hành vi thực tế. Báo UNVERIFIED nếu chưa quan sát được; không báo PASS giả. Giữ nguyên chính sách #42, phạm vi HostOps, G1/G3 và các giới hạn phát hành hiện có. Quyết định tài liệu này không tự kích hoạt runtime, ADD hoặc phát phim.
 
 ## C9 — Stop conditions, rollback, next handoff
 

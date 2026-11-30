@@ -96,3 +96,13 @@ Decision: Human approved the consolidated R1–R6 design and authorized starting
 Use scoped existing CI and #42 same-session Brain review; no redundant benchmark or unrelated tests. Reuse valid historical evidence without claiming new runtime PASS. One native dispatch smoke where necessary, one representative authorized-media E2E and manual G1 regression if affected; diagnose and recheck only impacted scope. Preserve G1 targets (first visible cue ≤120s; 50 then 120 cues) as existing targets, not new claims. Source/CI, Windows deployment, provider and actual Redmi playback/cue observations remain separate; apply operational authority as appropriate.
 
 **Status:** HUMAN_APPROVED / E0_SOURCE_CANDIDATE_STARTED; E0 installed cleanup and E1–E3 implementation/native acceptance pending. No old candidate replay. Roll back only the affected Flow 3 delta; do not reset shared production branch or G1.
+
+
+## 2026-12-01 — HUMAN-ONLY GATE / TRUE FLAT (HUMAN DECIDED)
+
+- Phạm vi: ứng dụng cá nhân Torrent TV Vietsub. EXT.TO là nguồn mặc định do Human chọn; tái sử dụng quyền vận hành và phiên truy cập đã được cấp trong đúng phạm vi. Không tự yêu cầu xác nhận lại tài khoản hoặc lựa chọn nguồn cho mỗi thao tác.
+- Brain không được tự bổ sung quy trình kiểm duyệt bản quyền trong ứng dụng, yêu cầu hồ sơ/giấy phép riêng cho từng phim hoặc cổng phê duyệt/kiểm thử sản phẩm ngoài các tiêu chí Human đã chốt. Mọi đề xuất gate mới phải ghi PROPOSED và chỉ áp dụng sau khi Human chấp thuận. Không biến một thiếu sót bằng chứng thành gate sản phẩm mới.
+- Quy tắc này điều chỉnh quản trị sản phẩm, không xác lập quyền của bên thứ ba, không mặc định đăng nhập website là giấy phép cho mọi nội dung, không thay đổi các giới hạn truy cập hoặc nghĩa vụ bên ngoài dự án. Tiếp tục các phần kỹ thuật độc lập bằng dữ liệu được phép sử dụng.
+- TRUE FLAT: giữ một tuyến hiện hữu, AGY sở hữu lựa chọn, không thêm bộ xếp hạng, worker, orchestrator hoặc cơ chế xác nhận lặp lại. Đối chiếu đúng phim/bản phát, dữ liệu đầu vào hợp lệ, định danh nguồn/file, chống thao tác trùng và giữ dữ liệu riêng tư trên Windows. Không lặp kiểm thử đã có bằng chứng còn hiệu lực.
+- Phân biệt quyết định Human, source/CI, bản đã triển khai và hành vi thực tế. Báo UNVERIFIED nếu chưa quan sát được; không báo PASS giả. Giữ nguyên chính sách #42, phạm vi HostOps, G1/G3 và các giới hạn phát hành hiện có. Quyết định tài liệu này không tự kích hoạt runtime, ADD hoặc phát phim.
+
