@@ -16,6 +16,21 @@ if ($LASTEXITCODE -ne 0 -or $commit -cnotmatch '\A[0-9a-f]{40}\z') {
     throw 'HOSTOPS_OWNER_OPS_COMMIT_INVALID'
 }
 $manifestRel = 'hostops/laptop-ops/manifests/current.json'
+$command = $env:HOSTOPS_REQUEST.Trim()
+$movieIngress = $command.StartsWith('/tv-hostops agy-movie ', [StringComparison]::Ordinal)
+if ($movieIngress) {
+    if ($command -cnotmatch '\A/tv-hostops agy-movie ([0-9a-f]{40}) check (-|[0-9]{4}) ([\p{L}\p{N}][\p{L}\p{N} .,:!?&()''_-]{0,159})\z') {
+        throw 'E1_DYNAMIC_COMMAND_INVALID'
+    }
+    if ($Matches[1] -cne $commit) { throw 'E1_DYNAMIC_SOURCE_DRIFT' }
+    $movieYear = if ($Matches[2] -eq '-') { $null } else { [int]$Matches[2] }
+    $movieTitle = [string]$Matches[3]
+    if ($null -ne $movieYear -and $movieYear -lt 1) { throw 'E1_DYNAMIC_YEAR_INVALID' }
+    $event = Get-Content -LiteralPath $env:GITHUB_EVENT_PATH -Raw | ConvertFrom-Json
+    $movieNonce = ([UInt64]$event.comment.id).ToString('x32')
+    if ($movieNonce -ceq ('0' * 32)) { throw 'E1_DYNAMIC_COMMENT_INVALID' }
+    $manifestRel = 'hostops/laptop-ops/manifests/agy-movie.json'
+}
 $psi = [Diagnostics.ProcessStartInfo]::new()
 $psi.FileName = 'git.exe'
 $psi.Arguments = 'show HEAD:' + $manifestRel
@@ -60,6 +75,14 @@ foreach ($arg in $manifest.arguments) {
     }
 }
 
+if ($movieIngress) {
+    if ($manifest.operation -cne 'owner-agy-movie' -or
+        $manifest.category -cne 'owner-maintenance' -or
+        $manifest.script_path -cne 'hostops/laptop-ops/operations/owner-agy-movie.ps1' -or
+        $manifest.arguments.Count -ne 1 -or $manifest.arguments[0] -cne '-RequestCheck') {
+        throw 'E1_DYNAMIC_MANIFEST_DRIFT'
+    }
+}
 # Parse the exact checked-out operation before sending it to Owner.
 $operationFile = Join-Path $env:GITHUB_WORKSPACE ($manifest.script_path.Replace('/', '\'))
 $tokens = $null
@@ -228,6 +251,10 @@ foreach ($dir in @($inbox,$outbox)) {
 $requestFile = Join-Path $inbox 'request.json'
 $receiptFile = Join-Path $outbox 'receipt.json'
 $history = Join-Path $spool 'History'
+if ($movieIngress) {
+    $movieInput = Join-Path $inbox ('agy-movie-' + $movieNonce + '.json')
+    if (Test-Path -LiteralPath $movieInput) { throw 'E1_DYNAMIC_PRIOR_DISPATCH_RECONCILE' }
+}
 # Human-approved recovery of ONE timed-out operation: preserve the original request,
 # never fabricate its receipt, and submit only an Owner read-only reconciliation.
 if ($manifest.script_path -ceq 'hostops/laptop-ops/operations/owner-control-recovery-readonly.ps1') {
@@ -346,6 +373,14 @@ if (Test-Path -LiteralPath $requestFile) {
         $oldReceipt.result -cnotin @('SUCCESS','FAILED_NO_RETRY')) {
         throw 'HOSTOPS_OWNER_OPS_UNRESOLVED_PREVIOUS_REQUEST'
     }
+    if ($movieIngress -and $oldRequest.manifest_path -ceq 'hostops/laptop-ops/manifests/agy-movie.json' -and
+        $oldReceipt.source_commit -ceq $oldRequest.source_commit -and
+        $oldReceipt.result -ceq 'FAILED_NO_RETRY' -and $oldReceipt.operation -ceq 'NONE') {
+        $oldStage = Join-Path $outbox ('odyssey-stage-' + $oldRequest.nonce + '.json')
+        if (-not (Test-Path -LiteralPath $oldStage)) {
+            Write-Output ('E1_PREVIOUS_PREOP_REJECTION_SOURCE=' + $oldRequest.source_commit)
+        }
+    }
     # Archive the service-owned request. The Owner-owned receipt has a
     # different ACL and must be COPIED, not moved by NETWORK_SERVICE.
     if (-not (Test-Path -LiteralPath $history -PathType Container)) {
@@ -408,6 +443,18 @@ if ($manifest.operation -ceq 'owner-g2-production-once') {
 }
 
 $nonce = [Guid]::NewGuid().ToString('N')
+if ($movieIngress) {
+    $nonce = $movieNonce
+    $movieBytes = [Text.UTF8Encoding]::new($false).GetBytes((@{
+        schema='TTV-AGY-MOVIE-CHECK-V1'; request_id=$nonce; source_commit=$commit
+        title=$movieTitle; year=$movieYear
+    } | ConvertTo-Json -Compress))
+    if ($movieBytes.Length -gt 2048) { throw 'E1_DYNAMIC_INPUT_TOO_LARGE' }
+    $movieStream = [IO.File]::Open($movieInput,[IO.FileMode]::CreateNew,[IO.FileAccess]::Write,[IO.FileShare]::None)
+    try { $movieStream.Write($movieBytes,0,$movieBytes.Length); $movieStream.Flush($true) }
+    finally { $movieStream.Dispose() }
+    Write-Output 'E1_DYNAMIC_INPUT_ACCEPTED'
+}
 $request = [ordered]@{
     schema = 'TTV-LAPTOP-HOSTOPS-REQUEST-V1'
     nonce = $nonce
