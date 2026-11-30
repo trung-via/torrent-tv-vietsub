@@ -5,7 +5,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import Mock
-from owner_movie_handoff import SelectedRelease, HandoffHold, add_selected_release, handoff_private_request, publish_library_receipt
+from owner_movie_handoff import SelectedRelease, HandoffHold, add_selected_release, resolve_existing_file, handoff_private_request, publish_library_receipt
 
 H = "a" * 40
 S = SelectedRelease("magnet:?xt=urn:btih:" + H, H, "Licensed fixture",
@@ -14,6 +14,18 @@ META = {"hash": H, "file_stats": [{"id": 7, "path": "fixture.mp4"},
                                   {"id": 8, "path": "sample.mp4"}]}
 
 class HandoffTests(unittest.TestCase):
+    def test_existing_library_exact_read_only(self):
+        p = Mock(side_effect=[[{"hash": H}], META])
+        result = resolve_existing_file(H, 7, post=p)
+        self.assertEqual((result.status, result.file_id, result.added_now), ("LIBRARY_READY", 7, False))
+        self.assertEqual([c.args[0]["action"] for c in p.call_args_list], ["list", "get"])
+        missing = Mock(return_value=[])
+        self.assertEqual(resolve_existing_file(H, 7, post=missing).status, "LIBRARY_NOT_FOUND")
+        missing.assert_called_once_with({"action": "list"}, 5)
+        bad = Mock(side_effect=[[{"hash": H}], META])
+        with self.assertRaisesRegex(HandoffHold, "TS_SELECTED_FILE_MISMATCH"):
+            resolve_existing_file(H, 8, post=bad)
+
     def test_add_once_then_library_dedupe(self):
         with TemporaryDirectory() as d:
             p = Mock(side_effect=[[], [], {"hash": H}, [{"hash": H}], META,
