@@ -74,6 +74,59 @@ def movie_request(raw, nonce, source_commit):
         raise ValueError("E1_REQUEST_YEAR")
     return {"title":title,"year":year}
 
+def selection_prompt(request, nonce):
+    """One AGY decision, not a second Python ranking engine."""
+    example={"request_id":nonce,"title":request["title"],"year":request["year"],
+             "status":"CANDIDATE_SELECTED|NO_MATCH|ACCESS_BLOCKED|UNKNOWN",
+             "candidate":{"release":"observed release label","resolution":1080,
+                          "seeds":None,"size_mb":None,"codec":None}}
+    return ("Use existing ttv-browser MCP on CDP 9556, EXT.TO only. "
+            "Read public metadata for this authorized-media selection request: "
+            +json.dumps(request,ensure_ascii=True)+". "
+            "Use the installed tool schemas; use the actual numeric pageId from list_pages "
+            "for calls whose schema requires pageId. If a call reports an ID error, "
+            "read its schema and re-identify the current page; do not guess an ID. "
+            "Use the ordinary site interface. Compare available matching release rows "
+            "and select one best candidate for later TorrServer handoff. "
+            "Match the requested film and year; prefer 1080p/2160p, high observed seeds, "
+            "and 5000-12000 MB as a soft preference, not a mandatory size range. "
+            "Choose using observed metadata; preserve uncertainty and use null for unknown fields. "
+            "Do not invent a release, obtain private locators, acquire media, play, log in, "
+            "bypass restrictions, solve challenges, use other sites, shell or private tabs. "
+            "Stop on access restriction. Return one JSON object: "
+            +json.dumps(example,ensure_ascii=True)+". "
+            "Choose exactly one status. For statuses other than CANDIDATE_SELECTED set candidate to null. "
+            "For CANDIDATE_SELECTED return exactly one observed release with its metadata. "
+            "No download or add in this read-only check.")
+
+
+def selection_result(final, request):
+    """Validate the model handoff shape, not quality/rights or site proof."""
+    if (not isinstance(final,dict) or final.get("title")!=request["title"]
+            or "year" not in final or final["year"]!=request["year"]
+            or type(final["year"]) is not type(request["year"])):
+        return None
+    status=final.get("status")
+    candidate=final.get("candidate")
+    if status in ("NO_MATCH","ACCESS_BLOCKED","UNKNOWN"):
+        return status if candidate is None else None
+    if status!="CANDIDATE_SELECTED" or not isinstance(candidate,dict):
+        return None
+    if set(candidate)!={"release","resolution","seeds","size_mb","codec"}:
+        return None
+    release=candidate["release"]
+    if not isinstance(release,str) or not release.strip() or len(release)>512:
+        return None
+    for field in ("resolution","seeds","size_mb"):
+        value=candidate[field]
+        if value is not None and (type(value) is not int or value<0):
+            return None
+    codec=candidate["codec"]
+    if codec is not None and (not isinstance(codec,str) or not codec.strip() or len(codec)>80):
+        return None
+    return status
+
+
 def site_evidence(records, source_page, page_argument):
     """Read-only public site observation, no acquisition evidence."""
     pending = None
@@ -106,7 +159,7 @@ def site_evidence(records, source_page, page_argument):
     return "SITE_READ" if bound_read else "SITE_UNVERIFIED"
 
 def main():
-    # E1.2 checks public title/year metadata on the actual EXT.TO site, never acquisition/playback.
+    # E1.2 selects one candidate using public metadata; never acquisition/playback.
     # Production mode remains disabled until media tools are connected.
     request = None
     if mode == "REQUEST_CHECK":
@@ -166,12 +219,7 @@ def main():
                   "Return one JSON object with request_id="+nonce+", status=SMOKE_OK, title=observed title. "
                   "If unavailable return status=UNKNOWN. Stop after final JSON.")
         if request is not None:
-            prompt = ("Use the existing ttv-browser MCP on CDP 9556, EXT.TO only. "
-                      "Read public title/year metadata for this request: "+json.dumps(request,ensure_ascii=True)+". "
-                      "Use list_pages, select_page with numeric pageId for the exact https://ext.to or https://www.ext.to tab, then take_snapshot with the same explicit numeric pageId. "
-                      "Use the ordinary public catalog interface only if necessary. Read title/year only; no release rows, identifiers, links, magnets, downloads, playback, login, challenge solving, bypass, other sites, shell or private tabs. Stop on access restriction. "
-                      "Return exactly one JSON object: "+json.dumps({"request_id":nonce,"title":request["title"],"year":request["year"],"status":"MATCH_FOUND|NO_MATCH|ACCESS_BLOCKED|UNKNOWN"},ensure_ascii=True)+". "
-                      "Choose one status, do not guess, stop after JSON.")
+            prompt = selection_prompt(request,nonce)
         (run/"prompt.txt").write_text(prompt,encoding="utf-8")
         env["TTV_AGY_PROMPT"] = str(run/"prompt.txt")
         cmd = "$ErrorActionPreference='Stop'; $p=Get-Content -LiteralPath $env:TTV_AGY_PROMPT -Raw; & $env:TTV_AGY_CLI --model $env:TTV_AGY_MODEL --sandbox --settings $env:TTV_SESSION_SETTINGS --output-format stream-json -p $p; exit $LASTEXITCODE"
@@ -206,10 +254,12 @@ def main():
                 return "E1_EXTTO_ACCESS_BLOCKED"
             if site != "SITE_READ":
                 return "E1_EXTTO_SITE_UNVERIFIED"
-            if not final or final.get("title")!=request["title"] or "year" not in final or final["year"]!=request["year"] or type(final["year"]) is not type(request["year"]) or final.get("status") not in ("MATCH_FOUND","NO_MATCH","UNKNOWN"):
+            status=selection_result(final,request)
+            if status is None:
                 return "E1_EXTTO_DYNAMIC_RESULT_UNVERIFIED"
-            # This is acceptance of transport and site read, not verification of the model's claimed match.
-            return "E1_EXTTO_DYNAMIC_PASS_"+final["status"]
+            # A valid model selection is not independent proof of release identity
+            # or a trusted SelectedRelease for ADD. Keep the private model result.
+            return "E1_EXTTO_MODEL_"+status
         if not observed or not final or final.get("status")!="SMOKE_OK" or final.get("title")!=marker:
             return "E1_SMOKE_EVIDENCE_MISSING"
         return "E1_SINGLE_COLD_9556_SMOKE_PASS"
