@@ -33,7 +33,12 @@ $lib=ReadPrivate (Join-Path $spool ('Receipts\g2-'+$rid+'.library.json'))
 if($lib['schema'] -cne 'TTV-G2-LIBRARY-RECEIPT-V1' -or $lib['request_id'] -cne $rid -or $lib['status'] -cne 'LIBRARY_READY' -or $lib['play'] -ne $true -or ($lib.Contains('auto_vietsub') -and $lib['auto_vietsub'] -ne $false)){throw 'E2_FIXTURE_PLAY_SCOPE_INVALID'}
 $marker=Join-Path $env:LOCALAPPDATA ('TorrentTVVietsub\G23\g23-'+$attempt+'-launch-attempt.json')
 if(Test-Path -LiteralPath $marker){throw 'E2_PRIOR_PLAY_EFFECT_RECONCILE'}
-$script=Join-Path $env:GITHUB_WORKSPACE 'poc\p2-source\owner_movie_play.ps1'
+# Windows checkout may transform LF to CRLF. Read the exact GitHub blob bytes,
+# never loosen the expected merged-source hash.
+$dir=Join-Path $env:RUNNER_TEMP ('e2-omp-'+$attempt)
+New-Item -ItemType Directory -Path $dir -ErrorAction Stop|Out-Null
+$script=Join-Path $dir 'owner_movie_play.ps1'
+Invoke-WebRequest -Uri 'https://raw.githubusercontent.com/trung-via/torrent-tv-vietsub/61935e6daeea52a821eebb4a94ed34157333ae91/poc/p2-source/owner_movie_play.ps1' -OutFile $script -TimeoutSec 25
 $blob=(& git hash-object --no-filters -- $script|Out-String).Trim()
 if($LASTEXITCODE -ne 0 -or $blob -cne '726ddbe451f8ad56a7a1b3f8c027b6ddb05c6e6e'){throw 'E2_PLAY_SOURCE_DRIFT'}
 Write-Output 'E2_OMP_EXACT_MERGED_SOURCE_AND_FIXTURE'
