@@ -342,6 +342,9 @@ def publish_observed_selection(private_root: Path, request_id: str, observation:
         raise HandoffHold("G2_SELECTION_AUTHORITY_REQUIRED")
     if selection.title != final.get("title"):
         raise HandoffHold("G2_SELECTION_TITLE_MISMATCH")
+    if (not isinstance(selection.title, str) or not selection.title.strip() or len(selection.title) > 200
+            or (selection.file_id is not None and (type(selection.file_id) is not int or selection.file_id < 0))):
+        raise HandoffHold("G2_SELECTION_INVALID")
     target = _hash(selection.link)
     if not isinstance(selection.expected_hash, str) or target != selection.expected_hash.lower():
         raise HandoffHold("G2_SELECTED_HASH_MISMATCH")
@@ -353,7 +356,8 @@ def publish_observed_selection(private_root: Path, request_id: str, observation:
     from dataclasses import asdict
     import tempfile
     payload = {"schema": "TTV-G2-SELECTED-RELEASE-V1", "request_id": request_id,
-               "selection": asdict(selection), "play": play, "auto_vietsub": auto_vietsub}
+               "selection": asdict(selection), "play": play, "auto_vietsub": auto_vietsub,
+               "observed_release": release_label, "observed_year": final.get("year")}
     raw = json.dumps(payload, sort_keys=True, separators=(",", ":")).encode("utf-8")
     if not 0 < len(raw) <= 32768:
         raise HandoffHold("G2_SELECTED_REQUEST_INVALID")
@@ -366,7 +370,10 @@ def publish_observed_selection(private_root: Path, request_id: str, observation:
             stream.flush()
             os.fsync(stream.fileno())
         try:
-            os.link(tmp, source)
+            if os.name == "nt":
+                os.rename(tmp, source)
+            else:
+                os.link(tmp, source)
         except FileExistsError:
             if source.is_symlink() or not source.is_file() or source.read_bytes() != raw:
                 raise HandoffHold("G2_SELECTED_REQUEST_CONFLICT") from None
