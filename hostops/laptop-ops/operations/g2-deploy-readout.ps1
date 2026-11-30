@@ -13,48 +13,50 @@ try {
  $x=Get-Content -LiteralPath $p -Raw|ConvertFrom-Json -AsHashtable
  $q=Get-Content -LiteralPath $i -Raw|ConvertFrom-Json -AsHashtable
  if($x.request_id -cne $original -or $q.request_id -cne $original -or $q.source_commit -cne 'd661cdab4ed721ef879ffa8659c5052cc6b50c9e' -or $q.schema -cne 'TTV-AGY-MOVIE-CHECK-V1' -or $q.title -cne 'Model Citizen' -or $q.year -ne 2026){throw 'E1_READ_BINDING'}
- $list=0;$hostSeen=0;$snap=0;$snapOut=0;$explicit=0;$strOut=0;$meta=0;$errors=0;$final=0;$status='NONE'
- $pending='';$browser=$false;$pidArg=$false
- foreach($line in Get-Content -LiteralPath (Join-Path $run 'agy-stdout.jsonl')){
-  try{$e=$line|ConvertFrom-Json -AsHashtable -ErrorAction Stop}catch{continue}
-  if($e -isnot [System.Collections.IDictionary]){continue}
-  $st=$e['step_update']
-  if($st -isnot [System.Collections.IDictionary] -or $st['tool_name'] -cne 'call_mcp_tool'){continue}
-  $info=$st['tool_info']
-  if($info -isnot [System.Collections.IDictionary]){continue}
-  $params=$info['parameters']
-  if($params -is [System.Collections.IDictionary] -and $params['ToolName']){
-   $pending=[string]$params['ToolName'];$browser=@($params.Values) -contains 'ttv-browser';$pidArg=$false
-   if($browser -and $pending -ceq 'list_pages'){$list++}
-   if($browser -and $pending -ceq 'take_snapshot'){
-    $snap++
-    $argsList=@($params)
-    foreach($key in @('Arguments','arguments','ToolArguments','toolArguments','Args','args','Parameters','parameters')){
-     $v=$params[$key]
-     if($v -is [string]){try{$v=$v|ConvertFrom-Json -AsHashtable -ErrorAction Stop}catch{continue}}
-     if($v -is [System.Collections.IDictionary]){$argsList+=,$v}
-    }
-    foreach($v in $argsList){if($v['pageId'] -is [long] -or $v['pageId'] -is [int]){$pidArg=$true}}
-   }
-  }
-  if($info['error'] -or $st['error']){$errors++}
-  if(-not $info.Contains('output')){continue}
-  $out=$info['output'];$raw=if($out -is [string]){$out}else{ConvertTo-Json -InputObject $out -Depth 12 -Compress}
-  if($browser -and $pending -ceq 'list_pages' -and $raw -match 'https://(?:www\.)?ext\.to(?:/|$)'){$hostSeen++}
-  if($browser -and $pending -ceq 'take_snapshot'){
-   $snapOut++
-   if($pidArg){$explicit++}
-   if($out -is [string]){$strOut++}
-   if($raw -match '(?i)\bModel[ ._-]+Citizen\b' -and $raw -match '\b2026\b'){$meta++}
-  }
-  $pending='';$browser=$false;$pidArg=$false
- }
- $f=$x['model_final']
- if($f -is [System.Collections.IDictionary] -and $f['request_id'] -ceq $original -and $f['title'] -ceq $q['title'] -and $f['year'] -eq $q['year']){
-  $final=1
-  if($f['status'] -cin @('MATCH_FOUND','NO_MATCH','UNKNOWN','ACCESS_BLOCKED')){$status=$f['status']}
- }
- $code='E1_SITE_L'+$list+'_H'+$hostSeen+'_S'+$snap+'_O'+$snapOut+'_P'+$explicit+'_T'+$strOut+'_M'+$meta+'_E'+$errors+'_F'+$final+'_'+$status
+ $py=@'
+import json,re,pathlib,sys,collections
+run=pathlib.Path(sys.argv[1])
+rows=[]
+for l in (run/"agy-stdout.jsonl").read_text(encoding="utf-8-sig",errors="replace").splitlines():
+    try:
+        x=json.loads(l)
+        if isinstance(x,dict):rows.append(x)
+    except ValueError:pass
+# Fixed categories only; no source URLs, private content or free text exported.
+def classify(v):
+    t=json.dumps(v,ensure_ascii=True).lower()
+    for name,p in (("ACCESS",r"access denied|forbidden|captcha|verify.*human|403"),("PAGE",r"page.?id|no page|page.*not found|no selected page"),("ARGS",r"invalid argument|invalid params|required|validation|schema"),("TIMEOUT",r"timeout|timed out"),("MCP",r"mcp|connection|transport"),("OTHER",r".")):
+        if re.search(p,t):return name
+    return "UNKNOWN"
+errors=[]; direct=0; other=0; snap_steps=0; title=0; types=collections.Counter()
+for e in rows:
+    st=e.get("step_update")
+    if not isinstance(st,dict) or st.get("tool_name")!="call_mcp_tool":continue
+    info=st.get("tool_info")
+    if not isinstance(info,dict):continue
+    p=info.get("parameters")
+    tool=p.get("ToolName") if isinstance(p,dict) else None
+    if tool=="take_snapshot":snap_steps+=1
+    err=info.get("error") or st.get("error")
+    if err:errors.append(classify(err))
+    if "output" in info:direct+=1
+    for obj in (info,st,e):
+        for k in ("result","response","tool_result","tool_output","output","content"):
+            if k not in obj or (obj is info and k=="output"):continue
+            v=obj[k];other+=1
+            raw=json.dumps(v,ensure_ascii=True)
+            if re.search(r"Model[ ._-]+Citizen",raw,re.I) and re.search(r"\b2026\b",raw):title+=1
+            types[k]+=1
+# Count independent payload locations, never claim title hit is bound page proof.
+kind=errors[0] if len(set(errors))==1 else ("MULTIPLE" if errors else "NONE")
+print("E1_TRACE_ERR_"+kind+"_D"+str(direct)+"_O"+str(other)+"_M"+str(title)+"_S"+str(snap_steps))
+'@
+ $tmp=Join-Path $env:TEMP ('ttv-e1-trace-'+$rq.nonce+'.py')
+ [IO.File]::WriteAllText($tmp,$py,[Text.UTF8Encoding]::new($false))
+ try{
+  $out=@(& py -3 -I -B $tmp $run 2>$null)
+  if($LASTEXITCODE -eq 0 -and $out.Count -eq 1 -and [string]$out[0] -cmatch '^[A-Z0-9_]{3,90}$'){$code=[string]$out[0]}
+ }finally{Remove-Item -LiteralPath $tmp -Force -ErrorAction SilentlyContinue}
 }catch{$code='E1_READ_LOCAL_ERROR'}
 $doc=@{schema='TTV-ODYSSEY-STAGE-V1';nonce=$rq.nonce;reason=$code}
 [IO.File]::WriteAllText((Join-Path $spool ('Receipts\odyssey-stage-'+$rq.nonce+'.json')),($doc|ConvertTo-Json -Compress),[Text.UTF8Encoding]::new($false))
