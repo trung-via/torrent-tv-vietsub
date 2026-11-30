@@ -41,6 +41,41 @@ $script=Join-Path $dir 'owner_movie_play.ps1'
 Invoke-WebRequest -Uri 'https://raw.githubusercontent.com/trung-via/torrent-tv-vietsub/bae39642572d29c899993262b0e4fb1fe74794e3/poc/p2-source/owner_movie_play.ps1' -OutFile $script -TimeoutSec 25
 $blob=(& git hash-object --no-filters -- $script|Out-String).Trim()
 if($LASTEXITCODE -ne 0 -or $blob -cne '14a9639a3c1988d392bd53064f5a13dcc0a32e9c'){throw 'E2_PLAY_SOURCE_DRIFT'}
+# Discriminate the already-open-player hypothesis without closing any activity.
+$adb='C:\TOOL\Android-SDK\platform-tools\adb.exe'
+$pkg='com.spacesarmat.omp.test'
+$devices=@(& $adb devices 2>$null|Where-Object{$_ -match '^\S+\s+device(\s|$)'})
+if($LASTEXITCODE -ne 0 -or $devices.Count -ne 1){throw 'E3_DEVICE_UNVERIFIED'}
+$serial=($devices[0] -split '\s+')[0]
+if(((& $adb -s $serial shell getprop ro.product.model 2>$null)|Out-String).Trim() -cne 'MiTV-ASTR0'){throw 'E3_DEVICE_UNVERIFIED'}
+$before=((& $adb -s $serial shell dumpsys activity activities 2>$null)|Out-String)
+if($LASTEXITCODE -ne 0 -or -not $before.Trim()){throw 'E3_ACTIVITY_UNVERIFIED'}
+if(@($before -split '\r?\n'|Where-Object{$_ -match 'ActivityRecord\{' -and $_ -match [regex]::Escape($pkg+'/') -and $_ -match 'PlayerActivity'}).Count){
+ Write-Output 'E3_IDLE_PROBE_NOT_RUN_PLAYER_PRESENT'
+ return
+}
+Write-Output 'E3_IDLE_PRECHECK_NO_PLAYER_ACTIVITY'
 Write-Output 'E2_OMP_EXACT_MERGED_SOURCE_AND_FIXTURE'
 & pwsh.exe -NoLogo -NoProfile -NonInteractive -File $script -RequestId $rid -PlaybackRequestId $attempt -EnableVietsub
 if($LASTEXITCODE -ne 0){throw 'E2_OMP_HOLD_NO_REPLAY'}
+
+# Observe the new exact intent while the new player is live, not minutes later.
+$state='UNKNOWN'
+for($k=0;$k -lt 10;$k++){
+ $activity=((& $adb -s $serial shell dumpsys activity activities 2>$null)|Out-String)
+ $player=[bool]@($activity -split '\r?\n'|Where-Object{$_ -match 'mResumedActivity|topResumedActivity' -and $_ -match [regex]::Escape($pkg+'/') -and $_ -match 'PlayerActivity'}).Count
+ $pref=((& $adb -s $serial shell run-as $pkg cat shared_prefs/ttv-flow3-vietsub-v1.xml 2>$null)|Out-String)
+ if($LASTEXITCODE -eq 0){
+  try{
+   [xml]$xml=$pref
+   $match=@($xml.map.boolean|Where-Object{$_.name -ceq $attempt -and $_.value -ceq 'true'})
+   if($match.Count -eq 1){$state=if($player){'MARKER_PRESENT_PLAYER_FOREGROUND'}else{'MARKER_PRESENT_PLAYER_OTHER'};break}
+   $state=if($player){'MARKER_ABSENT_PLAYER_FOREGROUND'}else{'MARKER_ABSENT_PLAYER_OTHER'}
+  }catch{$state='MARKER_READ_UNKNOWN'}
+ }else{
+  $files=((& $adb -s $serial shell run-as $pkg ls shared_prefs 2>$null)|Out-String)
+  if($LASTEXITCODE -eq 0 -and $files -notmatch 'ttv-flow3-vietsub-v1\.xml'){$state=if($player){'MARKER_ABSENT_PLAYER_FOREGROUND'}else{'MARKER_ABSENT_PLAYER_OTHER'}}
+ }
+ Start-Sleep -Seconds 2
+}
+Write-Output ('E3_IDLE_PROBE='+$state)
