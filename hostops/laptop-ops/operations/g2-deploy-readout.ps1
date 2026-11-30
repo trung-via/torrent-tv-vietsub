@@ -37,7 +37,7 @@ def main():
         if rc==0 and model=="MiTV-ASTR0":
             rc,paths=tv("pm","path",pkg)
             p=[l.removeprefix("package:") for l in paths.splitlines() if l.startswith("package:") and l.endswith("/base.apk")]
-            if rc==0 and len(p)==1 and re.fullmatch(r"/[A-Za-z0-9_./=+-]+",p[0]):
+            if rc==0 and len(p)==1 and re.fullmatch(r"/data/app/[A-Za-z0-9_./=+~\-]+/base\.apk",p[0]):
                 rc,hashline=tv("sha256sum",p[0])
                 if rc==0 and re.match(r"^[a-f0-9]{64}\s",hashline):apk="M" if hashline.split()[0]=="9d8ff2c9b34c105b1f74e2419790ff6b02520f92d6aae9fbaf7bea57170858fa" else "D"
             rc,out=tv("dumpsys","activity","activities")
@@ -54,10 +54,30 @@ def main():
             if rc==0:
                 try:enabled="Y" if any(e.get("name")=="owner_enabled" and e.get("value")=="true" for e in ET.fromstring(out)) else "N"
                 except ET.ParseError:pass
+    # Read retained Android activity events only around the exact original launch.
+    # No raw log, device identifiers or media content are emitted.
+    starts=0;closes=0;crash=0;window=0
+    if len(devices)==1 and model=="MiTV-ASTR0":
+        import datetime
+        begin=datetime.datetime.fromisoformat("2026-11-30T16:57:15+00:00").timestamp()
+        end=begin+90
+        for buf in ("events","crash"):
+            try:
+                rr,lines=call("-s",serial,"logcat","-d","-b",buf,"-v","epoch","-t","4000")
+                if rr!=0:continue
+                for line in lines.splitlines():
+                    m=re.match(r"^\s*(\d+\.\d+)\s+",line)
+                    if not m or not begin<=float(m[1])<=end:continue
+                    window+=1
+                    if pkg not in line:continue
+                    if "PlayerActivity" in line and re.search(r"wm_(?:create_activity|new_intent|resume_activity)|am_(?:create_activity|new_intent|resume_activity)",line):starts+=1
+                    if "PlayerActivity" in line and re.search(r"wm_(?:finish_activity|destroy_activity|pause_activity)|am_(?:finish_activity|destroy_activity|pause_activity)",line):closes+=1
+                    if buf=="crash":crash+=1
+            except (OSError,subprocess.TimeoutExpired):pass
     # These counters are cumulative, not proof of the exact current movie.
     safe={k:v for k,v in counts.items() if k in ("selection_dispatched","selection_rejected","selection_skipped","state_accepted","state_rejected") and type(v) is int}
     (run/"result.json").write_text(json.dumps({"attempt":attempt,"apk":apk,"marker":marker,"player":player,"enabled":enabled,"fresh":fresh,"p3":state,"counts":safe}),encoding="utf-8")
-    return "E3_READ_A"+apk+"_M"+marker+"_P"+player+"_E"+enabled+"_H"+str(int(fresh))+"_"+state+"_D"+str(safe.get("selection_dispatched",0))+"_R"+str(safe.get("selection_rejected",0))
+    return "E3_READ_A"+apk+"_M"+marker+"_P"+player+"_E"+enabled+"_H"+str(int(fresh))+"_"+state+"_D"+str(safe.get("selection_dispatched",0))+"_R"+str(safe.get("selection_rejected",0))+"_W"+str(min(window,9999))+"_S"+str(starts)+"_C"+str(closes)+"_X"+str(crash)
 try:print(main())
 except Exception:
     import traceback
