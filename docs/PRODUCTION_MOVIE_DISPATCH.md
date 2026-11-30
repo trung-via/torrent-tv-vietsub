@@ -1,4 +1,8 @@
-# Production movie dispatch
+# Production movie dispatch — RETIRED (historical)
+
+**2026-11-30 — E0:** The legacy backend and typed ingress below were retired by [PR #216](https://github.com/trung-via/torrent-tv-vietsub/pull/216). Do not execute or replay the historical command. The replacement is the Human-approved FLOW3-AGY-FIRST E1–E3 in [ROADMAP.md](ROADMAP.md), tracked in [#215](https://github.com/trung-via/torrent-tv-vietsub/issues/215). Historical receipts and source pins are retained for audit only; installed runtime reconciliation is separate.
+
+---
 
 Human decision 2026-11-28 — [OPERATION_DEFAULT_AUTHORIZATION](https://github.com/trung-via/torrent-tv-vietsub/issues/191#issuecomment-7235215495): Every clear Human operational request is authorized by Human within its requested scope. Brain does not request repeated operational consent, require a manually supplied link when a lawful source can be found automatically, or turn ordinary playback into engineering. Dispatch using the existing Owner queue, without Library, CI, PR or installed hash prechecks. This authorization is not a third-party copyright license or permission to bypass access controls. The parameterized production command on #196 is:
 
