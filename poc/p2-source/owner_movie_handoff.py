@@ -126,6 +126,27 @@ def _file(meta, target, expected_file):
     return primary[0] if len(primary) == 1 else None
 
 
+def resolve_existing_file(torrent_hash: str, file_id: int | None = None, *, post=_post):
+    """Read back an already-authorized Library selection without adding or playing.
+
+    The trusted caller supplies the exact private media identity, not a title
+    guess or model-generated authorization. Reuse the same list/get and file
+    checks as the add path; never expose private locators in public receipts.
+    """
+    if not isinstance(torrent_hash, str) or not _HASH.fullmatch(torrent_hash.lower()):
+        raise HandoffHold("TS_SELECTED_HASH_INVALID")
+    if file_id is not None and (type(file_id) is not int or file_id < 0):
+        raise HandoffHold("TS_SELECTED_FILE_INVALID")
+    if post is _post and (os.name != "nt" or os.environ.get("GITHUB_ACTIONS", "").lower() == "true"):
+        raise HandoffHold("G2_OWNER_WINDOWS_REQUIRED")
+    target = torrent_hash.lower()
+    if not _listed(post({"action": "list"}, 5), target):
+        return LibraryResult("LIBRARY_NOT_FOUND", target, None, False)
+    selected = _file(post({"action": "get", "hash": target}, 5), target, file_id)
+    return LibraryResult("LIBRARY_READY" if selected is not None else "FILE_SELECTION_PENDING",
+                         target, selected, False)
+
+
 def add_selected_release(selection: SelectedRelease, private_root: Path, *, post=_post):
     """One add at most for a selected hash; reconcile by list/get, never replay uncertain add.
 
