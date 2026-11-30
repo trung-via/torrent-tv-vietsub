@@ -22,34 +22,51 @@ for l in (run/"agy-stdout.jsonl").read_text(encoding="utf-8-sig",errors="replace
         x=json.loads(l)
         if isinstance(x,dict):rows.append(x)
     except ValueError:pass
-# Fixed categories only; no source URLs, private content or free text exported.
-def classify(v):
-    t=json.dumps(v,ensure_ascii=True).lower()
-    for name,p in (("ACCESS",r"access denied|forbidden|captcha|verify.*human|403"),("PAGE",r"page.?id|no page|page.*not found|no selected page"),("ARGS",r"invalid argument|invalid params|required|validation|schema"),("TIMEOUT",r"timeout|timed out"),("MCP",r"mcp|connection|transport"),("OTHER",r".")):
-        if re.search(p,t):return name
-    return "UNKNOWN"
-errors=[]; direct=0; other=0; snap_steps=0; title=0; types=collections.Counter()
+# Classify only fixed metadata/parameter shapes; never export site URLs or private content.
+def args(p):
+    vals=[p]
+    for k in ("Arguments","arguments","ToolArguments","toolArguments","Args","args","Parameters","parameters"):
+        v=p.get(k)
+        if isinstance(v,str):
+            try:v=json.loads(v)
+            except ValueError:continue
+        if isinstance(v,dict):vals.append(v)
+    return [v["pageId"] for v in vals if "pageId" in v]
+sel=[];snap=[];missing=0;wrongtype=0;errs=[];listed=set();outputs=0;pending=None
 for e in rows:
     st=e.get("step_update")
     if not isinstance(st,dict) or st.get("tool_name")!="call_mcp_tool":continue
     info=st.get("tool_info")
     if not isinstance(info,dict):continue
     p=info.get("parameters")
-    tool=p.get("ToolName") if isinstance(p,dict) else None
-    if tool=="take_snapshot":snap_steps+=1
+    if isinstance(p,dict) and p.get("ToolName"):
+        t=p["ToolName"];pending=t
+        if t in ("select_page","take_snapshot"):
+            v=args(p)
+            if not v:missing+=1
+            elif not all(type(x) is int for x in v):wrongtype+=1
+            else:(sel if t=="select_page" else snap).extend(v)
+    if "output" in info:
+        raw=info["output"]
+        if pending=="list_pages":
+            s=raw if isinstance(raw,str) else json.dumps(raw,ensure_ascii=True)
+            for line in s.splitlines():
+                m=re.match(r"^\s*(\d+)\s*:\s*https://(?:www\.)?ext\.to(?:/|$)",line,re.I)
+                if m:listed.add(int(m[1]))
+        if pending=="take_snapshot":outputs+=1
+        pending=None
     err=info.get("error") or st.get("error")
-    if err:errors.append(classify(err))
-    if "output" in info:direct+=1
-    for obj in (info,st,e):
-        for k in ("result","response","tool_result","tool_output","output","content"):
-            if k not in obj or (obj is info and k=="output"):continue
-            v=obj[k];other+=1
-            raw=json.dumps(v,ensure_ascii=True)
-            if re.search(r"Model[ ._-]+Citizen",raw,re.I) and re.search(r"\b2026\b",raw):title+=1
-            types[k]+=1
-# Count independent payload locations, never claim title hit is bound page proof.
-kind=errors[0] if len(set(errors))==1 else ("MULTIPLE" if errors else "NONE")
-print("E1_TRACE_ERR_"+kind+"_D"+str(direct)+"_O"+str(other)+"_M"+str(title)+"_S"+str(snap_steps))
+    if err:
+        s=json.dumps(err,ensure_ascii=True).lower()
+        if re.search(r"(page.?id|page id).{0,70}(required|missing|must|expected)|required.{0,70}page.?id",s):kind="ID_REQUIRED"
+        elif re.search(r"no page|page.{0,70}(not found|does not exist|not exist)|unknown page",s):kind="PAGE_NOT_FOUND"
+        elif re.search(r"select.{0,50}page|no selected page",s):kind="NO_SELECTION"
+        elif re.search(r"page.?id|page id",s):kind="ID_OTHER"
+        else:kind="OTHER"
+        errs.append(kind)
+kind=errs[0] if len(set(errs))==1 else ("MULTI" if errs else "NONE")
+match=int(bool(listed and snap and all(x in listed for x in snap)))
+print("E1_PAGE_"+kind+"_L"+str(len(listed))+"_S"+str(len(sel))+"_N"+str(len(snap))+"_M"+str(missing)+"_T"+str(wrongtype)+"_B"+str(match)+"_O"+str(outputs))
 '@
  $tmp=Join-Path $env:TEMP ('ttv-e1-trace-'+$rq.nonce+'.py')
  [IO.File]::WriteAllText($tmp,$py,[Text.UTF8Encoding]::new($false))
