@@ -6,9 +6,7 @@
 **Tên sản phẩm:** **Torrent TV Vietsub**; bỏ hậu tố “— AIOS”.  
 **Quyết định liên quan:** ADR-0001 (Windows/NAS + TV client), ADR-0002 (OMP baseline), ADR-0003 (runner riêng, phần AIOS được ADR-0007 thay thế), ADR-0006 (P1 SRT/VTT source-agnostic), ADR-0007 (độc lập hoàn toàn với AIOS). ADR-0005 là lịch sử SMB-first, không phải mặc định hiện hành.
 
-## C0 — Sứ mệnh, North Star và trạng thái bằng chứng
-
-Xây dựng ứng dụng giải trí gia đình trên Android TV/Google TV tương thích, phát media từ magnet/.torrent và các nguồn người dùng **có quyền truy cập/sử dụng**, ưu tiên tiếng Việt, D-pad, resume và trải nghiệm ổn định. Windows PC chạy TorrServer là host mặc định; NAS là lựa chọn khác. TV là client, không phải torrent engine.
+## C0 — Sứ mệnh, North Star và trạng thái
 
 **North Star được Human chấp thuận làm hướng nghiên cứu/phát triển, chưa phải tính năng đã nghiệm thu:** người dùng yêu cầu bằng ngôn ngữ tự nhiên, ví dụ “tìm video A 1080p, 5–12 GB, phát trên TV, ưu tiên audio/thuyết minh tiếng Việt”;
 
@@ -21,7 +19,7 @@ Xây dựng ứng dụng giải trí gia đình trên Android TV/Google TV tươ
 3. **Hạ tầng phát:** TorrServer upstream chạy độc lập trên Windows PC (mặc định) hoặc NAS (tùy chọn), qua mạng LAN tin cậy; host phải bật khi xem. Không nhúng binary TorrServer/BitTorrent engine vào APK; không tự viết torrent engine mới.
 4. **Nền tảng TV — OMP FIRST:** **sử dụng và phát triển trực tiếp từ OMP upstream**, không xây ứng dụng mới bằng **Kotlin + Jetpack Compose + Media3**. Giữ kiến trúc TypeScript/Preact + Capacitor/WebView của OMP; Kotlin, 2160 Player/AndroidX Media3 và VLC chỉ là các thành phần native **đã có trong OMP**, được bảo trì/tùy biến khi cần. Không thay thế OMP bằng client tự viết trong P0–P1. Mã upstream chưa mặc nhiên được import/đạt build vì đã audit.
 5. **Nguồn và tìm kiếm:** giữ khả năng tìm torrent qua website/source adapters của OMP. Human phê duyệt một lần phạm vi nguồn và các thao tác hợp lệ; Brain tái sử dụng phê duyệt đó trong phạm vi đã chốt, không xin lại ở từng bước. 
-6. **Trải nghiệm Việt:** giữ player, library, series, history, resume, remote D-pad/Back và chọn audio/subtitle; thêm UI tiếng Việt, nhận diện track `vi/vie/vietnamese` và SRT/VTT UTF-8. Track Việt phải có thật; không giả lập track.
+6. **Trải nghiệm Việt:** giữ player, library, series, history, resume, remote D-pad/Back và chọn audio/subtitle; thêm UI tiếng Việt, nhận diện track `vi/vie/vietnamese` và SRT/VTT UTF-8. Track Việt phải cóật; không giả lập track.
 7. **P1 phụ đề ngoài torrent:** theo ADR-0006, chứng minh capability SRT/VTT ngoài APK và gắn đúng media trước khi chọn phương thức chuyển file. SMB, Android picker/USB và phone transfer đều là ứng viên, không có SMB-first mặc định.
 8. **AI Vietsub theo yêu cầu là mục tiêu Human đã chọn:** Draft PR #9/ADR-0004 định nghĩa P2 offline local-first timed SRT/VTT translation → ASR fallback → QA → file tiếng Việt. Voice-over/TTS là capability riêng sau Vietsub, opt-in; không tự chạy nền, không cam kết real-time hay cloud upload.
 9. **Tách biệt quyền vận hành:** không tự bật GitHub workflow, cài/đổi runner service, sửa Windows Firewall/router/UPnP, mở WAN, root TV, ký/publish APK hoặc merge vào `main` khi chưa có phê duyệt tương ứng.
@@ -30,9 +28,7 @@ Xây dựng ứng dụng giải trí gia đình trên Android TV/Google TV tươ
 
 ## C2 — Chưa chốt hoặc chưa xác minh
 
-- **PROPOSED:** lớp điều phối bằng ngôn ngữ tự nhiên/ChatGPT và local gateway của Torrent TV; agent chỉ được gửi hành động theo schema và permission đã cho phép, không điều khiển shell tùy ý. Không đồng nhất ChatGPT với AIOS.
-- **PROPOSED:** bộ lọc candidate theo độ phân giải, dung lượng, seeders, codec, audio/subtitle và provenance. “2K” mơ hồ (1440p hay DCI 2048×1080); seeders do indexer báo là snapshot, không phải peer thực hay bảo đảm stream.
-- **PROPOSED:** chọn nguồn hợp pháp, xếp hạng, xác nhận người dùng, đưa magnet vào TorrServer, điều khiển playback trên TV; chưa có E2E API/TV-control được nghiệm thu.
+- **PROPOSED:** lớp điều phối bằng ngôn ngữ tự nhiên/ChatGPT và local gateway của Torrent TV; agent chỉ được gửi hành động theo.
 - **UNVERIFIED:** commit/submodule OMP và GPL/dependency inventory khi nhập vào repo, Android build trên nhánh sản phẩm, bản firmware/API/ABI thực tế của Redmi, tương thích codec/seek, TorrServer deployed version/API/auth, kết nối LAN và external subtitle E2E.
 - **UNVERIFIED:** runner hiện tại có online/isolated đúng phiên làm việc hay không; file workflow chứa runner name/labels chỉ là cấu hình kỳ vọng. Đánh giá lại bằng run evidence theo từng đợt.
 - **RESEARCH_REVIEWED / IMPLEMENTATION_UNVERIFIED:** nghiên cứu đã có nhưng upstream TorrServer -gst/native /mcp, private MCP tunnel, Redmi firmware, AI Vietsub/voice-over, vendor price, latency/cost và ChatGPT→Gateway vẫn cần evidence chính thức và/hoặc kiểm thực trên hệ thống.
@@ -100,8 +96,6 @@ AIOS repositories ── optional audited source/template reference only
 - **PUBLIC preflight:** rà soát toàn bộ Git history, branch, tag, release, issue/PR/artifact truy cập được; xoá/rotate secrets đã lộ đúng quy trình; kiểm tra nội dung cá nhân, magnet/passkey, IP LAN, media/fixtures có bản quyền, NOTICE/license và upstream provenance. Không suy rằng xóa file ở HEAD đã xóa nội dung khỏi lịch sử.
 - **PUBLIC CI:** coi fork PR, issue/comment content và mọi input bên ngoài là untrusted. Không checkout/chạy PR lạ trên self-hosted Windows có quyền host/secrets; trusted branch/ref + review/least-privilege cho host workflow. Bảo đảm workflow và artifacts không rò rỉ credential.
 - AI xử lý audio/subtitle chỉ với nội dung được phép, consent theo phạm vi Human đã phê duyệt một lần, policy retention/xóa dữ liệu và ước tính chi phí trước khi chạy.
-
-**HUMAN-ONLY GATE AUTHORITY (2026-11-29, [quyết định Human](https://github.com/trung-via/torrent-tv-vietsub/issues/191#issuecomment-7251225390)):** Brain chỉ được đề xuất điều kiện kiểm chứng/kiểm thử/nghiệm thu mới dưới trạng thái PROPOSED; không được tự đưa vào roadmap, prompt, code, workflow hoặc dùng để chặn tiến độ trước khi Human phê duyệt. Bỏ thủ tục xác nhận lại và yêu cầu tài liệu riêng từng phim do Brain tự thêm; tái sử dụng phạm vi vận hành đã phê duyệt. Không biến thiếu bằng chứng quan sát thành điều kiện sản phẩm mới; báo đúng UNVERIFIED khi chưa có bằng chứng, không báo PASS giả. Giữ tiêu chí Human đã chốt, chính sách #42 hiện hành và quyền sử dụng nội dung/giới hạn truy cập áp dụng độc lập; không suy ra quyền bên thứ ba từ phê duyệt nội bộ.
 
 ## C6 — Acceptance gates và evidence
 
