@@ -309,6 +309,79 @@ def publish_library_receipt(private_root: Path, request_id: str, *, post=_post, 
     return status
 
 
+
+def publish_observed_selection(private_root: Path, request_id: str, observation: dict,
+                               selection: SelectedRelease, *, release_label: str,
+                               play: bool, auto_vietsub: bool = False,
+                               post=_post, outbox=None):
+    """Join an observed model choice to a trusted, already authorized local source.
+
+    The caller, not AGY or the observation, supplies SelectedRelease and the
+    matched release label. No discovery, acquisition of locators, ranking or
+    additional service. Reuse the existing immutable request and ADD receipt.
+    """
+    if not isinstance(request_id, str) or not re.fullmatch(r"[a-f0-9]{32}", request_id):
+        raise HandoffHold("G2_REQUEST_ID_INVALID")
+    if type(play) is not bool or type(auto_vietsub) is not bool or (auto_vietsub and not play):
+        raise HandoffHold("G2_SELECTED_REQUEST_INVALID")
+    if (not isinstance(observation, dict) or observation.get("request_id") != request_id
+            or type(observation.get("cli_exit")) is not int or observation["cli_exit"] != 0
+            or observation.get("site_evidence") != "SITE_READ"):
+        raise HandoffHold("G2_OBSERVATION_UNBOUND")
+    final = observation.get("model_final")
+    if (not isinstance(final, dict) or final.get("request_id") != request_id
+            or final.get("status") != "CANDIDATE_SELECTED"):
+        raise HandoffHold("G2_OBSERVATION_UNBOUND")
+    candidate = final.get("candidate")
+    if (not isinstance(candidate, dict) or not isinstance(release_label, str)
+            or not release_label.strip() or candidate.get("release") != release_label):
+        raise HandoffHold("G2_RELEASE_LABEL_MISMATCH")
+    if (not isinstance(selection, SelectedRelease) or
+            selection.source_authorized is not True or selection.media_authorized is not True
+            or selection.release_matched is not True):
+        raise HandoffHold("G2_SELECTION_AUTHORITY_REQUIRED")
+    if selection.title != final.get("title"):
+        raise HandoffHold("G2_SELECTION_TITLE_MISMATCH")
+    if (not isinstance(selection.title, str) or not selection.title.strip() or len(selection.title) > 200
+            or (selection.file_id is not None and (type(selection.file_id) is not int or selection.file_id < 0))):
+        raise HandoffHold("G2_SELECTION_INVALID")
+    target = _hash(selection.link)
+    if not isinstance(selection.expected_hash, str) or target != selection.expected_hash.lower():
+        raise HandoffHold("G2_SELECTED_HASH_MISMATCH")
+    root = Path(private_root)
+    if not root.is_absolute() or not root.is_dir() or root.is_symlink():
+        raise HandoffHold("G2_PRIVATE_ROOT_REQUIRED")
+    if post is _post and (os.name != "nt" or os.environ.get("GITHUB_ACTIONS", "").lower() == "true"):
+        raise HandoffHold("G2_OWNER_WINDOWS_REQUIRED")
+    from dataclasses import asdict
+    import tempfile
+    payload = {"schema": "TTV-G2-SELECTED-RELEASE-V1", "request_id": request_id,
+               "selection": asdict(selection), "play": play, "auto_vietsub": auto_vietsub,
+               "observed_release": release_label, "observed_year": final.get("year")}
+    raw = json.dumps(payload, sort_keys=True, separators=(",", ":")).encode("utf-8")
+    if not 0 < len(raw) <= 32768:
+        raise HandoffHold("G2_SELECTED_REQUEST_INVALID")
+    source = root / ("g2-" + request_id + ".selected.json")
+    # No replacement of an existing request, including an interrupted effect.
+    fd, tmp = tempfile.mkstemp(prefix="g2-selected-", suffix=".tmp", dir=root)
+    try:
+        with os.fdopen(fd, "wb") as stream:
+            stream.write(raw)
+            stream.flush()
+            os.fsync(stream.fileno())
+        try:
+            if os.name == "nt":
+                os.rename(tmp, source)
+            else:
+                os.link(tmp, source)
+        except FileExistsError:
+            if source.is_symlink() or not source.is_file() or source.read_bytes() != raw:
+                raise HandoffHold("G2_SELECTED_REQUEST_CONFLICT") from None
+    finally:
+        Path(tmp).unlink(missing_ok=True)
+    return publish_library_receipt(root, request_id, post=post, outbox=outbox)
+
+
 if __name__ == "__main__":
     import sys
     try:

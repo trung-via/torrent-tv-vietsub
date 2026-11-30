@@ -5,7 +5,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import Mock
-from owner_movie_handoff import SelectedRelease, HandoffHold, add_selected_release, resolve_existing_file, handoff_private_request, publish_library_receipt
+from owner_movie_handoff import SelectedRelease, HandoffHold, add_selected_release, resolve_existing_file, handoff_private_request, publish_library_receipt, publish_observed_selection
 
 H = "a" * 40
 S = SelectedRelease("magnet:?xt=urn:btih:" + H, H, "Licensed fixture",
@@ -139,6 +139,57 @@ class HandoffTests(unittest.TestCase):
         self.assertIn("G23_PLAY=LAUNCH_ACK_FOREGROUND_UNVERIFIED", script)
         self.assertNotIn("G23_PLAY=PLAYBACK_VERIFIED", script)
         self.assertLess(script.index("[IO.FileMode]::CreateNew"), script.index("'/omp/launch'"))
+
+
+    def test_observed_choice_uses_existing_authorized_handoff(self):
+        with TemporaryDirectory() as d:
+            root=Path(d)/"owner"
+            root.mkdir()
+            outbox=Path(d)/"Receipts"
+            outbox.mkdir()
+            rid="c"*32
+            label="Licensed fixture 2026 1080p"
+            obs={"request_id":rid,"cli_exit":0,"site_evidence":"SITE_READ",
+                 "model_final":{"request_id":rid,"title":S.title,"year":2026,
+                                "status":"CANDIDATE_SELECTED","candidate":{"release":label}}}
+            p=Mock(side_effect=[[],[],{"hash":H},[{"hash":H}],META])
+            args=dict(release_label=label,play=True,auto_vietsub=True,post=p,outbox=outbox)
+            self.assertEqual(publish_observed_selection(root,rid,obs,S,**args),"LIBRARY_READY")
+            self.assertEqual(publish_observed_selection(root,rid,obs,S,**args),"LIBRARY_READY")
+            self.assertEqual([c.args[0]["action"] for c in p.call_args_list].count("add"),1)
+            receipt=json.loads((outbox/("g2-"+rid+".library.json")).read_text())
+            self.assertEqual((receipt["file_id"],receipt["play"],receipt["auto_vietsub"]),(7,True,True))
+            self.assertNotIn("link",receipt)
+            saved=json.loads((root/("g2-"+rid+".selected.json")).read_text())
+            self.assertEqual((saved["observed_release"],saved["observed_year"]),(label,2026))
+            with self.assertRaisesRegex(HandoffHold,"SELECTED_REQUEST_CONFLICT"):
+                publish_observed_selection(root,rid,{**obs,"model_final":{**obs["model_final"],"year":2025}},S,**args)
+            with self.assertRaisesRegex(HandoffHold,"SELECTED_REQUEST_CONFLICT"):
+                publish_observed_selection(root,rid,obs,S,**{**args,"auto_vietsub":False})
+
+    def test_observed_choice_never_grants_authority_or_swaps_release(self):
+        with TemporaryDirectory() as d:
+            root=Path(d)
+            rid="d"*32
+            obs={"request_id":rid,"cli_exit":0,"site_evidence":"SITE_READ",
+                 "model_final":{"request_id":rid,"title":S.title,"year":2026,
+                     "status":"CANDIDATE_SELECTED","candidate":{"release":"Licensed fixture"}}}
+            p=Mock()
+            args=dict(release_label="Licensed fixture",play=False,post=p,outbox=root)
+            for o,s,kw in [
+                ({**obs,"site_evidence":"SITE_UNVERIFIED"},S,args),
+                ({**obs,"request_id":"e"*32},S,args),
+                (obs,replace(S,media_authorized=False),args),
+                (obs,S,{**args,"release_label":"Other fixture"}),
+                (obs,replace(S,expected_hash="b"*40),args),
+                (obs,replace(S,title="Other film"),args),
+                (obs,replace(S,file_id=-1),args),
+            ]:
+                with self.assertRaises(HandoffHold):
+                    publish_observed_selection(root,rid,o,s,**kw)
+            p.assert_not_called()
+            self.assertEqual(list(root.iterdir()),[])
+
 
 if __name__ == "__main__":
     unittest.main()
