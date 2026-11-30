@@ -1,4 +1,7 @@
-# Flow 3 — exact Owner source overlay
+# Flow 3 — exact Owner source overlay — RETIRED (historical)
+
+**2026-11-30 E0:** This Movie/G2 architecture is superseded by FLOW3-AGY-FIRST ([roadmap](../../docs/ROADMAP.md), [#215](https://github.com/trung-via/torrent-tv-vietsub/issues/215)). Do not deploy or execute the legacy orchestration or package. The historical Git objects remain available for source and rollback evidence only. Shared G1/browser primitives and media/device interfaces are not retired by this notice. Installed runtime reconciliation remains separate.
+
 
 The 10-file package snapshot is [b1ee5e177b9768d4a5e96a79ca4b22602236855f](https://github.com/trung-via/torrent-tv-vietsub/tree/b1ee5e177b9768d4a5e96a79ca4b22602236855f)
 on `package/flow3-owner-20261128`, a distribution-only tree, not a merge
