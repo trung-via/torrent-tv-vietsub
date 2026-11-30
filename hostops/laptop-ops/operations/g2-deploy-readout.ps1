@@ -63,24 +63,32 @@ def main():
     if len(prior)!=1:return "E3_P2_PRIOR_DIAG_AMBIGUOUS"
     prev=read(prior[0])
     if (prev.get("event_id"),prev.get("session"),prev.get("fingerprint"))!=(eid,session,fp):return "E3_P2_PRIOR_EVENT_CHANGED"
-    modules={"automatic_vietsub_flow":"AUTO_FLOW","agy_opensubtitles_acquisition":"AGY_ACQ","agy_v13_native_producer":"AGY_NATIVE","agy_owner_warm_session":"AGY_WARM","owner_session_bridge":"BRIDGE","owner_p3_p4_runtime":"RUNTIME","cached_en_direct_handoff":"EN_HANDOFF","subtitle_api":"SUB_API","opensubtitles_client":"OST_CLIENT","agy_cli_provider":"AGY_CLI","lean120":"LEAN120"}
-    frames=[]
-    types=[]
-    for l in seg:
-        fm=re.search(r'File "([^"]+)", line (\d+), in ([A-Za-z_][A-Za-z0-9_]*)',l)
-        if fm:
-            name=re.split(r"[/\\]",fm[1])[-1].removesuffix(".py")
-            if name in modules:frames.append((modules[name],int(fm[2])))
-        ex=re.match(r"^\s*(?:[A-Za-z_][A-Za-z0-9_.]*\.)?(ValueError|RuntimeError|TypeError|KeyError|AttributeError|OSError|FileNotFoundError|PermissionError|TimeoutError|TimeoutExpired|ConnectionError|ConnectionResetError|JSONDecodeError|UnicodeDecodeError|SubtitleApiError|HTTPError|URLError|AssertionError|CalledProcessError|ImportError|ModuleNotFoundError)(?::\s*(.*))?$",l)
-        if ex:types.append((ex[1].upper(),ex[2] or ""))
-    kind,msg=types[-1] if types else ("UNKNOWN","")
-    file,line=frames[-1] if frames else ("UNKNOWN",0)
-    lower=msg.lower()
-    category="OTHER"
-    for k,pat in [("NO_MATCH",r"no (matching|suitable|valid|eligible|english|subtitle|candidate)|not found|no_match"),("ACCESS",r"captcha|cloudflare|forbidden|access denied|401|403"),("TIMEOUT",r"timed? ?out|timeout"),("CONFIG",r"not configured|not provisioned|configuration|missing.*key|not enabled"),("BROWSER",r"browser|cdp|devtools|mcp"),("DOWNLOAD",r"download|archive|zip"),("INDEX",r"index|fingerprint|digest|sha256"),("CUES",r"cue|subtitle.*parse|srt|vtt"),("CLI",r"agy|cli|provider|model")]:
-        if re.search(pat,lower):category=k;break
-    # Exports only fixed classes and source-module aliases, not exception text.
-    return "E3_P2_ERR_"+kind+"_"+file+"_L"+str(line)+"_"+category
+    # Exact native producer key equals the authorized selection fingerprint.
+    if not re.fullmatch(r"[0-9a-f]{64}",str(fp)):return "E3_P2_FINGERPRINT_INVALID"
+    if not re.fullmatch(r"[A-Za-z0-9_-]{1,120}",str(eid)):return "E3_P2_EVENT_ID_INVALID"
+    block=owner/"inbox"/("event-"+eid+".blocked")
+    if not block.is_file() or block.is_symlink():return "E3_P2_BLOCK_FILE_MISSING"
+    ev=read(block)
+    if ev.get("source_fingerprint")!=fp or ev.get("tv_session_id")!=session:return "E3_P2_BLOCK_FILE_BINDING_MISMATCH"
+    dirs=[root]+[q for q in root.iterdir() if q.is_dir() and not q.is_symlink()]
+    candidates=[q/".native-v13"/fp for q in dirs if (q/".native-v13"/fp).is_dir() and not (q/".native-v13"/fp).is_symlink()]
+    direct=[re.search(r"(?:AgyEnglishUnavailable|NativeNoCall|NativeTerminalNoSource): (AGY_EN_[A-Z0-9_]{2,65})$",l.strip()) for l in seg]
+    direct=[m[1] for m in direct if m]
+    if len(candidates)!=1:
+        return "E3_P2_TRACE_"+direct[-1] if direct else "E3_P2_NATIVE_RECORD_COUNT_"+str(len(candidates))
+    job=candidates[0]
+    term=job/"terminal.json"
+    provider=int((job/"provider.started.json").is_file())
+    pending=job.parent/"browser.pending"
+    bound=int(pending.is_file() and pending.stat().st_size<256 and pending.read_text(encoding="utf-8").strip()==fp)
+    verified=int((job/"verified.json").is_file())
+    if not term.is_file() or term.is_symlink() or not 0<term.stat().st_size<=4096:
+        return "E3_P2_NO_TERMINAL_P"+str(provider)+"_B"+str(bound)+"_V"+str(verified)+(("_"+direct[-1]) if direct else "")
+    t=read(term)
+    status={"PRE_PROVIDER_BLOCKED":"PRE","NO_SOURCE":"NOSOURCE","SOURCE_REJECTED":"REJECT","RESULT_UNKNOWN_REVIEW_REQUIRED":"UNKNOWN"}.get(t.get("status"),"OTHER")
+    code=t.get("reason")
+    if not isinstance(code,str) or not re.fullmatch(r"AGY_EN_[A-Z0-9_]{2,55}",code):code=direct[-1] if direct else "UNCLASSIFIED"
+    return "E3_P2_"+status+"_P"+str(provider)+"_B"+str(bound)+"_V"+str(verified)+"_"+code
 try:print(main())
 except Exception:print("E3_P2_READ_LOCAL_ERROR")
 '@
