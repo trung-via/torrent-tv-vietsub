@@ -1,0 +1,9 @@
+# FLOW3-AGY-FIRST — E1.2 dynamic request
+
+After E0 cleanup and E1.1 native PASS (#215, #219), the existing owner inbox #196 accepts:
+
+    /tv-hostops agy-movie <exact-hostops-branch-sha> check <year-or-> <public-title>
+
+The `check` mode is a local dynamic task check only. It does not search a website or play a movie. The trusted workflow selects the fixed `hostops/owner-agy-movie` branch and existing `owner-laptop-ops-dispatch` job. The dispatcher selects the separate fixed movie manifest and writes one data-only payload with nonce derived from the original GitHub comment ID, exact source, title and optional year. The existing enrolled Owner task invokes the same single-cold launcher with `-RequestCheck`. No new worker or task, no per-film script or branch. The launcher binds request/source, passes data to AGY and verifies both the local browser marker and returned title/year. The production mode remains disabled until the actual media tools are wired. E2/E3 are not accepted by this check.
+
+Do not submit private media identifiers or credentials in public comments. Keep existing generic maintenance path independent, retain the original receipt and reconcile unknown effects before any repeat.
