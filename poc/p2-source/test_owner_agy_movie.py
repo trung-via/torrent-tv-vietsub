@@ -86,3 +86,28 @@ class MovieColdReceiptTests(unittest.TestCase):
         self.assertIsNone(read({**row,"status":"MATCH_FOUND","candidate":None},request))
         self.assertIsNone(read({**row,"candidate":{**row["candidate"],"seeds":True}},request))
         self.assertEqual(read({**row,"status":"NO_MATCH","candidate":None},request),"NO_MATCH")
+
+
+    def test_bound_evaluate_read_requires_selected_label_and_call_identity(self):
+        def event(info, key):
+            return {"step_update":{"tool_name":"call_mcp_tool","step_id":key,"tool_info":info}}
+        def page(out,host):
+            return 1 if host=="ext.to" and out=="1: https://ext.to/" else None
+        def arg(params):
+            return params.get("pageId")
+        def start(tool, key, pid=None):
+            return event({"parameters":{"ToolName":tool,"ServerName":"ttv-browser","pageId":pid}},key)
+        listing=[start("list_pages","l"),event({"output":"1: https://ext.to/"},"l")]
+        label="Synthetic authorized film 2026 1080p"
+        read=self.ns["site_evidence"]
+        trace=listing+[start("evaluate_script","r",1),start("select_page","other",2),
+                       event({"output":"Observed "+label},"r")]
+        self.assertEqual(read(trace,page,arg,label),"SITE_READ")
+        self.assertEqual(read(trace,page,arg,"Different release"),"SITE_UNVERIFIED")
+        self.assertEqual(read(trace,page,arg),"SITE_UNVERIFIED")
+        self.assertEqual(read(listing+[start("evaluate_script","r",2),
+                                      event({"output":label},"r")],page,arg,label),"SITE_UNVERIFIED")
+        self.assertEqual(read(listing+[start("evaluate_script","r",1),
+                                      event({"output":label},"unknown")],page,arg,label),"SITE_UNVERIFIED")
+        self.assertEqual(read(listing+[start("evaluate_script","r",1),
+                                      event({"output":"verify you are human "+label},"r")],page,arg,label),"ACCESS_BLOCKED")
