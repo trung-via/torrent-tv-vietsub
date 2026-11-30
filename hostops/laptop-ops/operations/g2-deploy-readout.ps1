@@ -11,8 +11,9 @@ $d2=Join-Path $owner 'app\poc\p2-sub-discovery'
 $files=[ordered]@{
  'agy_owner_warm_session.py'='9cbc45c643d99cc9655fe9a7357eafd07cd227d0'
  'agy_v13_native_producer.py'='cfd8af916f73eff84cbb46ca75f0eab184540641'
- 'owner_g2_discovery.py'='2707298aaa10e38c79f44505a6853ed31336ff0d'
- 'owner_g2_submit.py'='196da5a5e560faa9f780428073e67a75e956d73b'
+ 'owner_g2_discovery.py'='4b4a0ccd9b7657bd687e390b287cc41ba3c2cde2'
+ 'owner_g2_inbox.py'='6ae25b5d222752019c7999ac8945626f1a2ceb89'
+ 'owner_g2_submit.py'='0eafd74eeb08dac8d461a353dbe96447e5a783c1'
  'owner_movie_handoff.py'='0e5d351af58d089bd53d3fd78b4a6f46509ecbbb'
  'owner_p3_p4_runtime.py'='33277f5ea67cabf95cb096ba87a6c2c659bfb6e1'
  'owner_session_bridge.py'='3b6faaeb4481ea8c1a06b0bcd777dbdad336070e'
@@ -44,7 +45,19 @@ try{
   if([Environment]::GetEnvironmentVariable($name,'Process') -ceq '1'){return 'P'}
   return '0'
  }
- $code='G2_DEPLOY_T'+$state+'_F'+$mask+'_N'+(Flag 'TTV_NATIVE_V13')+'_W'+(Flag 'TTV_G2_WARM')
+ $hooks=''
+ foreach($entry in @('owner_session_bridge.py','owner_p3_p4_runtime.py','agy_v13_native_producer.py')){
+  $f=Join-Path $d2 $entry
+  if(-not (Test-Path -LiteralPath $f -PathType Leaf)){$hooks+='A';continue}
+  if((Get-Item -LiteralPath $f).Attributes -band [IO.FileAttributes]::ReparsePoint){$hooks+='U';continue}
+  $src=Get-Content -LiteralPath $f -Raw
+  $hooks+=if($src -match 'owner_g2_(inbox|discovery|submit)|poll_owner_g2_idle|g2_discover|TTV_G2_WARM'){'Y'}else{'N'}
+ }
+ $ports=''
+ foreach($port in @(9555,9556)){
+  $ports+=if(@(Get-NetTCPConnection -State Listen -LocalPort $port -ErrorAction SilentlyContinue).Count -gt 0){'Y'}else{'N'}
+ }
+ $code='E0_READ_T'+$state+'_F'+$mask+'_N'+(Flag 'TTV_NATIVE_V13')+'_W'+(Flag 'TTV_G2_WARM')+'_H'+$hooks+'_P'+$ports
 }catch{$code='G2_DEPLOY_LOCAL_ERROR'}
 $doc=@{schema='TTV-ODYSSEY-STAGE-V1';nonce=$rq.nonce;reason=$code}
 [IO.File]::WriteAllText((Join-Path $spool ('Receipts\odyssey-stage-'+$rq.nonce+'.json')),($doc|ConvertTo-Json -Compress),[Text.UTF8Encoding]::new($false))
