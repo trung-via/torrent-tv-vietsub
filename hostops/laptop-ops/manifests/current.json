@@ -4,6 +4,6 @@
   "category": "owner-maintenance",
   "risk": "ROUTINE",
   "script_path": "hostops/laptop-ops/operations/g2-deploy-delta.ps1",
-  "script_sha256": "2d1c7459910ac3a2fa87a3f73635b46cd14331a9ab7379a1761431624d93a567",
+  "script_sha256": "f0dd39906e0f0b01198bfa470482446ebb1ad40a83d70f1fd599ccc1388b6b2d",
   "arguments": []
 }
