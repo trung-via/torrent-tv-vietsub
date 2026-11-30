@@ -1,4 +1,4 @@
-# Human-authorized apply of exact preflight delta; one existing Owner restart. No AGY or device request.
+# E0.4 scoped Movie-only cleanup. Preserve G1/G3, cache, checkpoints, Library and TV.
 Set-StrictMode -Version Latest
 $ErrorActionPreference='Stop'
 if($env:GITHUB_ACTIONS -eq 'true' -or -not [Environment]::UserInteractive){throw 'OWNER_CONTEXT_REQUIRED'}
@@ -6,24 +6,20 @@ $spool=Join-Path $env:ProgramData 'TorrentTVVietsub\LaptopHostOps'
 $rq=Get-Content -LiteralPath (Join-Path $spool 'Requests\request.json') -Raw|ConvertFrom-Json
 if($rq.schema -cne 'TTV-LAPTOP-HOSTOPS-REQUEST-V1' -or $rq.nonce -cnotmatch '^[a-f0-9]{32}$'){throw 'REQUEST_INVALID'}
 $root=Join-Path $env:LOCALAPPDATA 'TorrentTVVietsub'
-$run=Join-Path $root ('OwnerBridge\backups\flow3-overlay-apply-'+$rq.nonce)
+$run=Join-Path $root ('OwnerBridge\backups\flow3-e0-cleanup-'+$rq.nonce)
 New-Item -ItemType Directory -Path $run -ErrorAction Stop|Out-Null
-$code='FLOW3_APPLY_LOCAL_ERROR'
+$code='E0_CLEANUP_LOCAL_ERROR_NO_REPLAY'
 try {
 $py=@'
-import ast,hashlib,json,os,pathlib,re,shutil,subprocess,sys,time,urllib.request,difflib
-root,run,spool=map(pathlib.Path,sys.argv[1:4])
+import ast, hashlib, json, os, pathlib, re, subprocess, sys, time
+root, run, spool = map(pathlib.Path,sys.argv[1:4])
 nonce=sys.argv[4]
 owner=root/"OwnerBridge"; app=owner/"app"; d2=app/"poc/p2-sub-discovery"; launcher=owner/"start-owner-session-agent.ps1"
 inbox=owner/"inbox"; state=root/"P2/auto-lean120-state"; cache=root/"subtitle-trials"
-base="b0e0cba86a09a7353c416536088d666363f3676c"; head="47c265fc908171ab18bb0707b2e26b014fb39d40"
-new={"agy_owner_warm_session.py":"9cbc45c643d99cc9655fe9a7357eafd07cd227d0","owner_g2_discovery.py":"2707298aaa10e38c79f44505a6853ed31336ff0d","owner_g2_submit.py":"196da5a5e560faa9f780428073e67a75e956d73b","owner_movie_handoff.py":"0e5d351af58d089bd53d3fd78b4a6f46509ecbbb"}
-shared={"agy_v13_native_producer.py":("20e9c725bce400593ae9a5ba27eda19f2aed797f","cfd8af916f73eff84cbb46ca75f0eab184540641"),"owner_p3_p4_runtime.py":("f8b6aa4b22647190e372d91f5bda045e7f17a326","33277f5ea67cabf95cb096ba87a6c2c659bfb6e1"),"owner_session_bridge.py":("6c0d14c66e401f5cdb9ac0ccd2974208355b167f","3b6faaeb4481ea8c1a06b0bcd777dbdad336070e")}
-class Hold(Exception):pass
+class Hold(Exception): pass
 def need(ok,reason):
-    if not ok:raise Hold(reason)
-def blob(b):return hashlib.sha1(b"blob "+str(len(b)).encode()+b"\0"+b).hexdigest()
-def norm(b):return b.replace(b"\r\n",b"\n")
+    if not ok: raise Hold(reason)
+def sha(b): return hashlib.sha256(b).hexdigest()
 def ps(s,timeout=20):
     p=subprocess.run(["pwsh","-NoProfile","-NonInteractive","-Command","$ErrorActionPreference='Stop';"+s],capture_output=True,encoding="utf-8",errors="replace",timeout=timeout)
     need(p.returncode==0,"TASK_OR_PS_FAILED")
@@ -33,151 +29,97 @@ def write_doc(name,v):(run/name).write_text(json.dumps(v,indent=2),encoding="utf
 def safe_file(p):
     need(p.is_file() and not p.is_symlink() and not (p.stat().st_file_attributes & 1024),"FILE_IDENTITY")
     return p.read_bytes()
-def source(ref,name,expected):
-    url=f"https://raw.githubusercontent.com/trung-via/torrent-tv-vietsub/{ref}/poc/p2-sub-discovery/{name}"
-    with urllib.request.urlopen(url,timeout=25) as f:b=f.read(2_000_000)
-    need(blob(b)==expected,"SOURCE_HASH")
-    return b
-def task():
-    return ps(r"""$t=Get-ScheduledTask -TaskName 'TorrentTV-Vietsub-OwnerAgent' -TaskPath '\';$sid=[Security.Principal.WindowsIdentity]::GetCurrent().User.Value;$u=[string]$t.Principal.UserId;if($u -notmatch '^S-1-'){$u=([Security.Principal.NTAccount]::new($u)).Translate([Security.Principal.SecurityIdentifier]).Value};if($u -cne $sid -or $t.Principal.LogonType -ine 'Interactive' -or @($t.Actions).Count -ne 1){throw 'TASK_IDENTITY'};$a=$t.Actions[0];if([IO.Path]::GetFileName([string]$a.Execute) -ine 'pwsh.exe' -or [string]$a.Arguments -notmatch '^(-NoLogo\s+-NoProfile\s+-NonInteractive\s+-File\s+)' -or ([string]$a.Arguments -replace '^(-NoLogo\s+-NoProfile\s+-NonInteractive\s+-File\s+)','').Trim('"') -ine """+q(launcher)+r"""){throw 'TASK_ACTION'};[string]$t.State""").upper()
+def task_info():
+    return json.loads(ps(r"""$t=Get-ScheduledTask -TaskName 'TorrentTV-Vietsub-OwnerAgent' -TaskPath '\';$sid=[Security.Principal.WindowsIdentity]::GetCurrent().User.Value;$u=[string]$t.Principal.UserId;if($u -notmatch '^S-1-'){$u=([Security.Principal.NTAccount]::new($u)).Translate([Security.Principal.SecurityIdentifier]).Value};if($u -cne $sid -or $t.Principal.LogonType -ine 'Interactive' -or @($t.Actions).Count -ne 1){throw 'TASK_IDENTITY'};$a=$t.Actions[0];if([IO.Path]::GetFileName([string]$a.Execute) -ine 'pwsh.exe' -or [string]$a.Arguments -notmatch '^(-NoLogo\s+-NoProfile\s+-NonInteractive\s+-File\s+)' -or ([string]$a.Arguments -replace '^(-NoLogo\s+-NoProfile\s+-NonInteractive\s+-File\s+)','').Trim('"') -ine """+q(launcher)+r"""){throw 'TASK_ACTION'};([pscustomobject]@{state=([string]$t.State).ToUpperInvariant();enabled=[bool]$t.Settings.Enabled}|ConvertTo-Json -Compress)"""))
+def task():return task_info()["state"]
 def read_doc(p):
     return json.loads(safe_file(p).decode("utf-8-sig"))
-def matching(source_commit,reason):
-    found=set()
-    for folder in (spool/"History",spool/"Receipts"):
-        for p in folder.glob("receipt*.json"):
-            try:r=read_doc(p)
-            except (OSError,ValueError,Hold):continue
-            n=r.get("nonce","")
-            if r.get("source_commit")!=source_commit or r.get("result")!="SUCCESS" or not re.fullmatch(r"[a-f0-9]{32}",str(n)):continue
-            s=read_doc(spool/"Receipts"/("odyssey-stage-"+n+".json"))
-            if s.get("nonce")==n and s.get("reason")==reason:found.add(n)
-    need(len(found)==1,"PRIOR_RECEIPT")
-    return next(iter(found))
-def apply_context(old,baseline,target):
-    # Apply only exact unique G2 hunks on the installed text. No fuzzy merge.
-    old,baseline,target=map(norm,(old,baseline,target))
-    if old==baseline:return target
-    if old==target:return old
-    lines=old.splitlines(keepends=True); b=baseline.splitlines(keepends=True); t=target.splitlines(keepends=True)
-    groups=list(difflib.SequenceMatcher(None,b,t,autojunk=False).get_grouped_opcodes(3))
-    for group in groups:
-        start,end=group[0][1],group[-1][2]; ts,te=group[0][3],group[-1][4]
-        before=b[start:end]; after=t[ts:te]
-        hits=[i for i in range(len(lines)-len(before)+1) if lines[i:i+len(before)]==before]
-        need(len(hits)==1,"SHARED_CONTEXT_CONFLICT")
-        i=hits[0];lines[i:i+len(before)]=after
-    return b"".join(lines)
-def replace(p,b):
-    tmp=p.with_name("."+p.name+".g2-"+nonce+".tmp")
-    with tmp.open("xb") as f:f.write(b);f.flush();os.fsync(f.fileno())
+
+def patch(p, raw):
+    s=raw.decode("utf-8-sig")
+    crlf="\r\n" in s
+    s=s.replace("\r\n","\n")
+    def one(before,after):
+        nonlocal s
+        need(s.count(before)==1,"ANCHOR_"+p.stem.upper().replace("-","_"))
+        s=s.replace(before,after,1)
+    if p==launcher:
+        rx=r"(?m)^([ \t]*\$env:TTV_G2_WARM\s*=\s*)(['\"])1\2([ \t]*(?:#.*)?)$"
+        s,n=re.subn(rx,lambda m:m[1]+m[2]+"0"+m[2]+m[3],s)
+        need(n==1,"LAUNCHER_FLAG_ANCHOR")
+        need(re.search(r"(?m)^\s*\$env:TTV_NATIVE_V13\s*=\s*['\"]1['\"]",s),"NATIVE_V13_PRESERVE")
+    elif p.name=="owner_session_bridge.py":
+        one("# G2 source is maintained on main; retain the old private recovery imports.\nfrom owner_g2_inbox import (\n    _g2_request, _publish_g2_selection, enqueue_g2_metadata,\n    poll_private_g2 as _poll_private_g2, poll_owner_g2_idle,\n)\n\n\ndef poll_private_g2(*, owner_root: Path, cache_root: Path, discover, submit, emit=print,\n                    handoff=None):\n    return _poll_private_g2(owner_root=owner_root, cache_root=cache_root,\n                            discover=discover, submit=submit, emit=emit,\n                            handoff=handoff, trace=owner_full_trace)\n\n\n","")
+        one("                    if not movie_active and callable(getattr(trusted_v3_factory, \"g2_discover\", None)):\n                        try:\n                            from owner_movie_handoff import publish_library_receipt\n                            poll_owner_g2_idle(\n                                active=movie_active, factory=trusted_v3_factory,\n                                owner_root=private_root, cache_root=cache_root,\n                                handoff=publish_library_receipt, emit=emit, trace=owner_full_trace,\n                                submit=lambda work: movie_active.add(pool.submit(work)))\n                        except Exception as exc:\n                            owner_full_trace(\"OWNER_G2_POLL_FAILED\", error=exc)\n","")
+        one("                movie_active: set[Future] = set()\n","")
+        one("future for future in active | movie_active if future.done()","future for future in active if future.done()")
+        one("                    movie_active.difference_update(finished)\n","")
+        one("            # Keep the three G1 slots and one independent G2 slot.\n","")
+        one("ThreadPoolExecutor(max_workers=4,","ThreadPoolExecutor(max_workers=3,")
+        need("poll_private_events(" in s and "available = 3 - len(active)" in s,"G1_POLL_PRESERVE")
+    elif p.name=="owner_p3_p4_runtime.py":
+        choices=[
+          '    if os.environ.get("TTV_G2_WARM") == "1":\n        from owner_g2_inbox import bind_owner_g2\n        bind_owner_g2(factory, runner)\n',
+          '    if os.environ.get("TTV_G2_WARM") == "1":\n        factory.g2_discover = runner.discover_movies\n']
+        hits=[x for x in choices if s.count(x)==1]
+        need(len(hits)==1,"RUNTIME_G2_BIND_ANCHOR")
+        one(hits[0],"")
+        need("make_v13_acquirer(runner)" in s,"G1_FACTORY_PRESERVE")
+    elif p.name=="agy_v13_native_producer.py":
+        tree=ast.parse(s)
+        hits=[n for n in ast.walk(tree) if isinstance(n,ast.FunctionDef) and n.name=="discover_movies"]
+        need(len(hits)==1,"NATIVE_MOVIE_METHOD_ANCHOR")
+        n=hits[0]
+        lines=s.splitlines(keepends=True)
+        before="".join(lines[n.lineno-1:n.end_lineno])
+        need("from owner_g2_discovery import discover_movie_batch" in before,"NATIVE_MOVIE_METHOD_SCOPE")
+        one(before,"")
+    else: raise Hold("PATCH_SCOPE")
+    if p.suffix==".py":
+        ast.parse(s,filename=p.name)
+        need(not re.search(r"\b(?:owner_g2_(?:inbox|submit|discovery)|poll_owner_g2_idle|g2_discover|discover_movies)\b",s),"REMAINING_G2_HOOK")
+    return (b"\xef\xbb\xbf" if raw.startswith(b"\xef\xbb\xbf") else b"")+(s.replace("\n","\r\n") if crlf else s).encode("utf-8")
+def atomic(p,b):
+    tmp=p.with_name("."+p.name+".e0-"+nonce+".tmp")
+    with tmp.open("xb") as f: f.write(b);f.flush();os.fsync(f.fileno())
     os.replace(tmp,p)
 def main():
-    import zipfile
-    pkg="b1ee5e177b9768d4a5e96a79ca4b22602236855f"
-    ref="472d8c367601116a6c66297a7e0e74821124126e"
-    n=matching("63e5b0cfc5ab2987013ff9a5fa24bc623d402d45","FLOW3_PREFLIGHT_READY_ZIP10_A2U4K2_HB1")
-    pre=owner/"backups"/("flow3-overlay-readout-"+n)
-    plan=read_doc(pre/"delta-plan.json"); proof=read_doc(pre/"package-verified.json")
-    need(plan.get("package")==proof.get("commit")==pkg and proof.get("payloads")==10 and proof.get("reproducible") is True,"PREFLIGHT_BINDING")
-    need(not any((p/"change-intent.json").exists() for p in (owner/"backups").glob("flow3-overlay-apply-*") if p!=run),"PRIOR_APPLY_RECONCILE")
-    z=safe_file(pre/"flow3-source.zip")
-    package_sha=hashlib.sha256(z).hexdigest()
-    need(package_sha==proof["sha256"]==plan["zip_sha256"],"PACKAGE_DRIFT")
-    with urllib.request.urlopen("https://raw.githubusercontent.com/trung-via/torrent-tv-vietsub/"+ref+"/poc/p2-source/flow3_owner_overlay.json",timeout=25) as f:recipe_data=f.read(100_000)
-    need(blob(recipe_data)=="d9c41b13651258a1610a0629eb8f9cd3e9952860","RECIPE_HASH")
-    recipe=json.loads(recipe_data);rows=recipe["patches"]+recipe["copies"]
-    need(recipe["package_commit"]==pkg,"PACKAGE_BINDING")
-    import io
-    with zipfile.ZipFile(io.BytesIO(z)) as archive:
-        need(archive.testzip() is None and len(archive.namelist())==12 and set(archive.namelist())=={x["path"] for x in rows}|{"manifest.json","README.md"},"ZIP_CONTENT")
-        files={x["path"]:archive.read(x["path"]) for x in rows}
-    need(all(blob(files[x["path"]])==x["blob"] for x in rows),"PAYLOAD_HASH")
-    data={}
-    for x in recipe["patches"]:
-        with urllib.request.urlopen("https://raw.githubusercontent.com/trung-via/torrent-tv-vietsub/"+recipe["runtime_base"]+"/"+x["source"],timeout=25) as f:b=f.read(2_000_000)
-        need(blob(b)==x["base_blob"],"BASE_HASH")
-        data[(recipe["runtime_base"],x["source"])]=b
-    prior=matching("02b80c398411ab425d988f53224ab2993d3f96ba","G2_FINAL_PASS_MARKER_ARCHIVED_DELTA1_8HASH_FRESH_OWNER_L0S1P1")
-    prev=owner/"backups"/("g2-finalize-chain-"+prior)
-    applied=read_doc(prev/"applied.json");started=read_doc(prev/"started.json")
-    hashes=applied.get("hashes",{})
-    need(applied.get("head")==recipe["runtime_base"] and started.get("head")==recipe["runtime_base"] and set(hashes)==set(new)|set(shared)|{launcher.name},"PREVIOUS_DEPLOYMENT_BINDING")
-    targets={name:launcher if name==launcher.name else d2/name for name in hashes}
-    actual={name:blob(safe_file(p)) for name,p in targets.items()}
-    need(actual==hashes,"INSTALLED_SOURCE_DRIFT")
-    changes=[]; before_bytes={}; after_bytes={}
-    for x in rows:
-        if x["path"].startswith("runner/"):continue
-        name=pathlib.PurePosixPath(x["path"]).name
-        path=d2/name
-        target=files[x["path"]]
-        before=safe_file(path) if path.exists() or path.is_symlink() else None
-        if "base_blob" in x:
-            need(before is not None and name in hashes,"SHARED_MISSING")
-            baseline=data[(recipe["runtime_base"],x["source"])]
-            # Compare exact old G2 block, preserving unrelated installed G1 bytes.
-            orig=norm(before);base_text=norm(baseline)
-            def one(buf,anchor):
-                b=anchor.encode("utf-8")
-                need(buf.count(b)==1,"SHARED_CONTEXT_CONFLICT")
-                return b
-            if x["kind"]=="bridge":
-                begin,end=one(orig,x["begin"]),one(orig,x["end"])
-                one(base_text,x["begin"]);one(base_text,x["end"])
-                i,j=orig.index(begin),orig.index(end)
-                bi,bj=base_text.index(begin),base_text.index(end)
-                need(j>i and bj>bi and orig[i:j]==base_text[bi:bj],"SHARED_G2_BLOCK_CONFLICT")
-                orig=orig[:i]+x["replace_block"].encode("utf-8")+orig[j:]
-            old=one(orig,x["old"]);after=orig.replace(old,x["new"].encode("utf-8"),1)
-            # Preserve uniform CRLF if the enrolled source uses it.
-            if before.count(b"\r\n") and before.count(b"\n")==before.count(b"\r\n"):
-                after=after.replace(b"\n",b"\r\n")
-        else:
-            after=target
-            if name not in hashes and before is not None:
-                need(before==target,"NEW_MODULE_CONFLICT")
-        ast.parse(after,filename=name)
-        before_bytes[name]=before; after_bytes[name]=after
-        changes.append({"name":name,"before":blob(before) if before is not None else None,
-                        "after":blob(after),"action":"KEEP" if before==after else "ADD" if before is None else "UPDATE"})
-    need(len(changes)==8,"OWNER_FILE_COUNT")
-    unchanged={name:actual[name] for name in ("agy_v13_native_producer.py",launcher.name)}
-    need(plan["prior_receipt"]==prior and plan["source_before"]==actual and plan["owner_files"]==changes and plan["preserve"]==unchanged,"PREFLIGHT_PLAN_DRIFT")
-    need(sum(x["action"]=="ADD" for x in changes)==2 and sum(x["action"]=="UPDATE" for x in changes)==4 and sum(x["action"]=="KEEP" for x in changes)==2,"DELTA_SCOPE")
-    expected=dict(actual);expected.update({x["name"]:x["after"] for x in changes})
-    alltargets=dict(targets);alltargets.update({x["name"]:d2/x["name"] for x in changes})
+    targets=[launcher,d2/"owner_session_bridge.py",d2/"owner_p3_p4_runtime.py",d2/"agy_v13_native_producer.py"]
+    before={p:safe_file(p) for p in targets}
+    after={p:patch(p,before[p]) for p in targets}
+    retired=[d2/(n+".py") for n in ("owner_g2_inbox","owner_g2_submit","owner_g2_discovery")]
+    removed={p:safe_file(p) for p in retired if p.exists()}
+    # Do not remove a module still referenced by another installed consumer.
+    refs=re.compile(r"\bowner_g2_(?:inbox|submit|discovery)\b")
+    retained=False
+    for folder in (app/"poc/p2-sub-discovery",app/"poc/p2-source",app/"poc/p2-aisub"):
+        if not folder.is_dir():continue
+        for p in folder.glob("*.py"):
+            if p in retired or p.name.startswith("test_"):continue
+            data=after[p] if p in after else safe_file(p)
+            if refs.search(data.decode("utf-8-sig")): retained=True
+    if retained:removed={}
+    for p,b in {**before,**removed}.items():
+        (run/p.name).write_bytes(b)
+    write_doc("backup.json",{"before":{p.name:sha(b) for p,b in before.items()},"after":{p.name:sha(b) for p,b in after.items()},"retired":{p.name:sha(b) for p,b in removed.items()}})
     def verify_before():
-        need(all(blob(safe_file(p))==actual[name] for name,p in targets.items()),"BEFORE_DRIFT")
-        need(all(not (d2/x["name"]).exists() and not (d2/x["name"]).is_symlink() for x in changes if x["action"]=="ADD"),"NEW_MODULE_DRIFT")
+        need(all(safe_file(p)==b for p,b in {**before,**removed}.items()),"SOURCE_DRIFT")
     def verify_after():
-        need(all(blob(safe_file(p))==expected[name] for name,p in alltargets.items()),"AFTER_DRIFT")
-    stage=run/"stage";stage.mkdir();backup=run/"originals";backup.mkdir()
-    for x in changes:
-        name=x["name"]
-        (stage/name).write_bytes(after_bytes[name])
-        need(safe_file(stage/name)==after_bytes[name],"STAGE_HASH")
-        if x["action"]=="UPDATE":
-            (backup/name).write_bytes(before_bytes[name])
-            need(safe_file(backup/name)==before_bytes[name],"BACKUP_HASH")
-    # Import actual staged modules with installed sibling dependencies; no runtime start.
-    imp="import sys;sys.path[:0]=sys.argv[1:];import owner_session_bridge as b,owner_p3_p4_runtime as r,owner_g2_inbox as i,owner_g2_submit as s,owner_movie_handoff as h;assert b.poll_owner_g2_idle is i.poll_owner_g2_idle and callable(r._native_owner_factory) and callable(s.submit_private_file) and callable(h.publish_library_receipt);print('IMPORT_PASS')"
-    env=dict(os.environ,CI="true")
-    proc=subprocess.run([sys.executable,"-I","-B","-c",imp,str(stage),str(d2),str(app/"poc/p2-aisub"),str(app/"poc/p3-vietsub-trigger")],env=env,capture_output=True,timeout=30)
-    (run/"import-stderr.txt").write_bytes(proc.stderr)
-    need(proc.returncode==0 and b"IMPORT_PASS" in proc.stdout,"IMPORT_HOLD")
-    current=task()
-    health=read_doc(owner/"agent-health.json");pid=health.get("pid")
+        need(all(safe_file(p)==b for p,b in after.items()) and all(not p.exists() for p in removed),"AFTER_DRIFT")
+    h=read_doc(owner/"agent-health.json");pid=h.get("pid")
+    need(type(pid) is int and pid>0,"OWNER_PID")
     def pid_ok(pid):
         return ps("$w=Get-CimInstance Win32_Process -Filter "+q("ProcessId="+str(pid))+";if($null -eq $w){throw 'PID'};$who=Invoke-CimMethod -InputObject $w -MethodName GetOwnerSid;if($who.ReturnValue -ne 0 -or $who.Sid -cne [Security.Principal.WindowsIdentity]::GetCurrent().User.Value -or ([string]$w.CommandLine).IndexOf("+q(str(d2/"owner_p3_p4_entrypoint.py"))+",[StringComparison]::OrdinalIgnoreCase) -lt 0){throw 'PID_IDENTITY'};'OK'")=="OK"
-    need(current=="RUNNING" and type(pid) is int and pid>0 and health.get("state")=="READY" and 0<=time.time()-health.get("observed_utc_epoch",0)<=30 and pid_ok(pid),"OWNER_NOT_FRESH")
+
     def quiet():
-        pending_g1=sum(1 for p in inbox.glob("event-*.json"))
-        pending_g2=sum(1 for p in inbox.glob("g2-*.json") if re.fullmatch(r"g2-[a-f0-9]{32}\.json",p.name) and not p.with_suffix(".claim").exists() and not p.with_suffix(".receipt.json").exists())
-        marker=sum(1 for p in cache.rglob("browser.pending"))+sum(1 for p in owner.rglob("browser.pending"))
-        inflight=sum(1 for p in state.rglob("*.inflight"))+sum(1 for p in state.rglob("active.lock"))
+        # Preserve pending Movie records/unknown effects; never replay them.
+        # Only work that can be interrupted by this Owner restart is checked.
+        pending_g1=any(inbox.glob("event-*.json"))
+        pending_g2=any(re.fullmatch(r"g2-[a-f0-9]{32}\.json",p.name) and not p.with_suffix(".receipt.json").exists() for p in inbox.glob("g2-*.json"))
+        inflight=any(state.rglob("*.inflight")) or any(state.rglob("active.lock"))
+        marker=any("movie-discovery" not in p.parts for p in cache.rglob("browser.pending"))
         provider=int(ps(r"""$p=@(Get-CimInstance Win32_Process | Where-Object { $_.Name -match '^(agy|antigravity|node|pwsh|pythonw?|py)(\.exe)?$' -and $_.CommandLine -match '(?i)TorrentTVVietsub[\\/].*(?:antigravity-cli|chrome-devtools-mcp|[\\/]agy(?:\.exe|\.cmd)?)' });$p.Count"""))
-        need(not any((pending_g1,pending_g2,marker,inflight,provider)),"OTHER_WORK_PENDING")
+        need(not any((pending_g1,pending_g2,inflight,marker,provider)),"WORK_PENDING")
     import ctypes
     from ctypes import wintypes
     split=ctypes.windll.shell32.CommandLineToArgvW
@@ -213,90 +155,79 @@ def main():
                 found.append({"pid":x["pid"],"parent":x["parent"],"created":x["created"],"role":role})
             else:ignored+=1
         return sorted(found,key=lambda x:x["pid"]),ignored
+
     quiet();verify_before()
-    w,ignored=inventory()
+    observed=task_info();w,ignored=inventory()
+    need(observed=={"state":"RUNNING","enabled":True},"OWNER_TASK_STATE")
     counts={role:sum(x["role"]==role for x in w) for role in ("launcher","shim","python")}
     need(all(v<=1 for v in counts.values()) and counts["python"]==1,"OWNER_CHAIN_COUNT")
     byrole={x["role"]:x for x in w}
-    need(byrole["python"]["pid"]==pid,"OWNER_PID_DRIFT")
-    if "shim" in byrole:need(byrole["python"]["parent"]==byrole["shim"]["pid"],"SHIM_CHAIN")
-    if "launcher" in byrole:
-        child=byrole.get("shim") or byrole["python"]
-        need(child["parent"]==byrole["launcher"]["pid"],"LAUNCHER_CHAIN")
-    need(task()=="RUNNING" and inventory()[0]==w,"PRESTOP_DRIFT")
+    h=read_doc(owner/"agent-health.json")
+    need(byrole["python"]["pid"]==pid and h.get("pid")==pid and h.get("state")=="READY" and 0<=time.time()-h.get("observed_utc_epoch",0)<=30 and pid_ok(pid),"OWNER_PID_DRIFT")
     quiet();verify_before()
-    write_doc("change-intent.json",{"package":pkg,"preflight":n,"before":actual,"expected":expected,"workers":w})
-    # Disable scheduling, then stop only the identified chain. Do not repeat
-    # the unreliable Stop-ScheduledTask call from earlier maintenance.
+    need(task_info()==observed and inventory()[0]==w,"PRESTOP_DRIFT")
+    write_doc("change-intent.json",{"before":{p.name:sha(b) for p,b in before.items()},"workers":w})
     ps(r"""Disable-ScheduledTask -TaskName 'TorrentTV-Vietsub-OwnerAgent' -TaskPath '\'|Out-Null""")
-    need(task()=="DISABLED","TASK_DISABLE_UNVERIFIED")
-    if w:
-        write_doc("chain-stop-intent.json",{"workers":w})
-        # Prevent a surviving launcher or shim from relaunching its child.
-        for role in ("launcher","shim","python"):
-            x=byrole.get(role)
-            if not x:continue
-            current,_=inventory()
-            same=[y for y in current if y["pid"]==x["pid"]]
-            if not same:continue
-            need(same==[x],"STOP_IDENTITY_DRIFT")
-            stop=r"""$w=Get-CimInstance Win32_Process -Filter """+q("ProcessId="+str(x["pid"]))+r""";if($null -eq $w){'GONE';return};$who=Invoke-CimMethod -InputObject $w -MethodName GetOwnerSid;if($who.ReturnValue -ne 0 -or $who.Sid -cne [Security.Principal.WindowsIdentity]::GetCurrent().User.Value -or [string]$w.CreationDate -cne """+q(x["created"])+r"""){throw 'STOP_IDENTITY'};Stop-Process -Id $w.ProcessId -ErrorAction Stop;'STOPPED'"""
-            need(ps(stop) in ("GONE","STOPPED"),"CHAIN_STOP")
-    for _ in range(10):
-        if task()=="DISABLED" and not inventory()[0]:break
-        time.sleep(1)
-    else:raise Hold("CHAIN_STOP_UNVERIFIED")
-    quiet();verify_before()
+    started=False
     mutated=[]
     try:
-        # Add dependencies before changing callers. The Owner is stopped.
-        for name in ("owner_g2_support.py","owner_g2_inbox.py","owner_g2_discovery.py",
-                     "owner_g2_submit.py","owner_p3_p4_runtime.py","owner_session_bridge.py"):
-            p=d2/name
-            if before_bytes[name] is None:
-                # Exclusive add, not replacement of an unexpected new file.
-                with p.open("xb") as f:
-                    mutated.append(name);f.write(after_bytes[name]);f.flush();os.fsync(f.fileno())
-            else:
-                need(safe_file(p)==before_bytes[name],"APPLY_DRIFT")
-                replace(p,after_bytes[name]);mutated.append(name)
-            need(safe_file(p)==after_bytes[name],"APPLY_HASH")
+        need(task_info()["enabled"] is False,"TASK_DISABLE_UNVERIFIED")
+        if w:
+            write_doc("chain-stop-intent.json",{"workers":w})
+            # Prevent a surviving launcher or shim from relaunching its child.
+            for role in ("launcher","shim","python"):
+                x=byrole.get(role)
+                if not x:continue
+                current,_=inventory()
+                same=[y for y in current if y["pid"]==x["pid"]]
+                if not same:continue
+                need(same==[x],"STOP_IDENTITY_DRIFT")
+                stop=r"""$w=Get-CimInstance Win32_Process -Filter """+q("ProcessId="+str(x["pid"]))+r""";if($null -eq $w){'GONE';return};$who=Invoke-CimMethod -InputObject $w -MethodName GetOwnerSid;if($who.ReturnValue -ne 0 -or $who.Sid -cne [Security.Principal.WindowsIdentity]::GetCurrent().User.Value -or [string]$w.CreationDate -cne """+q(x["created"])+r"""){throw 'STOP_IDENTITY'};Stop-Process -Id $w.ProcessId -ErrorAction Stop;'STOPPED'"""
+                need(ps(stop) in ("GONE","STOPPED"),"CHAIN_STOP")
+        for _ in range(10):
+            if task_info()["enabled"] is False and task()!="RUNNING" and not inventory()[0]:break
+            time.sleep(1)
+        else:raise Hold("CHAIN_STOP_UNVERIFIED")
+
+        quiet();verify_before()
+        need(task_info()["enabled"] is False and not inventory()[0],"STOPPED_DRIFT")
+        for p,b in after.items():
+            atomic(p,b);mutated.append(p)
+        for p in removed:
+            p.unlink();mutated.append(p)
         verify_after()
-        write_doc("applied.json",{"package":pkg,"hashes":expected,"preflight":n})
-        quiet()
+        write_doc("applied.json",{"hashes":{p.name:sha(b) for p,b in after.items()},"retired_count":len(removed)})
+        since=time.time()
+        write_doc("start-attempt.json",{"old_pid":pid,"since":since})
+        started=True
+        ps(r"""Enable-ScheduledTask -TaskName 'TorrentTV-Vietsub-OwnerAgent' -TaskPath '\'|Out-Null;Start-ScheduledTask -TaskName 'TorrentTV-Vietsub-OwnerAgent' -TaskPath '\'""")
+        for _ in range(45):
+            time.sleep(1)
+            try:
+                h=read_doc(owner/"agent-health.json");newpid=h.get("pid")
+                if h.get("state")!="READY" or type(newpid) is not int or newpid==pid or h.get("observed_utc_epoch",0)<int(since) or task()!="RUNNING" or not pid_ok(newpid):continue
+                verify_after()
+                write_doc("started.json",{"pid":newpid,"observed":h["observed_utc_epoch"]})
+                return "E0_CLEANUP_PASS_HOOKS4_RETIRED"+str(len(removed))+"_FRESH_OWNER"+("_RETAINED_REF" if retained else "")
+            except (OSError,ValueError,KeyError,Hold):continue
+        return "E0_CLEANUP_APPLIED_HEARTBEAT_UNKNOWN_NO_REPLAY"
     except Exception:
-        for name in reversed(mutated):
-            p=d2/name
-            if before_bytes[name] is None:
-                p.unlink()
-            else:
-                replace(p,safe_file(backup/name))
+        if started:
+            return "E0_CLEANUP_START_UNKNOWN_NO_REPLAY"
+        for p in reversed(mutated): atomic(p,before[p] if p in before else removed[p])
         verify_before()
-        write_doc("rollback.json",{"restored":True,"task":task()})
+        write_doc("rollback.json",{"restored":True})
+        # Restore task enablement and restart only if the old chain is gone.
+        ps(r"""Enable-ScheduledTask -TaskName 'TorrentTV-Vietsub-OwnerAgent' -TaskPath '\'|Out-Null""")
+        if not inventory()[0] and task()!="RUNNING":
+            ps(r"""Start-ScheduledTask -TaskName 'TorrentTV-Vietsub-OwnerAgent' -TaskPath '\'""")
         raise
-    # Do not roll back or replay after start intent; inspect actual receipt.
-    since=time.time()
-    write_doc("start-attempt.json",{"package":pkg,"since":since,"old_pid":pid})
-    ps(r"""Enable-ScheduledTask -TaskName 'TorrentTV-Vietsub-OwnerAgent' -TaskPath '\'|Out-Null;Start-ScheduledTask -TaskName 'TorrentTV-Vietsub-OwnerAgent' -TaskPath '\'""")
-    for _ in range(45):
-        time.sleep(1)
-        try:
-            h=read_doc(owner/"agent-health.json");newpid=h.get("pid")
-            if h.get("state")!="READY" or type(newpid) is not int or newpid==pid or h.get("observed_utc_epoch",0)<int(since) or task()!="RUNNING" or not pid_ok(newpid):continue
-            current,_=inventory()
-            actual_python=[x for x in current if x["role"]=="python"]
-            if len(actual_python)!=1 or actual_python[0]["pid"]!=newpid:continue
-            verify_after()
-            write_doc("started.json",{"package":pkg,"pid":newpid,"observed":h["observed_utc_epoch"],"hashes":expected})
-            return "FLOW3_APPLY_PASS_A2U4K2_HASH10_FRESH_OWNER"
-        except (OSError,ValueError,KeyError,Hold):continue
-    return "FLOW3_APPLIED_HEARTBEAT_UNVERIFIED_NO_REPLAY"
 try: print(main())
-except Hold as e: print("FLOW3_APPLY_HOLD_"+str(e))
+except Hold as e: print("E0_CLEANUP_HOLD_"+str(e))
 except Exception:
     import traceback
     (run/"private-error.txt").write_text(traceback.format_exc(),encoding="utf-8")
-    print("FLOW3_APPLY_LOCAL_ERROR")
+    print("E0_CLEANUP_LOCAL_ERROR_NO_REPLAY")
 '@
 $f=Join-Path $run 'deploy.py'
 [IO.File]::WriteAllText($f,$py,[Text.UTF8Encoding]::new($false))
