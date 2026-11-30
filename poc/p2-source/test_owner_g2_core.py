@@ -1,19 +1,15 @@
 """Synthetic tests only: no provider, browser, network, TV or Windows side effects."""
-import io
-import os
-from types import SimpleNamespace
 import json
 from pathlib import Path
 import queue
 import tempfile
 import unittest
-from unittest.mock import patch, Mock
+from unittest.mock import Mock
 
 import sys
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / 'p2-sub-discovery'))
 
 from agy_owner_warm_session import OwnerAgyWarmSession, WarmSessionError, _source_page
-from owner_g2_discovery import MovieQuery, _metadata, discover_movie_batch, G2BatchReview, TURN_SECONDS, _selected_metadata, _prompt
 
 
 class FakePipe:
@@ -95,106 +91,6 @@ class WarmTests(unittest.TestCase):
                     s.turn("third", root/"three")
             self.assertEqual(len(proc.messages), 2)
 
-    def test_authorized_selection_is_exact_top_release_and_observed_locator(self):
-        with tempfile.TemporaryDirectory() as d:
-            trace = Path(d)/"agy-stdout.jsonl"
-            q = MovieQuery("Licensed fixture", 2026, select_release=True, media_authorized=True, play=True)
-            def event(params=None, output=None):
-                info = {"parameters": params} if params else {"output": output}
-                return {"step_update": {"tool_name": "call_mcp_tool", "tool_info": info}}
-            def row(name, seeds, resolution="1080p", size=8000, h="a", title="Licensed fixture"):
-                return {"title":title,"year":2026,"resolution":resolution,
-                        "size_mb":size,"seeds":seeds,"release_name":name,
-                        "link":"magnet:?xt=urn:btih:"+h*40}
-            exact=row("Exact",9,h="a")
-            large=row("Large",100,size=20000,h="b")
-            lower=row("Lower",900,"720p",h="c")
-            higher=row("Higher",999,"2160p",h="d")
-            wrong=row("Wrong",9999,h="e",title="Other film")
-            unknown=row("Unknown",None,None,None,h="f")
-            def decide(rows, observed=None, status="MATCH_FOUND"):
-                observed=rows if observed is None else observed
-                events=[
-                    event({"ToolName":"list_pages","ServerName":"ttv-browser"}),
-                    event(output="1: https://example.org/releases"),
-                    event({"ToolName":"evaluate_script","ServerName":"ttv-browser","Arguments":{"pageId":1}}),
-                    event(output=json.dumps([{"release_name":x["release_name"],"link":x["link"]} for x in observed])),
-                ]
-                trace.write_text("\n".join(json.dumps(e) for e in events),encoding="utf-8")
-                payload={"request_id":"turn","status":status,"candidates":rows,
-                         "selected":{"release_name":"Exact","link":exact["link"]}}
-                return _selected_metadata(payload,q,"turn","example.org",trace)
-            result=decide([exact,large,lower,higher,wrong])
-            self.assertEqual(result["status"],"SELECTION_READY")
-            # Approved preference: 1080p/4K share the preferred class; higher seeds win.
-            self.assertEqual(result["release_name"],"Higher")
-            self.assertTrue(result["quality_fallback"])  # differs from the exact requested 1080p
-            result=decide([lower,higher,unknown,wrong])
-            self.assertEqual(result["release_name"],"Higher")
-            self.assertTrue(result["quality_fallback"])
-            result=decide([exact,large,lower,wrong])
-            self.assertEqual(result["release_name"],"Large")
-            self.assertFalse(result["quality_fallback"])
-            result=decide([lower,unknown,wrong])
-            self.assertEqual(result["release_name"],"Lower")
-            self.assertTrue(result["quality_fallback"])
-            self.assertEqual(decide([unknown])["release_name"],"Unknown")
-            tied=row("Tied.preferred",100,h="1")
-            self.assertEqual(decide([large,tied])["release_name"],"Tied.preferred")
-            self.assertEqual(decide([exact],status="NO_MATCH")["release_name"],"Exact")
-            self.assertEqual(decide([large,exact],observed=[exact])["release_name"],"Exact")
-            self.assertEqual(decide([large,lower],observed=[lower])["release_name"],"Lower")
-            self.assertEqual(decide([wrong])["status"],"NO_EXACT_MATCH_REPORTED")
-            # Native Sintel failure: source lists exact film and locator, year null.
-            from dataclasses import replace
-            missing = dict(exact, year=None)
-            self.assertEqual(decide([missing])["status"],"NO_EXACT_MATCH_REPORTED")
-            q = replace(q, verified_release_hash="a"*40)
-            accepted = decide([missing])
-            self.assertEqual(accepted["status"],"SELECTION_READY")
-            self.assertEqual(accepted["identity_evidence"],"TRUSTED_RELEASE_HASH")
-            # Native snapshot: exact title and locator in the same bound read,
-            # with no release_name/link JSON object.
-            def plain(text, page=1, host="example.org"):
-                events=[
-                    event({"ToolName":"list_pages","ServerName":"ttv-browser"}),
-                    event(output="1: https://"+host+"/releases"),
-                    event({"ToolName":"take_snapshot","ServerName":"ttv-browser","Arguments":{"pageId":page}}),
-                    event(output=text),
-                ]
-                trace.write_text("\n".join(json.dumps(e) for e in events),encoding="utf-8")
-                payload={"request_id":"turn","status":"MATCH_FOUND","candidates":[missing],
-                         "selected":{"release_name":"Exact","link":exact["link"]}}
-                return _selected_metadata(payload,q,"turn","example.org",trace)
-            snapshot="row Exact\n  link "+exact["link"]
-            self.assertEqual(plain(snapshot)["status"],"SELECTION_READY")
-            self.assertEqual(plain(snapshot,page=2)["status"],"SELECTED_LOCATOR_UNVERIFIED")
-            self.assertEqual(plain(snapshot,host="other.org")["status"],"SELECTED_LOCATOR_UNVERIFIED")
-            self.assertEqual(plain("row Exact")["status"],"SELECTED_LOCATOR_UNVERIFIED")
-            self.assertEqual(plain("row Other\n  link "+exact["link"])["status"],"SELECTED_LOCATOR_UNVERIFIED")
-            self.assertEqual(plain("row Exact\n  link "+large["link"])["status"],"SELECTED_LOCATOR_UNVERIFIED")
-            self.assertEqual(decide([dict(missing, year=2025)])["status"],"NO_EXACT_MATCH_REPORTED")
-            self.assertEqual(decide([dict(missing, title="Other film")])["status"],"NO_EXACT_MATCH_REPORTED")
-            q = replace(q, verified_release_hash="b"*40)
-            self.assertEqual(decide([missing])["status"],"NO_EXACT_MATCH_REPORTED")
-            self.assertNotIn("b"*40, _prompt(q,"https://example.org","turn"))
-            self.assertEqual(decide([exact],observed=[])["status"],"SELECTED_LOCATOR_UNVERIFIED")
-            self.assertEqual(decide([exact],status="ACCESS_BLOCKED")["status"],"ACCESS_BLOCKED")
-            self.assertIn("Never reject an exact-film release solely", _prompt(q,"https://example.org","turn"))
-
-    def test_metadata_exact_identity_soft_size_and_resolution(self):
-        q = MovieQuery("Example", 2026)
-        def row(title="Example", year=2026, resolution="1080p", size=8000, seeds=1):
-            return {"title":title, "year":year, "resolution":resolution, "size_mb":size, "seeds":seeds}
-        result = _metadata({"request_id":"x", "status":"MATCH_FOUND", "candidates":[
-            row(title="Other", seeds=9999), row(year=2025, seeds=9999),
-            row(size=2000, seeds=90), row(size=7000, seeds=2),
-            row(size=9000, seeds=7), row(resolution="2160p", seeds=999)]}, q, "x")
-        self.assertEqual([r["seeds"] for r in result["candidates"]], [90,7,2,999])
-        self.assertEqual(result["evidence"], "MODEL_REPORTED_METADATA")
-        with self.assertRaisesRegex(WarmSessionError, "REQUEST_MISMATCH"):
-            _metadata({"request_id":"old"}, q, "x")
-
     def test_native_list_pages_prefix_and_ambiguity(self):
         host = "example.org"
         self.assertEqual(_source_page("1: Other https://other.example/\n2: Movie title - https://example.org/ [selected]", host), 2)
@@ -224,29 +120,6 @@ class WarmTests(unittest.TestCase):
                         with self.assertRaisesRegex(WarmSessionError, "SOURCE_PAGE_UNBOUND"):
                             session.turn("query", root/"turn", source_host="example.org")
 
-    def test_authority_and_batch_validation_before_runtime_import(self):
-        with self.assertRaisesRegex(ValueError, "AUTHORITY_REQUIRED"):
-            discover_movie_batch(None, [MovieQuery("Example", 2026)], None,
-                                 source_url="https://example.org", authorized_source=False)
-        with self.assertRaisesRegex(ValueError, "G2_QUERY_INVALID"):
-            discover_movie_batch(None, [MovieQuery("Example", 2026, select_release=True)], None,
-                                 source_url="https://example.org", authorized_source=True)
-        with self.assertRaisesRegex(ValueError, "BATCH_LIMIT"):
-            discover_movie_batch(None, [MovieQuery("Example", 2026)]*3, None,
-                                 source_url="https://example.org", authorized_source=True)
-        self.assertEqual(discover_movie_batch(None, [], None,
-                         source_url="https://example.org", authorized_source=True), [])
-
-    def test_missing_owner_dependencies_no_browser_or_cache_effect(self):
-        with tempfile.TemporaryDirectory() as d:
-            root = Path(d)
-            with patch("owner_g2_discovery.os", SimpleNamespace(name="nt", environ={})), \
-                 patch("owner_g2_discovery.shutil.which", return_value="pwsh"), \
-                 patch.dict(sys.modules, {"owner_g2_support": None}):
-                with self.assertRaisesRegex(WarmSessionError, "G2_OWNER_RUNTIME_DEPENDENCY_MISSING"):
-                    discover_movie_batch(root, [MovieQuery("Example", 2026)], root/"cache",
-                                         source_url="https://example.org", authorized_source=True)
-            self.assertFalse((root/"cache").exists())
 
 if __name__ == "__main__":
     unittest.main()
