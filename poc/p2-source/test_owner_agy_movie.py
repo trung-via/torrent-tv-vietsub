@@ -72,6 +72,8 @@ class MovieColdReceiptTests(unittest.TestCase):
         for fragment in ("CANDIDATE_SELECTED","1080p/2160p","soft preference",
                          "actual numeric pageId","No download or add"):
             self.assertIn(fragment,prompt)
+        self.assertIn("Read the available release metadata for the requested movie:",prompt)
+        self.assertNotIn("authorized-media selection request",prompt)
 
     def test_selection_result_requires_one_candidate_but_not_size_filter(self):
         request={"title":"Synthetic Film A","year":2026}
