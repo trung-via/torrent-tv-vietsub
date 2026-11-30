@@ -1,0 +1,35 @@
+"""Focused E1 receipt parser tests; never launch AGY or access Windows/browser."""
+import ast
+import json
+from pathlib import Path
+import unittest
+
+ROOT = Path(__file__).resolve().parents[2]
+SOURCE = ROOT / "hostops/laptop-ops/operations/owner-agy-movie.ps1"
+
+
+class MovieColdReceiptTests(unittest.TestCase):
+    def setUp(self):
+        text = SOURCE.read_text(encoding="utf-8")
+        embedded = text.split("$py=@'\n", 1)[1].split("\n'@", 1)[0]
+        tree = ast.parse(embedded)
+        compile(tree, str(SOURCE), "exec")
+        functions = ast.Module(body=[n for n in tree.body if isinstance(n, ast.FunctionDef)
+                                      and n.name in {"final_result", "marker_observed"}], type_ignores=[])
+        self.ns = {"json": json}
+        exec(compile(functions, str(SOURCE), "exec"), self.ns)
+
+    def test_final_receipt_bound_to_request(self):
+        row = {"request_id": "abc", "status": "SMOKE_OK", "title": "marker"}
+        events = [{"event": "result", "result": {"response": json.dumps(row)}}]
+        self.assertEqual(self.ns["final_result"](events, "abc"), row)
+        self.assertIsNone(self.ns["final_result"](events, "different"))
+
+    def test_marker_requires_browser_tool_output(self):
+        def event(info):
+            return {"step_update": {"tool_name": "call_mcp_tool", "tool_info": info}}
+        start = event({"parameters": {"ToolName": "list_pages", "ServerName": "ttv-browser"}})
+        output = event({"output": "1: exact-marker"})
+        self.assertTrue(self.ns["marker_observed"]([start, output], "exact-marker"))
+        self.assertFalse(self.ns["marker_observed"]([output], "exact-marker"))
+        self.assertFalse(self.ns["marker_observed"]([start, output], "wrong-marker"))
