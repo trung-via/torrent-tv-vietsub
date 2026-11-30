@@ -14,68 +14,70 @@ try {
  $q=Get-Content -LiteralPath $i -Raw|ConvertFrom-Json -AsHashtable
  if($x.request_id -cne $original -or $q.request_id -cne $original -or $q.source_commit -cne '54838cc2947df326976433db5858e54c47a0bc9d' -or $q.schema -cne 'TTV-AGY-MOVIE-CHECK-V1' -or $q.title -cne 'Model Citizen' -or $q.year -ne 2026){throw 'E1_READ_BINDING'}
  $py=@'
-import ast,json,re,pathlib,sys,collections
-from urllib.parse import urlsplit
-run=pathlib.Path(sys.argv[1]);root=run.parent.parent
+import json,pathlib,sys,collections,re
+run=pathlib.Path(sys.argv[1])
 result=json.loads((run/"result.json").read_text(encoding="utf-8-sig"))
 final=result.get("model_final") or {}
-status=final.get("status")
-s={"CANDIDATE_SELECTED":"C","NO_MATCH":"N","ACCESS_BLOCKED":"A","UNKNOWN":"U"}.get(status,"X")
-if final.get("title")!="Model Citizen" or final.get("year")!=2026 or final.get("request_id")!=result["request_id"]:s="X"
-release=(final.get("candidate") or {}).get("release") if isinstance(final.get("candidate"),dict) else None
-needle=" ".join(release.casefold().split()) if isinstance(release,str) else ""
-helper=root/"OwnerBridge/app/poc/p2-sub-discovery/agy_owner_warm_session.py"
-tree=ast.parse(helper.read_text(encoding="utf-8-sig"))
-ns={"json":json,"re":re,"urlsplit":urlsplit}
-exec(compile(ast.Module(body=[n for n in tree.body if isinstance(n,ast.FunctionDef) and n.name in ("_source_page","_page_argument")],type_ignores=[]),str(helper),"exec"),ns)
-counts=collections.Counter();pending=None;page=None;byid={}
+if final.get("status")!="CANDIDATE_SELECTED" or final.get("request_id")!=result["request_id"] or final.get("title")!="Model Citizen" or final.get("year")!=2026:
+    print("E1_SHAPE_FINAL_UNBOUND");sys.exit(0)
+label=" ".join(final["candidate"]["release"].casefold().split())
+c=collections.Counter()
+readtools={"take_snapshot","evaluate_script"}
+payloadkeys={"output","result","response","content","data","tool_result","toolResult","tool_output","toolOutput"}
 def ident(st,info,e):
     for obj in (info,st,e):
         for k in ("tool_call_id","toolCallId","step_id","stepId","call_id","callId"):
             v=obj.get(k)
             if type(v) in (str,int) and v!="":return (k,str(v))
     return None
+def hits(value):
+    if isinstance(value,str):return bool(label and label in " ".join(value.casefold().split()))
+    if isinstance(value,list):return any(hits(v) for v in value)
+    if isinstance(value,dict):return any(hits(v) for v in value.values())
+    return False
+def payloads(v,path=()):
+    if isinstance(v,dict):
+        for k,x in v.items():
+            if k in ("parameters","arguments","input","prompt","model_final"):continue
+            p=path+(k,)
+            if k in payloadkeys and x not in (None,"",[],{}):yield p,x
+            if isinstance(x,(dict,list)):yield from payloads(x,p)
+    elif isinstance(v,list):
+        for x in v:yield from payloads(x,path+("[]",))
+byid={};pending=None
 for line in (run/"agy-stdout.jsonl").read_text(encoding="utf-8-sig",errors="replace").splitlines():
     try:e=json.loads(line)
-    except ValueError:continue
+    except ValueError:c["bad"]+=1;continue
     if not isinstance(e,dict):continue
     st=e.get("step_update")
-    if not isinstance(st,dict) or st.get("tool_name")!="call_mcp_tool":continue
+    if not isinstance(st,dict):
+        if any("tool" in k.casefold() for k in e):c["other_tool"]+=1
+        continue
+    if st.get("tool_name")!="call_mcp_tool":continue
     info=st.get("tool_info")
-    if not isinstance(info,dict):continue
+    if not isinstance(info,dict):c["missing_info"]+=1;continue
     key=ident(st,info,e);p=info.get("parameters")
     if isinstance(p,dict) and p.get("ToolName"):
-        server=next((p[k] for k in ("ServerName","Server","serverName","server") if k in p),None)
-        pending=(p["ToolName"],server,ns["_page_argument"](p))
+        pending=p["ToolName"]
         if key is not None:byid[key]=pending
-        if server=="ttv-browser":
-            counts["calls"]+=1
-            if pending[0] in ("take_snapshot","evaluate_script"):counts["reads"]+=1
-    err=info.get("error") or st.get("error")
-    if err:
-        counts["errors"]+=1
-        if re.search(r"page.?id|select.page|no page",str(err),re.I):counts["pageerr"]+=1
-    if "output" not in info and not err:continue
-    pair=byid.pop(key,None) if key is not None else pending
+    tool=byid.get(key) if key is not None else pending
+    direct=info.get("output")
     if "output" in info:
-        counts["output"]+=1
-        if pair is None:counts["unpaired"]+=1
-    if pair and pair[1]=="ttv-browser" and not err:
-        t,_,pid=pair;out=info.get("output")
-        if t=="list_pages":
-            ids=[ns["_source_page"](out,h) for h in ("ext.to","www.ext.to")]
-            ids=[i for i in ids if i is not None]
-            page=ids[0] if len(ids)==1 else None
-            if page is not None:counts["listed"]+=1
-        elif t in ("take_snapshot","evaluate_script"):
-            if isinstance(out,str) and out.strip():
-                counts["text"]+=1
-                if page is not None and pid==page:
-                    counts["bound"]+=1
-                    if needle and needle in " ".join(out.casefold().split()):counts["hit"]+=1
-            elif isinstance(out,(dict,list)):counts["structured"]+=1
-    if pair==pending:pending=None
-print("E1_DIAG_"+s+"_C"+str(counts["calls"])+"_R"+str(counts["reads"])+"_O"+str(counts["output"])+"_U"+str(counts["unpaired"])+"_L"+str(counts["listed"])+"_T"+str(counts["text"])+"_J"+str(counts["structured"])+"_B"+str(counts["bound"])+"_H"+str(counts["hit"])+"_E"+str(counts["errors"])+"_P"+str(counts["pageerr"]))
+        c["direct"]+=1
+        if tool in readtools:c["directread"]+=1
+        elif tool:c["otherdirect"]+=1
+        else:c["unpaired"]+=1
+    alt=[(p,x) for p,x in payloads(e) if p!=("step_update","tool_info","output") and p[:3]!=("step_update","tool_info","output")]
+    if alt:
+        c["alt"]+=1
+        if tool in readtools:
+            c["altread"]+=1
+            if any(hits(x) for _,x in alt):c["althit"]+=1
+        elif tool is None:c["altunknown"]+=1
+    if "output" in info or info.get("error") or st.get("error"):
+        if key is not None:byid.pop(key,None)
+        if tool==pending:pending=None
+print("E1_SHAPE_D"+str(c["direct"])+"_R"+str(c["directread"])+"_O"+str(c["otherdirect"])+"_U"+str(c["unpaired"])+"_A"+str(c["alt"])+"_AR"+str(c["altread"])+"_H"+str(c["althit"])+"_X"+str(c["altunknown"])+"_M"+str(c["missing_info"])+"_T"+str(c["other_tool"])+"_J"+str(c["bad"]))
 '@
  $tmp=Join-Path $env:TEMP ('ttv-e1-trace-'+$rq.nonce+'.py')
  [IO.File]::WriteAllText($tmp,$py,[Text.UTF8Encoding]::new($false))
