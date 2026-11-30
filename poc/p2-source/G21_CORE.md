@@ -1,4 +1,7 @@
-# G2.1 — extracted source core (not a new runtime)
+# G2.1 — extracted source core (not a new runtime) — RETIRED (historical)
+
+**2026-11-30 E0:** This Movie/G2 architecture is superseded by FLOW3-AGY-FIRST ([roadmap](../../docs/ROADMAP.md), [#215](https://github.com/trung-via/torrent-tv-vietsub/issues/215)). Do not deploy or execute the legacy orchestration or package. The historical Git objects remain available for source and rollback evidence only. Shared G1/browser primitives and media/device interfaces are not retired by this notice. Installed runtime reconciliation remains separate.
+
 
 Source provenance: #195 exact a6bd7882054b2d942809502c34c25c5b9c682cd1.
 Reuse the existing AGY warm-session module and film discovery module at their
