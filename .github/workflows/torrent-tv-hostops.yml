@@ -91,11 +91,17 @@ jobs:
             # E0: retire legacy Flow 3 ingress; E1 will register the replacement.
             throw 'FLOW3_LEGACY_RETIRED'
           }
-          elseif ($command -cmatch '^/tv-hostops run ([0-9a-f]{40}) ([a-z][a-z0-9-]{0,39})$') {
+          elseif ($command -cmatch '^/tv-hostops agy-movie ([0-9a-f]{40}) check (-|[0-9]{4}) ([\p{L}\p{N}][\p{L}\p{N} .,:!?&()''_-]{0,159})$' -or
+                  $command -cmatch '^/tv-hostops run ([0-9a-f]{40}) ([a-z][a-z0-9-]{0,39})$') {
             $sha = $Matches[1]
-            $jobId = $Matches[2]
-            if ($jobId -cin @('production-movie','production-movie-v2')) { throw 'FLOW3_LEGACY_RETIRED' }
-            $branch = "hostops/$jobId"
+            if ($command.StartsWith('/tv-hostops agy-movie ', [StringComparison]::Ordinal)) {
+              $jobId = 'owner-laptop-ops-dispatch'
+              $branch = 'hostops/owner-agy-movie'
+            } else {
+              $jobId = $Matches[2]
+              if ($jobId -cin @('production-movie','production-movie-v2')) { throw 'FLOW3_LEGACY_RETIRED' }
+              $branch = "hostops/$jobId"
+            }
             $refUri = "https://api.github.com/repos/trung-via/torrent-tv-vietsub/git/ref/heads/$branch"
             $headers = @{
               Authorization = "Bearer $env:HOSTOPS_GITHUB_TOKEN"
