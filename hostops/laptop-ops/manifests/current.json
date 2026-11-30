@@ -1,9 +1,9 @@
 {
   "schema": "TTV-LAPTOP-HOSTOPS-OPERATION-V1",
-  "operation": "owner-g2-deploy-readout",
-  "category": "diagnostics",
+  "operation": "owner-flow3-overlay-apply",
+  "category": "owner-maintenance",
   "risk": "ROUTINE",
-  "script_path": "hostops/laptop-ops/operations/g2-deploy-readout.ps1",
-  "script_sha256": "daec4a9d20e4ae0e1a7baa5090f0fc144a3b7be571c8686e27eed5d9eabd5ede",
+  "script_path": "hostops/laptop-ops/operations/flow3-overlay-apply.ps1",
+  "script_sha256": "f1a5cbd02b4bf43e852b709a03e2ca770282ec1b4938437ab233593f01e4d0b4",
   "arguments": []
 }
