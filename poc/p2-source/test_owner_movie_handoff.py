@@ -6,7 +6,7 @@ from io import StringIO
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 from owner_movie_handoff import SelectedRelease, HandoffHold, add_selected_release, resolve_existing_file, handoff_private_request, publish_library_receipt, publish_observed_selection, publish_observed_magnet, main
 
 H = "a" * 40
@@ -68,6 +68,37 @@ class HandoffTests(unittest.TestCase):
             b = add_selected_release(replace(S, file_id=2), Path(d), post=p)
             self.assertEqual(b.file_id, 2)
             self.assertFalse(b.added_now)
+
+    def test_delayed_metadata_reuses_exact_hash_without_readding(self):
+        with TemporaryDirectory() as d:
+            clock = [0.0]
+            pending = {"hash": H, "file_stats": []}
+            p = Mock(side_effect=[[], [], {"hash": H}, [{"hash": H}], pending,
+                                  {"hash": H, "data": json.dumps({"TorrServer": {"Files": META["file_stats"]}})}])
+            with patch("owner_movie_handoff.time.monotonic", side_effect=lambda: clock[0]), \
+                 patch("owner_movie_handoff.time.sleep", side_effect=lambda seconds: clock.__setitem__(0, clock[0] + seconds)) as sleep:
+                result = add_selected_release(S, Path(d), post=p)
+            self.assertEqual((result.status, result.file_id, result.added_now), ("LIBRARY_READY", 7, True))
+            sleep.assert_called_once_with(2.0)
+            self.assertEqual([c.args[0]["action"] for c in p.call_args_list], ["list", "list", "add", "list", "get", "get"])
+            self.assertTrue(all(c.args[0]["hash"] == H for c in p.call_args_list if c.args[0]["action"] == "get"))
+
+    def test_metadata_deadline_leaves_pending_without_replay(self):
+        with TemporaryDirectory() as d:
+            clock = [0.0]
+            def response(payload, timeout):
+                if payload["action"] == "list":
+                    return [{"hash": H}]
+                self.assertEqual(payload, {"action": "get", "hash": H})
+                self.assertLessEqual(timeout, min(5.0, 120.0 - clock[0]))
+                return {"hash": H, "file_stats": []}
+            p = Mock(side_effect=response)
+            with patch("owner_movie_handoff.time.monotonic", side_effect=lambda: clock[0]), \
+                 patch("owner_movie_handoff.time.sleep", side_effect=lambda seconds: clock.__setitem__(0, clock[0] + seconds)):
+                result = add_selected_release(S, Path(d), post=p)
+            self.assertEqual((result.status, result.file_id, result.added_now), ("FILE_SELECTION_PENDING", None, False))
+            self.assertEqual(clock[0], 120.0)
+            self.assertEqual([c.args[0]["action"] for c in p.call_args_list].count("get"), 60)
 
     def test_metadata_mismatch_does_not_return_playable(self):
         with TemporaryDirectory() as d:
