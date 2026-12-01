@@ -131,39 +131,41 @@ def movie_request(raw, nonce, source_commit, allow_play=False):
     return result
 
 def selection_prompt(request, nonce):
-    """One AGY decision, not a second Python ranking engine."""
-    example={"request_id":nonce,"title":request["title"],"year":request["year"],
-             "status":"CANDIDATE_SELECTED|NO_MATCH|ACCESS_BLOCKED|UNKNOWN",
-             "candidate":{"release":"observed release label","resolution":1080,
-                          "seeds":None,"size_mb":None,"codec":None}}
-    # CHECK and PLAY share the same metadata selection; only PLAY can hand off a link.
+    """Student Cold V2: sequential task instructions with the existing result contract."""
     play = request.get("play") is True
+    example = {"request_id": nonce, "title": request["title"], "year": request["year"],
+               "status": "CANDIDATE_SELECTED|NO_MATCH|ACCESS_BLOCKED|UNKNOWN",
+               "candidate": {"release": "observed release label", "resolution": 1080,
+                             "seeds": None, "size_mb": None, "codec": None}}
     if play:
         example["candidate"]["magnet"] = None
-    return ("Use existing ttv-browser MCP on CDP 9556, EXT.TO only. "
-            "Read the available release metadata for the requested movie: "
-            +json.dumps(request,ensure_ascii=True)+". "
-            "Use the installed tool schemas; use the actual numeric pageId from list_pages "
-            "for calls whose schema requires pageId. If a call reports an ID error, "
-            "read its schema and re-identify the current page; do not guess an ID. "
-            "Use the ordinary site interface. Compare available matching release rows "
-            "and select one best candidate for later TorrServer handoff. "
-            "After choosing, read the public details of that same row, not another release. "
-            "Keep its exact observed release label, confirm title/year, and retain visible file metadata in a private observation when available. "
-            "Do not guess missing fields or select a second release. "
-            "Match the requested film and year; prefer 1080p/2160p, high observed seeds, "
-            "and 5000-12000 MB as a soft preference, not a mandatory size range. "
-            "Choose using observed metadata; preserve uncertainty and use null for unknown fields. "
-            +("For PLAY, retain the ordinary available magnet of that same selected release "
-              "in the private result; preserve its exact observed value. If unavailable return UNKNOWN. "
-              "Never download or play media yourself. " if play else
-              "Do not obtain locators, download or add media in this read-only check. ")
-            +"Do not invent a release, log in, bypass restrictions, solve challenges, use other sites, shell or private tabs. "
-            "Stop on access restriction. Return one JSON object: "
-            +json.dumps(example,ensure_ascii=True)+". "
-            "Choose exactly one status. For statuses other than CANDIDATE_SELECTED set candidate to null. "
-            "For CANDIDATE_SELECTED return exactly one observed release with its metadata. "
-            +("Owner handles the subsequent handoff." if play else "No download or add in this read-only check."))
+    task = json.dumps({"title": request["title"], "year": request["year"]}, ensure_ascii=True)
+    step7 = ("7. Lưu magnet của ứng viên vào kết quả riêng tư để chuyển giao TorrServer. Owner thực hiện chuyển giao"
+             if play else
+             "7. Lưu metadata của ứng viên vào kết quả kiểm tra chỉ đọc; kết thúc ở bước lựa chọn.")
+    return (
+        "# G2.1 — Student Cold V2 — Best Candidate\n\n"
+        "Nhiệm vụ: Tìm kiếm phim theo yêu cầu " + task + " trên EXT.TO bằng ttv-browser MCP, CDP 9556.\n\n"
+        "Phương pháp:\n"
+        "1. Sử dụng list_pages và select_page để chọn trang nhiệm vụ.\n"
+        "2. Sử dụng cùng pageId dạng số cho mọi thao tác trên trang; nếu trang thay đổi, xác định lại ID từ list_pages.\n"
+        "3. Áp dụng phương pháp đọc DOM ngắn gọn bằng evaluate_script trên giao diện truy cập thông thường.\n"
+        "4. Xác định đúng tên phim và năm phát hành theo yêu cầu.\n"
+        "5. Đánh giá metadata của các ứng viên thực tế; giữ nguyên tên bản phát hành và dùng null cho dữ liệu chưa biết.\n"
+        "6. Chọn một ứng viên tốt nhất theo tiêu chí xếp hạng; đối chiếu chi tiết của chính ứng viên đó.\n"
+        + step7 + "\n"
+        "8. Kết thúc phiên.\n\n"
+        "Tiêu chí lựa chọn:\n"
+        "- Ưu tiên 1080p hoặc 4K.\n"
+        "- Ưu tiên số seeds cao.\n"
+        "- Ưu tiên dung lượng 4–12 GB.\n"
+        "- Các tiêu chí trên là ưu tiên mềm; vẫn xem xét ứng viên phù hợp ngoài khoảng ưu tiên.\n\n"
+        "Kết quả chuyển giao: trả đúng một đối tượng JSON theo cấu trúc sau: "
+        + json.dumps(example, ensure_ascii=True) + ".\n"
+        "Chọn một trạng thái: CANDIDATE_SELECTED khi kết quả đầy đủ; NO_MATCH khi không có ứng viên phù hợp; "
+        "ACCESS_BLOCKED và kết thúc khi gặp hạn chế truy cập; UNKNOWN khi chưa có đủ dữ liệu. "
+        "Với các trạng thái khác CANDIDATE_SELECTED, candidate là null."
+    )
 
 
 def selection_result(final, request):
