@@ -90,7 +90,7 @@ class MovieColdReceiptTests(unittest.TestCase):
             self.assertEqual("magnet" in schema["candidate"],prompt==play)
         self.assertIn("kết quả kiểm tra chỉ đọc",check)
         self.assertNotIn("Lưu magnet",check)
-        self.assertIn("7. Với nội dung được phép sử dụng, trên trang chi tiết của ứng viên đã chọn, ưu tiên nút Copy magnet link to clipboard thay cho Get magnet link. Lưu magnet của ứng viên vào kết quả riêng tư để chuyển giao TorrServer. Owner thực hiện chuyển giao",play)
+        self.assertIn("7. Trên trang chi tiết của ứng viên đã chọn, ưu tiên nút Copy magnet link to clipboard thay cho Get magnet link. Lưu magnet của ứng viên vào kết quả riêng tư để chuyển giao TorrServer. Owner thực hiện chuyển giao",play)
         self.assertNotIn("Copy magnet link to clipboard",check)
 
     def test_selection_result_requires_one_candidate_but_not_size_filter(self):
