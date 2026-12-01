@@ -1,9 +1,9 @@
 {
   "schema": "TTV-LAPTOP-HOSTOPS-OPERATION-V1",
-  "operation": "report-bridge-clayface",
-  "category": "diagnostics",
+  "operation": "owner-e2-metadata-sync",
+  "category": "owner-maintenance",
   "risk": "ROUTINE",
-  "script_path": "hostops/laptop-ops/operations/report-bridge-clayface.ps1",
-  "script_sha256": "aea2f262c0131c2fc966eea0b04f8048fd409bee46faf6b5680b9986979eea62",
+  "script_path": "hostops/laptop-ops/operations/owner-e2-metadata-sync.ps1",
+  "script_sha256": "3cdccc52ff6dfec0c0238cd998969997c73e96f5dbd28aad8745a0cdcdfa5abf",
   "arguments": []
 }
