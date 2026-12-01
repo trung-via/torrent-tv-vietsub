@@ -1,9 +1,9 @@
 {
   "schema": "TTV-LAPTOP-HOSTOPS-OPERATION-V1",
-  "operation": "owner-matrix152-upgrade",
-  "category": "owner-maintenance",
+  "operation": "clayface-handoff-audit",
+  "category": "diagnostics",
   "risk": "ROUTINE",
-  "script_path": "hostops/laptop-ops/operations/owner-matrix152-upgrade.ps1",
-  "script_sha256": "1e7db934ae0e49879186b09d93827dd6aa46dfc04d338c138828bee4f6764f16",
+  "script_path": "hostops/laptop-ops/operations/clayface-handoff-audit.ps1",
+  "script_sha256": "a7aaf5c85c2842d5b5160349d7182f19b27b012270f653e46204d47306b83b81",
   "arguments": []
 }
