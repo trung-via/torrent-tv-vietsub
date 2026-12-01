@@ -4,6 +4,14 @@
 **Status:** `DRAFT_FOR_PR_REVIEW`. Human đã chốt độc lập AIOS và hướng North Star AI Entertainment Agent; triển khai, hiệu năng và khả năng tương thích chưa tự động được xác minh.  
 **Authority:** `PROJECT_CONTRACT.md` v2.0 (sau merge), ADR-0001/0002/0006/0007; ADR-0005 chỉ là lịch sử SMB-first.
 
+## Quy tắc áp dụng — MEDIA RESPONSIBILITY BOUNDARY / TRUE FLAT (2026-12-01)
+
+Áp dụng quyết định HUMAN-ONLY GATE / TRUE FLAT trong `PROJECT_CONTRACT.md`, `ROADMAP.md` và `AGENTS.md` hiện hành. Các mô tả xác nhận thao tác trong bản PRD lịch sử không đặt thêm cổng xác nhận cho hoạt động đã được Human cấp quyền đúng phạm vi.
+
+- Human chịu trách nhiệm về quyền sử dụng nội dung do mình cung cấp. Đối với xử lý kỹ thuật nội dung được phép sử dụng do Human cung cấp, Brain không yêu cầu chứng từ sở hữu, giấy phép riêng từng phim hoặc xác nhận lặp lại như điều kiện nghiệm thu kỹ thuật. Không xây module kiểm duyệt bản quyền hoặc cổng phê duyệt nội bộ mới.
+- Brain chịu trách nhiệm về tính đúng đắn kỹ thuật: định danh phim/tập/file/bản phát, thông số media, khả năng phát, đồng bộ phụ đề, trạng thái và bằng chứng thực tế. Các yêu cầu kỹ thuật độc lập tiếp tục trong phạm vi được phép; thiếu quan sát báo UNVERIFIED, không suy thành PASS.
+- Quy định này không cấp quyền sử dụng nội dung bên thứ ba, không thay đổi điều kiện truy cập nguồn, nghĩa vụ bên ngoài, quyền HostOps/provider/release, hoặc giới hạn chính sách áp dụng. Giữ nguyên license/provenance của phần mềm, fixture được phép, quyền riêng tư, chống thao tác trùng và các gate nghiệm thu đã được chốt.
+
 ## 1. Sản phẩm và đối tượng
 
 Torrent TV Vietsub là ứng dụng xem video gia đình trên Android TV/Google TV/Redmi tương thích, sử dụng TorrServer ngoài TV trên Windows PC/NAS, giữ trải nghiệm OMP và ưu tiên tiếng Việt. Nguồn nội dung phải có quyền sử dụng, kể cả khi truy vấn bằng website adapter/indexer. Dự án có repo, backlog, workflow và runner riêng, **không phải sản phẩm con hoặc agent của AIOS**.
