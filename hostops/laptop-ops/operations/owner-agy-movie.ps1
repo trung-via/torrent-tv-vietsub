@@ -140,7 +140,7 @@ def selection_prompt(request, nonce):
     if play:
         example["candidate"]["magnet"] = None
     task = json.dumps({"title": request["title"], "year": request["year"]}, ensure_ascii=True)
-    step7 = ("7. Lưu magnet của ứng viên vào kết quả riêng tư để chuyển giao TorrServer. Owner thực hiện chuyển giao"
+    step7 = ("7. Trên trang chi tiết của ứng viên đã chọn, ưu tiên nút Copy magnet link to clipboard thay cho Get magnet link. Lưu magnet của ứng viên vào kết quả riêng tư để chuyển giao TorrServer. Owner thực hiện chuyển giao"
              if play else
              "7. Lưu metadata của ứng viên vào kết quả kiểm tra chỉ đọc; kết thúc ở bước lựa chọn.")
     return (
