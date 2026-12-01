@@ -1,6 +1,6 @@
 # E1: one cold AGY invocation in the existing enrolled Owner context.
 # Smoke uses the dedicated browser only. No provider fallback, media or TV effects.
-param([switch]$Smoke,[switch]$RequestCheck)
+param([switch]$Smoke,[switch]$RequestCheck,[switch]$RequestMovie)
 Set-StrictMode -Version Latest
 $ErrorActionPreference='Stop'
 if($env:GITHUB_ACTIONS -eq 'true' -or -not [Environment]::UserInteractive){throw 'OWNER_CONTEXT_REQUIRED'}
@@ -61,18 +61,22 @@ def marker_observed(records, marker):
             pending = None
     return False
 
-def movie_request(raw, nonce, source_commit):
+def movie_request(raw, nonce, source_commit, allow_play=False):
     obj = json.loads(raw)
     if not isinstance(obj, dict) or set(obj) != {"schema","request_id","source_commit","title","year"}:
         raise ValueError("E1_REQUEST_SCHEMA")
-    if obj["schema"] != "TTV-AGY-MOVIE-CHECK-V1" or obj["request_id"] != nonce or obj["source_commit"] != source_commit:
+    schemas = {"TTV-AGY-MOVIE-CHECK-V1", "TTV-AGY-MOVIE-PLAY-V1"} if allow_play else {"TTV-AGY-MOVIE-CHECK-V1"}
+    if obj["schema"] not in schemas or obj["request_id"] != nonce or obj["source_commit"] != source_commit:
         raise ValueError("E1_REQUEST_BINDING")
     title, year = obj["title"], obj["year"]
     if not isinstance(title,str) or not 1 <= len(title) <= 160 or not title[0].isalnum() or any(not (c.isalnum() or c in " .,:!?&()'_-") for c in title):
         raise ValueError("E1_REQUEST_TITLE")
     if year is not None and (type(year) is not int or not 1 <= year <= 9999):
         raise ValueError("E1_REQUEST_YEAR")
-    return {"title":title,"year":year}
+    result = {"title":title,"year":year}
+    if allow_play:
+        result["play"] = obj["schema"] == "TTV-AGY-MOVIE-PLAY-V1"
+    return result
 
 def selection_prompt(request, nonce):
     """One AGY decision, not a second Python ranking engine."""
@@ -80,6 +84,10 @@ def selection_prompt(request, nonce):
              "status":"CANDIDATE_SELECTED|NO_MATCH|ACCESS_BLOCKED|UNKNOWN",
              "candidate":{"release":"observed release label","resolution":1080,
                           "seeds":None,"size_mb":None,"codec":None}}
+    # CHECK and PLAY share the same metadata selection; only PLAY can hand off a link.
+    play = request.get("play") is True
+    if play:
+        example["candidate"]["magnet"] = None
     return ("Use existing ttv-browser MCP on CDP 9556, EXT.TO only. "
             "Read the available release metadata for the requested movie: "
             +json.dumps(request,ensure_ascii=True)+". "
@@ -94,13 +102,16 @@ def selection_prompt(request, nonce):
             "Match the requested film and year; prefer 1080p/2160p, high observed seeds, "
             "and 5000-12000 MB as a soft preference, not a mandatory size range. "
             "Choose using observed metadata; preserve uncertainty and use null for unknown fields. "
-            "Do not invent a release, obtain private locators, acquire media, play, log in, "
-            "bypass restrictions, solve challenges, use other sites, shell or private tabs. "
+            +("For PLAY, retain the ordinary available magnet of that same selected release "
+              "in the private result; preserve its exact observed value. If unavailable return UNKNOWN. "
+              "Never download or play media yourself. " if play else
+              "Do not obtain locators, download or add media in this read-only check. ")
+            +"Do not invent a release, log in, bypass restrictions, solve challenges, use other sites, shell or private tabs. "
             "Stop on access restriction. Return one JSON object: "
             +json.dumps(example,ensure_ascii=True)+". "
             "Choose exactly one status. For statuses other than CANDIDATE_SELECTED set candidate to null. "
             "For CANDIDATE_SELECTED return exactly one observed release with its metadata. "
-            "No download or add in this read-only check.")
+            +("Owner handles the subsequent handoff." if play else "No download or add in this read-only check."))
 
 
 def selection_result(final, request):
@@ -115,7 +126,12 @@ def selection_result(final, request):
         return status if candidate is None else None
     if status!="CANDIDATE_SELECTED" or not isinstance(candidate,dict):
         return None
-    if set(candidate)!={"release","resolution","seeds","size_mb","codec"}:
+    fields={"release","resolution","seeds","size_mb","codec"}
+    if request.get("play") is True:
+        fields.add("magnet")
+    if set(candidate)!=fields:
+        return None
+    if "magnet" in fields and (not isinstance(candidate["magnet"],str) or not candidate["magnet"].startswith("magnet:?") or len(candidate["magnet"])>16384):
         return None
     release=candidate["release"]
     if not isinstance(release,str) or not release.strip() or len(release)>512:
@@ -130,7 +146,7 @@ def selection_result(final, request):
     return status
 
 
-def site_evidence(records, source_page, page_argument, selected_release=None):
+def site_evidence(records, source_page, page_argument, selected_release=None, selected_magnet=None):
     """Observe a bound browser read; never authorize acquisition."""
     pending = None
     by_id = {}
@@ -178,22 +194,42 @@ def site_evidence(records, source_page, page_argument, selected_release=None):
                 # The native CLI may return a DOM read via evaluate_script,
                 # rather than a snapshot. For that path require the model's
                 # selected release label in the actual bound read output.
-                if pair[0] == "take_snapshot" or (label and label in normalize(output)):
+                if selected_magnet is not None:
+                    if label and label in normalize(output) and selected_magnet in output:
+                        bound_read = True
+                elif pair[0] == "take_snapshot" or (label and label in normalize(output)):
                     bound_read = True
         if pair == pending:
             pending = None
     return "SITE_READ" if bound_read else "SITE_UNVERIFIED"
 
 
+def handoff_play_result(request, observation, nonce, private_root, handoff):
+    """The existing Owner consumes the same bound result once, no second selection."""
+    if request.get("play") is not True:
+        return "E1_CHECK_NO_HANDOFF"
+    final = observation.get("model_final")
+    if (observation.get("request_id") != nonce or observation.get("cli_exit") != 0
+            or observation.get("site_evidence") != "SITE_READ"
+            or not isinstance(final,dict) or final.get("request_id") != nonce
+            or selection_result(final,request) != "CANDIDATE_SELECTED"):
+        return "E2_PLAY_INPUT_UNVERIFIED"
+    # The authenticated Owner PLAY operation grants operation scope, not a legal
+    # conclusion. Same-release evidence is from the bound browser observation.
+    status = handoff(private_root,nonce,observation,title=request["title"],
+                     year=request["year"],play=True,auto_vietsub=True,
+                     source_authorized=True,media_authorized=True,release_matched=True)
+    return "E2_PLAY_" + status if status in ("LIBRARY_READY","FILE_SELECTION_PENDING") else "E2_PLAY_RESULT_UNVERIFIED"
+
+
 def main():
-    # E1.2 selects one candidate using public metadata; never acquisition/playback.
-    # Production mode remains disabled until media tools are connected.
+    # Existing metadata-only CHECK remains isolated from the PLAY branch.
     request = None
-    if mode == "REQUEST_CHECK":
+    if mode in ("REQUEST_CHECK","REQUEST_MOVIE"):
         f = spool / "Requests" / ("agy-movie-" + nonce + ".json")
         if f.is_symlink() or not f.is_file() or not 0 < f.stat().st_size <= 2048:
             return "E1_REQUEST_MISSING_OR_INVALID"
-        request = movie_request(f.read_text(encoding="utf-8-sig"),nonce,source_commit)
+        request = movie_request(f.read_text(encoding="utf-8-sig"),nonce,source_commit,allow_play=(mode=="REQUEST_MOVIE"))
     elif mode != "SMOKE":
         return "E1_PRODUCTION_INGRESS_NOT_ENABLED"
     sys.path.insert(0, str(root / "OwnerBridge/app/poc/p2-sub-discovery"))
@@ -274,8 +310,10 @@ def main():
         observed=marker_observed(records,marker) if request is None else False
         status=selection_result(final,request) if request is not None else None
         label=final["candidate"]["release"] if status=="CANDIDATE_SELECTED" else None
-        site=site_evidence(records,_source_page,_page_argument,label) if request is not None else None
-        write(run/"result.json",{"request_id":nonce,"cli_exit":rc,"browser_marker_observed":observed,"site_evidence":site,"model_final":final,"elapsed_seconds":round(time.monotonic()-start,3)})
+        link=final["candidate"].get("magnet") if status=="CANDIDATE_SELECTED" and request.get("play") is True else None
+        site=site_evidence(records,_source_page,_page_argument,label,link) if request is not None else None
+        observation={"request_id":nonce,"cli_exit":rc,"browser_marker_observed":observed,"site_evidence":site,"model_final":final,"elapsed_seconds":round(time.monotonic()-start,3)}
+        write(run/"result.json",observation)
         if rc != 0:
             return "E1_CLI_FAILED"
         if request is not None:
@@ -285,8 +323,13 @@ def main():
                 return "E1_EXTTO_SITE_UNVERIFIED"
             if status is None:
                 return "E1_EXTTO_DYNAMIC_RESULT_UNVERIFIED"
-            # A valid model selection is not independent proof of release identity
-            # or a trusted SelectedRelease for ADD. Keep the private model result.
+            if request.get("play") is True and status=="CANDIDATE_SELECTED":
+                sys.path.insert(0,str(root/"OwnerBridge/app/poc/p2-source"))
+                from owner_movie_handoff import publish_observed_magnet, HandoffHold
+                try:
+                    return handoff_play_result(request,observation,nonce,root/"OwnerBridge/inbox",publish_observed_magnet)
+                except HandoffHold as exc:
+                    return str(exc)
             return "E1_EXTTO_MODEL_"+status
         if not observed or not final or final.get("status")!="SMOKE_OK" or final.get("title")!=marker:
             return "E1_SMOKE_EVIDENCE_MISSING"
@@ -311,7 +354,7 @@ except Exception:
 '@
 $f=Join-Path $run 'owner-agy-movie.py'
 [IO.File]::WriteAllText($f,$py,[Text.UTF8Encoding]::new($false))
-$mode=if($RequestCheck){'REQUEST_CHECK'}elseif($Smoke){'SMOKE'}else{'PRODUCTION'}
+$mode=if($RequestCheck){'REQUEST_CHECK'}elseif($RequestMovie){'REQUEST_MOVIE'}elseif($Smoke){'SMOKE'}else{'PRODUCTION'}
 $out=@(& py -3 -I -B $f $root $run $spool $rq.nonce $mode $rq.source_commit 2> (Join-Path $run 'python-stderr.txt'))
 if($LASTEXITCODE -eq 0 -and $out.Count -eq 1 -and [string]$out[0] -cmatch '^[A-Z0-9_]{3,90}$'){$code=[string]$out[0]}
 }catch{[IO.File]::WriteAllText((Join-Path $run 'host-private-error.txt'),($_|Out-String),[Text.UTF8Encoding]::new($false))}
