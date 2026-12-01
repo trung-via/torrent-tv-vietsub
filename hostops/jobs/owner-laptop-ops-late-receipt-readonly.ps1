@@ -10,7 +10,7 @@ if ($env:GITHUB_ACTIONS -cne 'true' -or
     $env:RUNNER_OS -cne 'Windows' -or $sid -cne 'S-1-5-20') {
     throw 'OWNER_LATE_RECEIPT_RUNNER_IDENTITY_REQUIRED'
 }
-$source = '9753445bb4bedd1b6662c1cc7e6656813f0f3075'
+$source = 'a383e8d4f970cc59b60fbf70d1e3e0b389091070'
 $spool = Join-Path $env:ProgramData 'TorrentTVVietsub\LaptopHostOps'
 $requestFile = Join-Path $spool 'Requests\request.json'
 $receiptFile = Join-Path $spool 'Receipts\receipt.json'
@@ -53,14 +53,20 @@ if ($null -eq $receipt -or
     Write-Output 'OWNER_LATE_RESULT=NO_MATCHING_RECEIPT_UNKNOWN_EFFECT'
     return
 }
-if ($receipt.operation -cne 'owner-title-alias-178-install') {
+if ($receipt.operation -cne 'owner-g2-deploy-readout') {
     throw 'OWNER_LATE_RECEIPT_OPERATION_MISMATCH'
 }
 if ($receipt.result -ceq 'SUCCESS') {
-    Write-Output 'OWNER_LATE_RESULT=INSTALL_OWNER_TASK_SUCCESS'
+    Write-Output 'OWNER_LATE_RESULT=DIAGNOSTIC_OWNER_TASK_SUCCESS'
 } elseif ($receipt.result -ceq 'FAILED_NO_RETRY') {
-    Write-Output 'OWNER_LATE_RESULT=INSTALL_OWNER_TASK_FAILED_NO_RETRY'
+    Write-Output 'OWNER_LATE_RESULT=DIAGNOSTIC_OWNER_TASK_FAILED_NO_RETRY'
 } else {
     Write-Output 'OWNER_LATE_RESULT=NONTERMINAL_UNVERIFIED'
 }
+# Only emit a sanitized diagnostic enum, never raw private log contents.
+$prop=$receipt.PSObject.Properties['diagnostic']
+if($null -ne $prop -and $prop.Value -is [string] -and $prop.Value -cmatch '^[A-Z0-9_]{3,90}
+){
+    Write-Output ('OWNER_LATE_DIAGNOSTIC='+$prop.Value)
+}else{Write-Output 'OWNER_LATE_DIAGNOSTIC=UNAVAILABLE_OR_NOT_ENUM'}
 Write-Output 'OWNER_LATE_EFFECT=READ_ONLY'
