@@ -19,12 +19,13 @@ $manifestRel = 'hostops/laptop-ops/manifests/current.json'
 $command = $env:HOSTOPS_REQUEST.Trim()
 $movieIngress = $command.StartsWith('/tv-hostops agy-movie ', [StringComparison]::Ordinal)
 if ($movieIngress) {
-    if ($command -cnotmatch '\A/tv-hostops agy-movie ([0-9a-f]{40}) check (-|[0-9]{4}) ([\p{L}\p{N}][\p{L}\p{N} .,:!?&()''_-]{0,159})\z') {
+    if ($command -cnotmatch '\A/tv-hostops agy-movie ([0-9a-f]{40}) (check|play) (-|[0-9]{4}) ([\p{L}\p{N}][\p{L}\p{N} .,:!?&()''_-]{0,159})\z') {
         throw 'E1_DYNAMIC_COMMAND_INVALID'
     }
     if ($Matches[1] -cne $commit) { throw 'E1_DYNAMIC_SOURCE_DRIFT' }
-    $movieYear = if ($Matches[2] -eq '-') { $null } else { [int]$Matches[2] }
-    $movieTitle = [string]$Matches[3]
+    $movieMode = [string]$Matches[2]
+    $movieYear = if ($Matches[3] -eq '-') { $null } else { [int]$Matches[3] }
+    $movieTitle = [string]$Matches[4]
     if ($null -ne $movieYear -and $movieYear -lt 1) { throw 'E1_DYNAMIC_YEAR_INVALID' }
     $event = Get-Content -LiteralPath $env:GITHUB_EVENT_PATH -Raw | ConvertFrom-Json
     $movieNonce = ([UInt64]$event.comment.id).ToString('x32')
@@ -79,7 +80,7 @@ if ($movieIngress) {
     if ($manifest.operation -cne 'owner-agy-movie' -or
         $manifest.category -cne 'owner-maintenance' -or
         $manifest.script_path -cne 'hostops/laptop-ops/operations/owner-agy-movie.ps1' -or
-        $manifest.arguments.Count -ne 1 -or $manifest.arguments[0] -cne '-RequestCheck') {
+        $manifest.arguments.Count -ne 1 -or $manifest.arguments[0] -cne '-RequestMovie') {
         throw 'E1_DYNAMIC_MANIFEST_DRIFT'
     }
 }
@@ -448,8 +449,9 @@ if ($manifest.operation -ceq 'owner-g2-production-once') {
 $nonce = [Guid]::NewGuid().ToString('N')
 if ($movieIngress) {
     $nonce = $movieNonce
+    $movieSchema = if ($movieMode -ceq 'play') {'TTV-AGY-MOVIE-PLAY-V1'} else {'TTV-AGY-MOVIE-CHECK-V1'}
     $movieBytes = [Text.UTF8Encoding]::new($false).GetBytes((@{
-        schema='TTV-AGY-MOVIE-CHECK-V1'; request_id=$nonce; source_commit=$commit
+        schema=$movieSchema; request_id=$nonce; source_commit=$commit
         title=$movieTitle; year=$movieYear
     } | ConvertTo-Json -Compress))
     if ($movieBytes.Length -gt 2048) { throw 'E1_DYNAMIC_INPUT_TOO_LARGE' }
@@ -825,6 +827,21 @@ for ($i=0; $i -lt $waitSeconds; $i++) {
     }
     Write-Output 'HOSTOPS_OWNER_OPS=SUCCESS_OWNER_PRIVATE_LOG'
     Write-Output ('HOSTOPS_OWNER_OPS_OPERATION=' + $receipt.operation)
+    if ($movieIngress -and $movieMode -ceq 'play' -and $receipt.operation -ceq 'owner-agy-movie') {
+        $stagePath=Join-Path $outbox ('odyssey-stage-'+$nonce+'.json')
+        $v=Get-Content -LiteralPath $stagePath -Raw|ConvertFrom-Json
+        if($receipt.result -cne 'SUCCESS' -or $v.schema -cne 'TTV-ODYSSEY-STAGE-V1' -or $v.nonce -cne $nonce -or $v.reason -cne 'E2_PLAY_LIBRARY_READY'){
+            Write-Output 'E3_PLAY_NOT_RUN_LIBRARY_NOT_READY'
+            return
+        }
+        $play=Join-Path $env:GITHUB_WORKSPACE 'poc\p2-source\owner_movie_play.ps1'
+        if ((& git rev-parse 'HEAD:poc/p2-source/owner_movie_play.ps1').Trim() -cne '14a9639a3c1988d392bd53064f5a13dcc0a32e9c'){throw 'G2_PLAY_SOURCE_DRIFT'}
+        & git diff --quiet HEAD -- 'poc/p2-source/owner_movie_play.ps1'
+        if($LASTEXITCODE -ne 0){throw 'G2_PLAY_SOURCE_DRIFT'}
+        & pwsh -NoLogo -NoProfile -NonInteractive -File $play -RequestId $nonce -EnableVietsub
+        if($LASTEXITCODE -ne 0){throw 'G2_PLAY_HOLD_NO_REPLAY'}
+        return
+    }
     if ($receipt.operation -ceq 'owner-g2-flow-submit') {
         $path=Join-Path $outbox ('g2-flow-submit-'+$nonce+'.json')
         $item=Get-Item -LiteralPath $path -ErrorAction Stop
