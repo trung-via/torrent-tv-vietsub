@@ -4,6 +4,6 @@
   "category": "owner-maintenance",
   "risk": "ROUTINE",
   "script_path": "hostops/laptop-ops/operations/owner-e2-metadata-sync.ps1",
-  "script_sha256": "3cdccc52ff6dfec0c0238cd998969997c73e96f5dbd28aad8745a0cdcdfa5abf",
+  "script_sha256": "cbe973b2a1a1ef858d7e3cd20b8d4634ccffaf178c31f2c24be58335ddcf2068",
   "arguments": []
 }
