@@ -14,6 +14,7 @@ import json
 import os
 from pathlib import Path
 import re
+import time
 from urllib.parse import parse_qs, urlsplit
 from urllib.request import Request, build_opener, ProxyHandler, HTTPRedirectHandler
 
@@ -98,7 +99,7 @@ def _listed(rows, target):
     return bool(matches)
 
 
-def _file(meta, target, expected_file):
+def _file_rows(meta, target):
     if not isinstance(meta, dict) or str(meta.get("hash", "")).lower() != target:
         raise HandoffHold("TS_METADATA_HASH_MISMATCH")
     rows = meta.get("file_stats")
@@ -109,6 +110,10 @@ def _file(meta, target, expected_file):
             return None
     if not isinstance(rows, list) or len(rows) > 4096:
         raise HandoffHold("TS_FILE_SCHEMA")
+    return rows
+
+
+def _select_file(rows, expected_file):
     ids = set()
     primary = []
     for row in rows:
@@ -125,6 +130,27 @@ def _file(meta, target, expected_file):
             raise HandoffHold("TS_SELECTED_FILE_MISMATCH")
         return expected_file
     return primary[0] if len(primary) == 1 else None
+
+
+def _file(meta, target, expected_file):
+    rows = _file_rows(meta, target)
+    return None if rows is None else _select_file(rows, expected_file)
+
+
+def _wait_for_file(post, target, expected_file):
+    """Wait only for missing metadata; never re-add or guess ambiguous files."""
+    deadline = time.monotonic() + 120.0
+    while True:
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            return None
+        rows = _file_rows(post({"action": "get", "hash": target}, min(5.0, remaining)), target)
+        if rows:
+            return _select_file(rows, expected_file)
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            return None
+        time.sleep(min(2.0, remaining))
 
 
 def resolve_existing_file(torrent_hash: str, file_id: int | None = None, *, post=_post):
@@ -196,8 +222,7 @@ def add_selected_release(selection: SelectedRelease, private_root: Path, *, post
             added = True
         if not _listed(post({"action": "list"}, 5), target):
             raise HandoffHold("TS_LIBRARY_READBACK_PENDING")
-    meta = post({"action": "get", "hash": target}, 5)
-    file_id = _file(meta, target, selection.file_id)
+    file_id = _wait_for_file(post, target, selection.file_id)
     return LibraryResult("LIBRARY_READY" if file_id is not None else "FILE_SELECTION_PENDING",
                          target, file_id, added)
 
