@@ -1,9 +1,9 @@
 {
   "schema": "TTV-LAPTOP-HOSTOPS-OPERATION-V1",
-  "operation": "clayface-handoff-audit",
+  "operation": "report-bridge-clayface",
   "category": "diagnostics",
   "risk": "ROUTINE",
-  "script_path": "hostops/laptop-ops/operations/clayface-handoff-audit.ps1",
-  "script_sha256": "a7aaf5c85c2842d5b5160349d7182f19b27b012270f653e46204d47306b83b81",
+  "script_path": "hostops/laptop-ops/operations/report-bridge-clayface.ps1",
+  "script_sha256": "aea2f262c0131c2fc966eea0b04f8048fd409bee46faf6b5680b9986979eea62",
   "arguments": []
 }
