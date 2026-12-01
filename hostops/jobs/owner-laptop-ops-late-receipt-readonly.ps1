@@ -54,7 +54,11 @@ if ($null -eq $receipt -or
     return
 }
 if ($receipt.operation -cne 'owner-g2-deploy-readout') {
-    throw 'OWNER_LATE_RECEIPT_OPERATION_MISMATCH'
+    Write-Output 'OWNER_LATE_RESULT=OPERATION_MISMATCH'
+    if ([string]$receipt.operation -cmatch '^[a-zA-Z0-9_-]{1,90}$') {
+        Write-Output ('OWNER_LATE_ACTUAL_OPERATION='+[string]$receipt.operation)
+    }
+    # Source and nonce match; inspect the failure metadata without treating it as successful execution.
 }
 if ($receipt.result -ceq 'SUCCESS') {
     Write-Output 'OWNER_LATE_RESULT=DIAGNOSTIC_OWNER_TASK_SUCCESS'
