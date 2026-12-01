@@ -162,8 +162,8 @@ class MovieColdReceiptTests(unittest.TestCase):
         self.assertEqual(read(listing+[start,event({"output":label+" "+link})],page,arg,label,link),"SITE_READ")
 
     def test_headless_empty_result_exposes_actual_terminal_failure(self):
-        def event(tool, info):
-            return {"step_update":{"tool_name":tool,"tool_info":info}}
+        def event(tool, info, state="DONE"):
+            return {"step_update":{"tool_name":tool,"tool_info":info,"state":state}}
         events=[
             event("call_mcp_tool",{"parameters":{"ToolName":"take_snapshot","ServerName":"ttv-browser"}}),
             event("run_command",{"output":"rg : unavailable\nFullyQualifiedErrorId : CommandNotFoundException"}),
@@ -187,3 +187,11 @@ class MovieColdReceiptTests(unittest.TestCase):
         self.assertEqual(self.ns["terminal_failure"](self.ns["terminal_diagnostics"](
             [],'tool required the "mcp" permission that headless mode cannot prompt for',None),None),
             "E1_MCP_PERMISSION_DENIED")
+
+    def test_snapshot_diagnostic_distinguishes_pending_and_completed(self):
+        def event(state, **extra):
+            return {"step_update":{"state":state,"tool_name":"call_mcp_tool","tool_info":{
+                "parameters":{"ToolName":"take_snapshot","ServerName":"ttv-browser"},**extra}}}
+        read=self.ns["terminal_diagnostics"]
+        self.assertFalse(read([event("ACTIVE"),event("DONE",output="fixture")],"",{})["snapshot_without_inline_output"])
+        self.assertTrue(read([event("DONE")],"",{})["snapshot_without_inline_output"])
