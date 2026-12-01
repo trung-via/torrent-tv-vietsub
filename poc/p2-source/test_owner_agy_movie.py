@@ -68,13 +68,30 @@ class MovieColdReceiptTests(unittest.TestCase):
         self.assertEqual(read(listing+snapshot(1,"verify you are human"),page,arg),"ACCESS_BLOCKED")
 
 
-    def test_selection_prompt_delegates_ranking_without_add(self):
-        prompt=self.ns["selection_prompt"]({"title":"Synthetic Film A","year":2026},"abc")
-        for fragment in ("CANDIDATE_SELECTED","1080p/2160p","soft preference",
-                         "actual numeric pageId","No download or add"):
-            self.assertIn(fragment,prompt)
-        self.assertIn("Read the available release metadata for the requested movie:",prompt)
-        self.assertNotIn("authorized-media selection request",prompt)
+    def test_selection_prompt_uses_student_v2_steps_and_soft_preferences(self):
+        make=self.ns["selection_prompt"]
+        request={"title":"Synthetic Film A","year":2026}
+        check=make(request,"abc")
+        play=make({**request,"play":True},"abc")
+        for prompt in (check,play):
+            for fragment in ("Student Cold V2","CDP 9556","list_pages","select_page",
+                             "pageId","evaluate_script","1080p hoặc 4K","4–12 GB",
+                             "ưu tiên mềm","ACCESS_BLOCKED","Synthetic Film A"):
+                self.assertIn(fragment,prompt)
+            self.assertEqual(re.findall(r"(?m)^([1-8])\. ",prompt),list("12345678"))
+            self.assertNotIn("Trả báo cáo kết quả",prompt)
+            self.assertNotIn("CDP 9555",prompt)
+            self.assertNotIn("5000-12000",prompt)
+            schema=json.JSONDecoder().raw_decode(
+                prompt.split("theo cấu trúc sau: ",1)[1])[0]
+            self.assertEqual(schema["request_id"],"abc")
+            self.assertEqual(schema["title"],request["title"])
+            self.assertEqual(schema["year"],request["year"])
+            self.assertEqual("magnet" in schema["candidate"],prompt==play)
+        self.assertIn("kết quả kiểm tra chỉ đọc",check)
+        self.assertNotIn("Lưu magnet",check)
+        self.assertIn("Lưu magnet",play)
+        self.assertIn("để chuyển giao TorrServer",play)
 
     def test_selection_result_requires_one_candidate_but_not_size_filter(self):
         request={"title":"Synthetic Film A","year":2026}
@@ -132,8 +149,8 @@ class MovieColdReceiptTests(unittest.TestCase):
                             "seeds":7,"size_mb":6000,"codec":None,"magnet":link}}
         self.assertEqual(self.ns["selection_result"](final,request),"CANDIDATE_SELECTED")
         self.assertIsNone(self.ns["selection_result"](final,check))
-        self.assertIn("private result",self.ns["selection_prompt"](request,nonce))
-        self.assertIn("No download or add",self.ns["selection_prompt"](check,nonce))
+        self.assertIn("kết quả riêng tư",self.ns["selection_prompt"](request,nonce))
+        self.assertIn("kết quả kiểm tra chỉ đọc",self.ns["selection_prompt"](check,nonce))
         observation={"request_id":nonce,"cli_exit":0,"site_evidence":"SITE_READ","model_final":final}
         handoff=Mock(return_value="LIBRARY_READY")
         run=self.ns["handoff_play_result"]
