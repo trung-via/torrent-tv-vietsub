@@ -1,8 +1,8 @@
 """G2.2: local handoff of one already-selected, authorized release.
 
 No discovery, provider, worker, TV launch, subtitle activation or remote ingress.
-The trusted Owner/HostOps caller establishes source/media rights and release
-match before calling. OMP contract: src/api/torrserver.ts at
+The trusted Owner/HostOps caller establishes operation scope and release
+match before calling; this module does not adjudicate legal rights. OMP contract: src/api/torrserver.ts at
 52ab2df11bc54749ad7ad3d8771e2f0ce1f9550f (list/add/get).
 The return value is private and is suitable for the existing remote-play path.
 """
@@ -70,6 +70,7 @@ class SelectedRelease:
     link: str
     expected_hash: str
     title: str
+    # Existing trusted caller operation scope, not a legal determination.
     source_authorized: bool
     media_authorized: bool
     # The existing Brain selection supplies this only if independently matched.
