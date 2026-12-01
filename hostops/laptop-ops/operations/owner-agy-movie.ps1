@@ -65,7 +65,8 @@ def terminal_diagnostics(records, stderr, final):
                 faults.add("E1_MCP_PERMISSION_DENIED")
             if error and "a dialog is open" in str(message).lower():
                 faults.add("E1_BROWSER_DIALOG_ERROR")
-            if params.get("ToolName") == "take_snapshot" and not info.get("output") and not error:
+            if (params.get("ToolName") == "take_snapshot" and step.get("state") == "DONE"
+                    and not info.get("output") and not error):
                 snapshot_without_output = True
         if step.get("tool_name") == "run_command":
             output = info.get("output")
