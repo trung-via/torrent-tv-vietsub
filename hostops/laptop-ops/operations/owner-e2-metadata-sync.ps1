@@ -37,7 +37,7 @@ try {
   if((Blob $backup) -cne $old -or (Blob $dest) -cne $old){throw $reason}
   $tmp=$dest+'.pr239-'+$rq.nonce+'.tmp'
   [IO.File]::Copy($stage,$tmp,$false)
-  [IO.File]::Replace($tmp,$dest,$null)
+  [IO.File]::Move($tmp,$dest,$true)
  }
  if((Blob $dest) -cne $new){$reason='E2_SYNC_READBACK_MISMATCH';throw $reason}
  $reason='E2_SYNC_INSTALLED_PROBE_FAILED'
