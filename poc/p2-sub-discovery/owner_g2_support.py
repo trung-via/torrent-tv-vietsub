@@ -123,7 +123,10 @@ def _session_settings(run, home, browser_port=9555):
     # Respect existing deny/ask rules; do not add competing allow entries
     # for this browser if the owner already configured a restriction.
     if not restricted_browser:
-        for tool in TOOLS:
+        # Movie browser only: allow dismissal of ordinary browser dialogs.
+        # Preserve the subtitle browser and every existing deny/ask rule.
+        tools = TOOLS + (("handle_dialog",) if browser_port == 9556 else ())
+        for tool in tools:
             grant = "mcp(ttv-browser/" + tool + ")"
             if grant not in permissions["allow"]:
                 permissions["allow"].append(grant)

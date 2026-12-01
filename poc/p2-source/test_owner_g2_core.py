@@ -121,5 +121,33 @@ class WarmTests(unittest.TestCase):
                             session.turn("query", root/"turn", source_host="example.org")
 
 
+class SessionPermissionTests(unittest.TestCase):
+    def test_movie_dialog_permission_is_scoped_and_respects_restrictions(self):
+        from owner_g2_support import _session_settings
+        grant = "mcp(ttv-browser/handle_dialog)"
+        for port, restriction in ((9556, None), (9555, None),
+                                  (9556, "deny"), (9556, "ask")):
+            with self.subTest(port=port, restriction=restriction), tempfile.TemporaryDirectory() as d:
+                root = Path(d)
+                home = root / "home"
+                run = root / "run"
+                run.mkdir()
+                primary = home / ".gemini/antigravity-cli/settings.json"
+                primary.parent.mkdir(parents=True)
+                original = {"permissions": {"allow": ["command(git)"], "deny": [], "ask": []}}
+                if restriction:
+                    original["permissions"][restriction].append(grant)
+                raw = json.dumps(original)
+                primary.write_text(raw, encoding="utf-8")
+                cfg = json.loads(_session_settings(run, home, browser_port=port).read_text())
+                rules = cfg["permissions"]
+                self.assertEqual(grant in rules["allow"], port == 9556 and restriction is None)
+                self.assertEqual(rules["deny"], original["permissions"]["deny"])
+                self.assertEqual(rules["ask"], original["permissions"]["ask"])
+                self.assertIn("command(git)", rules["allow"])
+                self.assertNotIn("mcp(ttv-browser/*)", rules["allow"])
+                self.assertEqual(primary.read_text(encoding="utf-8"), raw)
+
+
 if __name__ == "__main__":
     unittest.main()
