@@ -7,7 +7,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import Mock
-from owner_movie_handoff import SelectedRelease, HandoffHold, add_selected_release, resolve_existing_file, handoff_private_request, publish_library_receipt, publish_observed_selection, main
+from owner_movie_handoff import SelectedRelease, HandoffHold, add_selected_release, resolve_existing_file, handoff_private_request, publish_library_receipt, publish_observed_selection, publish_observed_magnet, main
 
 H = "a" * 40
 S = SelectedRelease("magnet:?xt=urn:btih:" + H, H, "Licensed fixture",
@@ -232,7 +232,7 @@ class HandoffTests(unittest.TestCase):
             self.assertEqual(output.getvalue().strip(),"G2_OBSERVED_INPUT_INVALID")
             untouched.assert_not_called()
 
-    def test_observed_magnet_cli_supplies_only_link_and_reuses_handoff(self):
+    def test_observed_magnet_uses_original_request_and_derives_hash(self):
         with TemporaryDirectory() as d:
             root=Path(d)/"owner"
             root.mkdir()
@@ -240,52 +240,37 @@ class HandoffTests(unittest.TestCase):
             outbox.mkdir()
             rid="f"*32
             label="Licensed fixture 2026 1080p"
-            fields=asdict(S)
-            del fields["link"]
-            trusted={"schema":"TTV-G2-SELECTED-RELEASE-V1","request_id":rid,
-                     "selection":fields,"play":True,"auto_vietsub":True,
-                     "observed_release":label,"observed_year":2026}
             record={"request_id":rid,"cli_exit":0,"site_evidence":"SITE_READ",
                     "model_final":{"request_id":rid,"title":S.title,"year":2026,
                                    "status":"CANDIDATE_SELECTED",
                                    "candidate":{"release":label,"magnet":S.link}}}
-            src=root/"trusted.json"
-            obs=root/"result.json"
-            src.write_text(json.dumps(trusted),encoding="utf-8")
-            obs.write_text(json.dumps(record),encoding="utf-8")
-            argv=[str(root),rid,"--observed",str(obs),str(src)]
-            for field, value in (("magnet","magnet:?xt=urn:btih:"+"b"*40),
-                                 ("release","Other fixture")):
-                bad={**record,"model_final":{**record["model_final"],"candidate":{
-                    **record["model_final"]["candidate"],field:value}}}
-                obs.write_text(json.dumps(bad),encoding="utf-8")
-                p=Mock()
-                with redirect_stdout(StringIO()):
-                    self.assertEqual(main(argv,post=p,outbox=outbox),1)
-                p.assert_not_called()
-            obs.write_text(json.dumps(record),encoding="utf-8")
-            trusted["selection"]["media_authorized"]=False
-            src.write_text(json.dumps(trusted),encoding="utf-8")
-            record["model_final"]["candidate"]["media_authorized"]=True
-            obs.write_text(json.dumps(record),encoding="utf-8")
+            args=dict(title=S.title,year=2026,play=True,auto_vietsub=True,
+                      source_authorized=True,media_authorized=True,release_matched=True,
+                      outbox=outbox)
             p=Mock()
-            with redirect_stdout(StringIO()):
-                self.assertEqual(main(argv,post=p,outbox=outbox),1)
+            for change in ({"title":"Other fixture"},{"year":2025},
+                           {"media_authorized":False},{"release_matched":False}):
+                with self.assertRaises(HandoffHold):
+                    publish_observed_magnet(root,rid,record,post=p,**{**args,**change})
+            bad={**record,"model_final":{**record["model_final"],"candidate":{
+                "release":label,"magnet":"not-a-magnet"}}}
+            with self.assertRaises(HandoffHold):
+                publish_observed_magnet(root,rid,bad,post=p,**args)
             p.assert_not_called()
-            trusted["selection"]["media_authorized"]=True
-            src.write_text(json.dumps(trusted),encoding="utf-8")
+            self.assertEqual(list(root.iterdir()),[])
             p=Mock(side_effect=[[],[],{"hash":H},[{"hash":H}],META])
-            with redirect_stdout(StringIO()) as output:
-                self.assertEqual(main(argv,post=p,outbox=outbox),0)
-                self.assertEqual(main(argv,post=p,outbox=outbox),0)
-            self.assertEqual(output.getvalue().splitlines(),["LIBRARY_READY","LIBRARY_READY"])
+            self.assertEqual(publish_observed_magnet(root,rid,record,post=p,**args),
+                             "LIBRARY_READY")
+            self.assertEqual(publish_observed_magnet(root,rid,record,post=p,**args),
+                             "LIBRARY_READY")
             self.assertEqual([v.args[0]["action"] for v in p.call_args_list].count("add"),1)
             saved=json.loads((root/("g2-"+rid+".selected.json")).read_text())
-            self.assertEqual(saved["selection"]["link"],S.link)
+            self.assertEqual((saved["selection"]["link"],saved["selection"]["expected_hash"]),
+                             (S.link,H))
             receipt=json.loads((outbox/("g2-"+rid+".library.json")).read_text())
-            self.assertTrue(receipt["auto_vietsub"])
+            self.assertEqual((receipt["file_id"],receipt["auto_vietsub"]),(7,True))
             self.assertNotIn("link",receipt)
-            self.assertNotIn("link",json.loads(src.read_text())["selection"])
+            self.assertFalse((root/"trusted.json").exists())
 
 
 if __name__ == "__main__":
