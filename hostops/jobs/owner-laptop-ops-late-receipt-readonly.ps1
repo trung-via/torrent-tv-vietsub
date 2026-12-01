@@ -65,8 +65,7 @@ if ($receipt.result -ceq 'SUCCESS') {
 }
 # Only emit a sanitized diagnostic enum, never raw private log contents.
 $prop=$receipt.PSObject.Properties['diagnostic']
-if($null -ne $prop -and $prop.Value -is [string] -and $prop.Value -cmatch '^[A-Z0-9_]{3,90}
-){
+if($null -ne $prop -and $prop.Value -is [string] -and $prop.Value -cmatch '^[A-Z0-9_]{3,90}$'){
     Write-Output ('OWNER_LATE_DIAGNOSTIC='+$prop.Value)
 }else{Write-Output 'OWNER_LATE_DIAGNOSTIC=UNAVAILABLE_OR_NOT_ENUM'}
 Write-Output 'OWNER_LATE_EFFECT=READ_ONLY'
