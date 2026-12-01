@@ -4,6 +4,7 @@ import json
 import re
 from pathlib import Path
 import unittest
+from unittest.mock import Mock
 
 ROOT = Path(__file__).resolve().parents[2]
 SOURCE = ROOT / "hostops/laptop-ops/operations/owner-agy-movie.ps1"
@@ -16,7 +17,7 @@ class MovieColdReceiptTests(unittest.TestCase):
         tree = ast.parse(embedded)
         compile(tree, str(SOURCE), "exec")
         functions = ast.Module(body=[n for n in tree.body if isinstance(n, ast.FunctionDef)
-                                      and n.name in {"final_result", "marker_observed", "movie_request", "site_evidence", "selection_prompt", "selection_result"}], type_ignores=[])
+                                      and n.name in {"final_result", "marker_observed", "movie_request", "site_evidence", "selection_prompt", "selection_result", "handoff_play_result"}], type_ignores=[])
         self.ns = {"json": json, "re": re}
         exec(compile(functions, str(SOURCE), "exec"), self.ns)
 
@@ -113,3 +114,49 @@ class MovieColdReceiptTests(unittest.TestCase):
                                       event({"output":label},"unknown")],page,arg,label),"SITE_UNVERIFIED")
         self.assertEqual(read(listing+[start("evaluate_script","r",1),
                                       event({"output":"verify you are human "+label},"r")],page,arg,label),"ACCESS_BLOCKED")
+
+    def test_play_mode_reuses_original_request_and_handoff(self):
+        read=self.ns["movie_request"]
+        nonce="a"*32
+        row={"schema":"TTV-AGY-MOVIE-PLAY-V1","request_id":nonce,"source_commit":"sha",
+             "title":"Synthetic Film A","year":2026}
+        with self.assertRaises(ValueError):
+            read(json.dumps(row),nonce,"sha")
+        request=read(json.dumps(row),nonce,"sha",allow_play=True)
+        self.assertTrue(request["play"])
+        check=read(json.dumps({**row,"schema":"TTV-AGY-MOVIE-CHECK-V1"}),nonce,"sha",allow_play=True)
+        self.assertFalse(check["play"])
+        link="magnet:?xt=urn:btih:"+"b"*40
+        final={"request_id":nonce,"title":row["title"],"year":2026,"status":"CANDIDATE_SELECTED",
+               "candidate":{"release":"Synthetic Film A 2026","resolution":1080,
+                            "seeds":7,"size_mb":6000,"codec":None,"magnet":link}}
+        self.assertEqual(self.ns["selection_result"](final,request),"CANDIDATE_SELECTED")
+        self.assertIsNone(self.ns["selection_result"](final,check))
+        self.assertIn("private result",self.ns["selection_prompt"](request,nonce))
+        self.assertIn("No download or add",self.ns["selection_prompt"](check,nonce))
+        observation={"request_id":nonce,"cli_exit":0,"site_evidence":"SITE_READ","model_final":final}
+        handoff=Mock(return_value="LIBRARY_READY")
+        run=self.ns["handoff_play_result"]
+        self.assertEqual(run(check,observation,nonce,Path("/private"),handoff),"E1_CHECK_NO_HANDOFF")
+        self.assertEqual(run(request,{**observation,"site_evidence":"SITE_UNVERIFIED"},nonce,Path("/private"),handoff),"E2_PLAY_INPUT_UNVERIFIED")
+        handoff.assert_not_called()
+        self.assertEqual(run(request,observation,nonce,Path("/private"),handoff),"E2_PLAY_LIBRARY_READY")
+        handoff.assert_called_once_with(Path("/private"),nonce,observation,title=row["title"],year=2026,
+                                       play=True,auto_vietsub=True,source_authorized=True,
+                                       media_authorized=True,release_matched=True)
+
+    def test_play_evidence_binds_label_and_link_to_same_read(self):
+        def event(info):
+            return {"step_update":{"tool_name":"call_mcp_tool","tool_info":info}}
+        def page(out,host):
+            return 1 if host=="ext.to" and out=="1: https://ext.to/" else None
+        def arg(params):
+            return params.get("pageId")
+        listing=[event({"parameters":{"ToolName":"list_pages","ServerName":"ttv-browser"}}),
+                 event({"output":"1: https://ext.to/"})]
+        label="Synthetic Film A 2026"
+        link="magnet:?xt=urn:btih:"+"b"*40
+        start=event({"parameters":{"ToolName":"evaluate_script","ServerName":"ttv-browser","pageId":1}})
+        read=self.ns["site_evidence"]
+        self.assertEqual(read(listing+[start,event({"output":label})],page,arg,label,link),"SITE_UNVERIFIED")
+        self.assertEqual(read(listing+[start,event({"output":label+" "+link})],page,arg,label,link),"SITE_READ")

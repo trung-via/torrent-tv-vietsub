@@ -15,12 +15,12 @@ class ProductionMovieDispatchTests(unittest.TestCase):
         self.assertNotIn("7ec2eccfba633625d845b37264d44083173fb576", source)
         self.assertIn("branch head differs from approved exact SHA", source)
 
-    def test_dynamic_movie_check_uses_fixed_branch_not_legacy_route(self):
+    def test_dynamic_movie_check_and_play_use_fixed_branch_not_legacy_route(self):
         source = WORKFLOW.read_text(encoding="utf-8")
         self.assertIn("/tv-hostops agy-movie ", source)
         self.assertIn("$branch = 'hostops/owner-laptop-ops-dispatch'", source)
         self.assertIn("$jobId = 'owner-laptop-ops-dispatch'", source)
-        self.assertIn("check (-|[0-9]{4})", source)
+        self.assertIn("agy-movie ([0-9a-f]{40}) (check|play) (-|[0-9]{4})", source)
 
     def test_source_ci_no_longer_checks_out_retired_movie_backend(self):
         source = SOURCE_CI.read_text(encoding="utf-8")

@@ -1,8 +1,8 @@
 """G2.2: local handoff of one already-selected, authorized release.
 
 No discovery, provider, worker, TV launch, subtitle activation or remote ingress.
-The trusted Owner/HostOps caller establishes source/media rights and release
-match before calling. OMP contract: src/api/torrserver.ts at
+The trusted Owner/HostOps caller establishes operation scope and release
+match before calling; this module does not adjudicate legal rights. OMP contract: src/api/torrserver.ts at
 52ab2df11bc54749ad7ad3d8771e2f0ce1f9550f (list/add/get).
 The return value is private and is suitable for the existing remote-play path.
 """
@@ -70,6 +70,7 @@ class SelectedRelease:
     link: str
     expected_hash: str
     title: str
+    # Existing trusted caller operation scope, not a legal determination.
     source_authorized: bool
     media_authorized: bool
     # The existing Brain selection supplies this only if independently matched.
@@ -428,6 +429,41 @@ def publish_observed_request(private_root: Path, request_id: str,
     return publish_observed_selection(root, request_id, observation, selection,
                                       release_label=payload["observed_release"],
                                       play=payload["play"], auto_vietsub=payload["auto_vietsub"],
+                                      post=post, outbox=outbox)
+
+
+
+def publish_observed_magnet(private_root: Path, request_id: str, observation: dict,
+                            *, title: str, year: int | None, play: bool,
+                            auto_vietsub: bool = False, source_authorized: bool,
+                            media_authorized: bool, release_matched: bool,
+                            post=_post, outbox=None):
+    """Consume one observed choice in the existing trusted Owner context.
+
+    Title/year and intent come from the original request; existing authority
+    and same-release evidence come from the trusted caller, not model text.
+    Derive the hash from the magnet, not from a duplicate descriptor.
+    This hash identifies the torrent; it is not independent proof of its title.
+    Reuse the existing persistence and ADD/receipt path without another file.
+    """
+    if not isinstance(observation, dict):
+        raise HandoffHold("G2_OBSERVED_INPUT_INVALID")
+    final = observation.get("model_final")
+    if (not isinstance(final, dict) or final.get("title") != title or
+            "year" not in final or type(final["year"]) is not type(year) or
+            final["year"] != year):
+        raise HandoffHold("G2_OBSERVED_INPUT_INVALID")
+    candidate = final.get("candidate")
+    if not isinstance(candidate, dict):
+        raise HandoffHold("G2_OBSERVED_INPUT_INVALID")
+    link = candidate.get("magnet")
+    selection = SelectedRelease(link=link, expected_hash=_hash(link), title=title,
+                                source_authorized=source_authorized,
+                                media_authorized=media_authorized,
+                                release_matched=release_matched)
+    return publish_observed_selection(private_root, request_id, observation, selection,
+                                      release_label=candidate.get("release"),
+                                      play=play, auto_vietsub=auto_vietsub,
                                       post=post, outbox=outbox)
 
 
