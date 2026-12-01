@@ -17,7 +17,7 @@ class MovieColdReceiptTests(unittest.TestCase):
         tree = ast.parse(embedded)
         compile(tree, str(SOURCE), "exec")
         functions = ast.Module(body=[n for n in tree.body if isinstance(n, ast.FunctionDef)
-                                      and n.name in {"final_result", "marker_observed", "movie_request", "site_evidence", "selection_prompt", "selection_result", "handoff_play_result"}], type_ignores=[])
+                                      and n.name in {"final_result", "marker_observed", "movie_request", "site_evidence", "selection_prompt", "selection_result", "handoff_play_result", "terminal_diagnostics", "terminal_failure"}], type_ignores=[])
         self.ns = {"json": json, "re": re}
         exec(compile(functions, str(SOURCE), "exec"), self.ns)
 
@@ -160,3 +160,30 @@ class MovieColdReceiptTests(unittest.TestCase):
         read=self.ns["site_evidence"]
         self.assertEqual(read(listing+[start,event({"output":label})],page,arg,label,link),"SITE_UNVERIFIED")
         self.assertEqual(read(listing+[start,event({"output":label+" "+link})],page,arg,label,link),"SITE_READ")
+
+    def test_headless_empty_result_exposes_actual_terminal_failure(self):
+        def event(tool, info):
+            return {"step_update":{"tool_name":tool,"tool_info":info}}
+        events=[
+            event("call_mcp_tool",{"parameters":{"ToolName":"take_snapshot","ServerName":"ttv-browser"}}),
+            event("run_command",{"output":"rg : unavailable\nFullyQualifiedErrorId : CommandNotFoundException"}),
+            event("call_mcp_tool",{"error":{"type":"TOOL_ERROR","message":"Error: A dialog is open (alert: Invalid request. Please refresh the page.)."}}),
+            event("call_mcp_tool",{"error":{"type":"TOOL_ERROR","message":"permission check failed for mcp: user denied permission"}}),
+            {"event":"result","result":{"status":"SUCCESS","response":""}}
+        ]
+        final=self.ns["final_result"](events,"abc")
+        self.assertIsNone(final)
+        diag=self.ns["terminal_diagnostics"](events,'',final)
+        self.assertEqual(diag,{"faults":["E1_MCP_PERMISSION_DENIED","E1_BROWSER_DIALOG_ERROR",
+                                        "E1_EMPTY_MODEL_RESPONSE","E1_RG_UNAVAILABLE"],
+                               "snapshot_without_inline_output":True})
+        self.assertEqual(self.ns["terminal_failure"](diag,final),"E1_MCP_PERMISSION_DENIED")
+        # A valid final result must still follow the existing site/selection verification.
+        self.assertIsNone(self.ns["terminal_failure"](diag,{"status":"CANDIDATE_SELECTED"}))
+        self.assertEqual(self.ns["terminal_failure"](self.ns["terminal_diagnostics"](
+            [{"event":"result","result":{"response":""}}],"",None),None),"E1_EMPTY_MODEL_RESPONSE")
+        self.assertEqual(self.ns["terminal_failure"](self.ns["terminal_diagnostics"](
+            [{"event":"result","result":{"response":"not JSON"}}],"",None),None),"E1_MODEL_RESPONSE_INVALID")
+        self.assertEqual(self.ns["terminal_failure"](self.ns["terminal_diagnostics"](
+            [],'tool required the "mcp" permission that headless mode cannot prompt for',None),None),
+            "E1_MCP_PERMISSION_DENIED")
