@@ -1,9 +1,9 @@
 {
   "schema": "TTV-LAPTOP-HOSTOPS-OPERATION-V1",
-  "operation": "owner-e2-metadata-sync",
+  "operation": "owner-e2-existing-receipt",
   "category": "owner-maintenance",
   "risk": "ROUTINE",
-  "script_path": "hostops/laptop-ops/operations/owner-e2-metadata-sync.ps1",
-  "script_sha256": "cbe973b2a1a1ef858d7e3cd20b8d4634ccffaf178c31f2c24be58335ddcf2068",
+  "script_path": "hostops/laptop-ops/operations/owner-e2-existing-receipt.ps1",
+  "script_sha256": "e12c18595452306e49ebcdcaef2f55b241da238ec742b75923ccbe193377b0ae",
   "arguments": []
 }
