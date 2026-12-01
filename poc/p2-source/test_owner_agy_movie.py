@@ -90,8 +90,7 @@ class MovieColdReceiptTests(unittest.TestCase):
             self.assertEqual("magnet" in schema["candidate"],prompt==play)
         self.assertIn("kết quả kiểm tra chỉ đọc",check)
         self.assertNotIn("Lưu magnet",check)
-        self.assertIn("Lưu magnet",play)
-        self.assertIn("để chuyển giao TorrServer",play)
+        self.assertIn("7. Lưu magnet của ứng viên vào kết quả riêng tư để chuyển giao TorrServer. Owner thực hiện chuyển giao",play)
 
     def test_selection_result_requires_one_candidate_but_not_size_filter(self):
         request={"title":"Synthetic Film A","year":2026}
