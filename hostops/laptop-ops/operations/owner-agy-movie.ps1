@@ -43,6 +43,57 @@ def final_result(records, nonce):
         return None
     return obj
 
+
+def terminal_diagnostics(records, stderr, final):
+    """Classify actual tool failures, never treat them as site evidence."""
+    faults = set()
+    snapshot_without_output = False
+    for event in records:
+        step = event.get("step_update")
+        if not isinstance(step, dict):
+            continue
+        info = step.get("tool_info")
+        if not isinstance(info, dict):
+            continue
+        params = info.get("parameters")
+        params = params if isinstance(params, dict) else {}
+        error = info.get("error") or step.get("error")
+        message = error.get("message", "") if isinstance(error, dict) else str(error or "")
+        if step.get("tool_name") == "call_mcp_tool":
+            if error and ("permission check failed" in str(message).lower()
+                          or "denied permission" in str(message).lower()):
+                faults.add("E1_MCP_PERMISSION_DENIED")
+            if error and "a dialog is open" in str(message).lower():
+                faults.add("E1_BROWSER_DIALOG_ERROR")
+            if params.get("ToolName") == "take_snapshot" and not info.get("output") and not error:
+                snapshot_without_output = True
+        if step.get("tool_name") == "run_command":
+            output = info.get("output")
+            if isinstance(output, str) and "CommandNotFoundException" in output and re.search(r"(?im)^rg\s*:", output):
+                faults.add("E1_RG_UNAVAILABLE")
+    if "headless mode cannot prompt" in stderr.lower() and '"mcp" permission' in stderr.lower():
+        faults.add("E1_MCP_PERMISSION_DENIED")
+    responses = [e["result"].get("response") for e in records
+                 if e.get("event") == "result" and isinstance(e.get("result"), dict)]
+    if final is None:
+        if not responses or not isinstance(responses[-1], str) or not responses[-1].strip():
+            faults.add("E1_EMPTY_MODEL_RESPONSE")
+        else:
+            faults.add("E1_MODEL_RESPONSE_INVALID")
+    order = ("E1_MCP_PERMISSION_DENIED", "E1_BROWSER_DIALOG_ERROR", "E1_EMPTY_MODEL_RESPONSE",
+             "E1_MODEL_RESPONSE_INVALID", "E1_RG_UNAVAILABLE")
+    return {"faults": [code for code in order if code in faults],
+            "snapshot_without_inline_output": snapshot_without_output}
+
+
+def terminal_failure(diagnostics, final):
+    """Explain a failed terminal result without granting permission or retrying."""
+    if final is not None:
+        return None
+    faults = diagnostics["faults"]
+    return faults[0] if faults else None
+
+
 def marker_observed(records, marker):
     pending = None
     for e in records:
@@ -313,12 +364,17 @@ def main():
         link=final["candidate"].get("magnet") if status=="CANDIDATE_SELECTED" and request.get("play") is True else None
         site=site_evidence(records,_source_page,_page_argument,label,link) if request is not None else None
         observation={"request_id":nonce,"cli_exit":rc,"browser_marker_observed":observed,"site_evidence":site,"model_final":final,"elapsed_seconds":round(time.monotonic()-start,3)}
+        diagnostics=terminal_diagnostics(records,(run/"agy-stderr.txt").read_text(encoding="utf-8-sig",errors="replace"),final)
+        observation["diagnostics"]=diagnostics
         write(run/"result.json",observation)
         if rc != 0:
             return "E1_CLI_FAILED"
         if request is not None:
             if site == "ACCESS_BLOCKED" or (final and final.get("status")=="ACCESS_BLOCKED"):
                 return "E1_EXTTO_ACCESS_BLOCKED"
+            failure=terminal_failure(diagnostics,final)
+            if failure:
+                return failure
             if site != "SITE_READ":
                 return "E1_EXTTO_SITE_UNVERIFIED"
             if status is None:
