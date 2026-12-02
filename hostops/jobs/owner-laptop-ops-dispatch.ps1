@@ -825,6 +825,17 @@ for ($i=0; $i -lt $waitSeconds; $i++) {
         Write-Output ('RB_OWNER_STATE='+$v.state)
         Write-Output ('RB_OWNER_REASON='+$v.reason)
     }
+    if ($receipt.operation -ceq 'owner-u5-p4-source-audit') {
+        $f=Join-Path $outbox ('u5-p4-source-'+$nonce+'.json')
+        $item=Get-Item -LiteralPath $f -Force
+        if($item.Length -le 0 -or $item.Length -gt 2048 -or ($item.Attributes -band [IO.FileAttributes]::ReparsePoint)){throw 'U5_AUDIT_RECEIPT_INVALID'}
+        $v=Get-Content -LiteralPath $f -Raw|ConvertFrom-Json
+        if($v.schema -cne 'TTV-U5-P4-SOURCE-AUDIT-V1' -or $v.nonce -cne $nonce -or $v.event -cnotin @('UNVERIFIED','UNIQUE','MISSING','AMBIGUOUS') -or $v.p2 -cnotin @('UNVERIFIED','DONE','PENDING','BLOCKED','REVIEW') -or $v.en -cnotin @('UNVERIFIED','CACHE','ACQUIRED_OR_STAGED','LOCAL','SIDECAR') -or $v.log -cnotin @('UNVERIFIED','BOUND_NONOVERLAP','BOUND_CONCURRENT','MISSING_OR_AMBIGUOUS')){throw 'U5_AUDIT_RECEIPT_SCOPE'}
+        foreach($field in @('activation','feed','registry','bridge')){
+            if($v.$field -cnotmatch '^(MISSING|[a-f0-9]{40})$'){throw 'U5_AUDIT_SOURCE_HASH_INVALID'}
+        }
+        foreach($field in @('activation','feed','registry','bridge','event','p2','en','log')){Write-Output ('U5_OWNER_AUDIT_'+$field.ToUpperInvariant()+'='+$v.$field)}
+    }
     Write-Output 'HOSTOPS_OWNER_OPS=SUCCESS_OWNER_PRIVATE_LOG'
     Write-Output ('HOSTOPS_OWNER_OPS_OPERATION=' + $receipt.operation)
     if ($movieIngress -and $movieMode -ceq 'play' -and $receipt.operation -ceq 'owner-agy-movie') {
