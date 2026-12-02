@@ -4,6 +4,6 @@
   "category": "diagnostics",
   "risk": "ROUTINE",
   "script_path": "hostops/laptop-ops/operations/owner-u5-p4-source-audit.ps1",
-  "script_sha256": "34e3d0cf54bb28fd514e12875a47cecbfc15c4e7459bddb6dc768126bcd2d37a",
+  "script_sha256": "2971a8488a44d274881c95297882216054310b2f2cba22d14727d2203da34041",
   "arguments": []
 }
