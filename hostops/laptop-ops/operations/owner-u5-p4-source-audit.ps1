@@ -138,7 +138,7 @@ try:
                                     tree=ast.parse(files[0].read_text(encoding="utf-8"))
                                     if any(isinstance(n,(ast.FunctionDef,ast.AsyncFunctionDef)) and n.name==func and n.lineno<=int(num)<=getattr(n,"end_lineno",0) for n in ast.walk(tree)):
                                         frames.append(file+":"+num+":"+func)
-                            match=re.fullmatch(rb"([A-Za-z][A-Za-z0-9_]{0,70})(?:: (.*))?",row.strip())
+                            match=re.fullmatch(rb"(?:[A-Za-z_][A-Za-z0-9_]*\.)*([A-Za-z][A-Za-z0-9_]{0,70})(?:: (.*))?",row.strip())
                             if match and (match[1].endswith((b"Error",b"Exception",b"Unavailable",b"Rejected",b"Hold"))):
                                 types.append(match[1].decode("ascii"))
                                 if match[2] and re.fullmatch(rb"(?:AGY_EN_NATIVE_|AGY_EN_|DUAL_|AUTO_|P4_|V3_|OWNER_|LEAN120_)[A-Z0-9_]{1,80}",match[2]):
@@ -146,15 +146,44 @@ try:
                     out["cold_frames"]=frames[-5:]
                     out["cold_type"]=types[-1] if types else "NONE"
                     out["cold_code"]=codes[-1] if codes else "NONE"
-                    # Exact source fingerprint directory; walk only existing owner-private cache locations.
+                    # Inspect the live Owner's declared cache root and bounded app-local fallback.
                     jobs=[]
-                    for dirpath,dirs,names in os.walk(root):
-                        dirs[:]=[name for name in dirs if name not in ("app","diagnostics","inbox","__pycache__",".git") and not (pathlib.Path(dirpath)/name).is_symlink()]
-                        if ".native-v13" in dirs:
+                    bases=set()
+                    for cmd in json.loads(os.environ.get("TTV_AUDIT_OWNER_CMDLINES","[]")):
+                        if not isinstance(cmd,str) or "owner_session_bridge" not in cmd.lower():continue
+                        import ctypes
+                        from ctypes import wintypes
+                        argv=ctypes.windll.shell32.CommandLineToArgvW
+                        argv.argtypes=(wintypes.LPCWSTR,ctypes.POINTER(ctypes.c_int))
+                        argv.restype=ctypes.POINTER(wintypes.LPWSTR)
+                        argc=ctypes.c_int()
+                        ptr=argv(cmd,ctypes.byref(argc))
+                        if not ptr:continue
+                        try:args=[ptr[n] for n in range(argc.value)]
+                        finally:
+                            ctypes.windll.kernel32.LocalFree.argtypes=(ctypes.c_void_p,)
+                            ctypes.windll.kernel32.LocalFree.restype=ctypes.c_void_p
+                            ctypes.windll.kernel32.LocalFree(ctypes.cast(ptr,ctypes.c_void_p))
+                        for n,arg in enumerate(args):
+                            if arg=="--cache-root" and n+1<len(args):bases.add(pathlib.Path(args[n+1]))
+                            elif arg.startswith("--cache-root="):bases.add(pathlib.Path(arg.split("=",1)[1]))
+                    for base in bases:
+                        job=base/".native-v13"/fp
+                        if base.is_absolute() and job.is_dir() and not job.is_symlink():jobs.append((base,job))
+                    if not jobs:
+                        scanned=0
+                        for dirpath,dirs,names in os.walk(root.parent):
+                            scanned+=1
+                            if scanned>2000:break
                             base=pathlib.Path(dirpath)
-                            job=base/".native-v13"/fp
-                            if job.is_dir() and not job.is_symlink():jobs.append((base,job))
-                            dirs.remove(".native-v13")
+                            depth=len(base.relative_to(root.parent).parts)
+                            dirs[:]=[name for name in dirs if name.lower() not in ("app","diagnostics","inbox","__pycache__",".git","nativebrowsertest","laptophostops","node_modules","chrome","user data") and not (base/name).is_symlink()]
+                            if ".native-v13" in dirs:
+                                job=base/".native-v13"/fp
+                                if job.is_dir() and not job.is_symlink():jobs.append((base,job))
+                                dirs.remove(".native-v13")
+                            if depth>=5:dirs[:]=[]
+                    jobs=list({str(job):(base,job) for base,job in jobs}.values())
                     out["native_count"]=len(jobs)
                     if len(jobs)==1:
                         base,job=jobs[0]
@@ -179,7 +208,13 @@ except Exception:
     pass
 print(json.dumps(out,separators=(",",":")))
 '@
+# Only pass matching local process command lines to the local parser; never print them.
+try {
+    $cmds=@(Get-CimInstance Win32_Process -Filter "Name='python.exe' OR Name='pythonw.exe'" -ErrorAction Stop | Where-Object {$_.CommandLine -and $_.CommandLine -match 'owner_session_bridge'} | ForEach-Object {[string]$_.CommandLine})
+    $env:TTV_AUDIT_OWNER_CMDLINES=ConvertTo-Json -InputObject $cmds -Compress
+}catch{$env:TTV_AUDIT_OWNER_CMDLINES='[]'}
 $raw=& py -3 -I -B -c $py $rq.nonce 2>$null
+Remove-Item Env:TTV_AUDIT_OWNER_CMDLINES -ErrorAction SilentlyContinue
 if($LASTEXITCODE -ne 0){throw 'U5_OWNER_AUDIT_PYTHON_FAILED'}
 $v=($raw|Out-String).Trim()|ConvertFrom-Json
 if($v.schema -cne 'TTV-U5-P4-SOURCE-AUDIT-V1' -or $v.nonce -cne $rq.nonce){throw 'U5_OWNER_AUDIT_BINDING'}
