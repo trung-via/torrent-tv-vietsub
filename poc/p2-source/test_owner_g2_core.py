@@ -7,7 +7,8 @@ import unittest
 from unittest.mock import Mock
 
 import sys
-sys.path.insert(0, str(Path(__file__).resolve().parent.parent / 'p2-sub-discovery'))
+# Keep P2-SOURCE first: the historical discovery package has a same-named handoff module.
+sys.path.append(str(Path(__file__).resolve().parent.parent / 'p2-sub-discovery'))
 
 from agy_owner_warm_session import OwnerAgyWarmSession, WarmSessionError, _source_page
 
