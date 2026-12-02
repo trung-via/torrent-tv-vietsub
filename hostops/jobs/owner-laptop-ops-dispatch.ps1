@@ -844,6 +844,15 @@ for ($i=0; $i -lt $waitSeconds; $i++) {
             }
             Write-Output ('U5_P4_REASON='+$v.reason)
         }
+        if($v.PSObject.Properties['event_markers'] -and $v.PSObject.Properties['tail_markers']){
+            foreach($scopeName in @('event','tail')){
+                $counts=$v.($scopeName+'_markers')
+                foreach($field in @('checkpoint_ready','checkpoint_pending','en_index_missing','ready_deferred','progressive_hold','final_reused','registry_missing','media_mismatch','flow_unbound')){
+                    if(!$counts.PSObject.Properties[$field] -or $counts.$field -isnot [ValueType] -or [long]$counts.$field -lt 0 -or [long]$counts.$field -gt 10000000){throw 'U5_MARKER_COUNT_INVALID'}
+                    Write-Output ('U5_'+$scopeName.ToUpperInvariant()+'_'+$field.ToUpperInvariant()+'='+[long]$counts.$field)
+                }
+            }
+        }
     }
     Write-Output 'HOSTOPS_OWNER_OPS=SUCCESS_OWNER_PRIVATE_LOG'
     Write-Output ('HOSTOPS_OWNER_OPS_OPERATION=' + $receipt.operation)
