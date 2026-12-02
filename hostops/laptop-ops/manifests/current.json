@@ -1,9 +1,9 @@
 {
   "schema": "TTV-LAPTOP-HOSTOPS-OPERATION-V1",
-  "operation": "owner-breeder-checkpoint-readonly",
+  "operation": "owner-source-inventory-readonly",
   "category": "diagnostics",
   "risk": "ROUTINE",
-  "script_path": "hostops/laptop-ops/operations/owner-breeder-checkpoint-readonly.ps1",
-  "script_sha256": "9cdc1f988b11ded1838c92fb685793b9b93b0c747cd23d8e30bb88e776e464ab",
+  "script_path": "hostops/laptop-ops/operations/owner-source-inventory-readonly.ps1",
+  "script_sha256": "5eb9bb03d85b67c9a07ef51c2f23fde0855a49bd23a5a8fb98e285bcf403c14f",
   "arguments": []
 }
