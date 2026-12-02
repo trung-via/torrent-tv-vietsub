@@ -121,6 +121,55 @@ try:
                             match=re.search(rb"(?:Error|Exception|Rejected|Hold|Unavailable): ([A-Z0-9_]{3,95})\s*$",row)
                             if match and match.group(1).decode() in allowed:errors.add(match.group(1).decode())
                     out["cold_reason"]=next(iter(errors)) if len(errors)==1 else ("MULTIPLE" if errors else "UNCLASSIFIED" if terminals else "NONE")
+                    # Source-owned frame names and line numbers only. Never export exception messages,
+                    # paths, source lines, subtitle data or provider responses.
+                    frames=[]
+                    types=[]
+                    codes=[]
+                    for i in terminals:
+                        for row in lines[i+1:min(i+120,len(lines))]:
+                            if b"OWNER_FULL_TRACE " in row:break
+                            match=re.search(rb'File "[^"]*[\\/]([A-Za-z0-9_]+\.py)", line (\d+), in ([A-Za-z0-9_]+)',row)
+                            if match:
+                                file,num,func=(x.decode("ascii") for x in match.groups())
+                                candidates=[root/"app"/part/file for part in ("poc/p2-sub-discovery","poc/p2-aisub","poc/p2-source")]
+                                files=[q for q in candidates if q.is_file() and not q.is_symlink()]
+                                if len(files)==1 and len(file)<=64 and len(func)<=64:
+                                    tree=ast.parse(files[0].read_text(encoding="utf-8"))
+                                    if any(isinstance(n,(ast.FunctionDef,ast.AsyncFunctionDef)) and n.name==func and n.lineno<=int(num)<=getattr(n,"end_lineno",0) for n in ast.walk(tree)):
+                                        frames.append(file+":"+num+":"+func)
+                            match=re.fullmatch(rb"([A-Za-z][A-Za-z0-9_]{0,70})(?:: (.*))?",row.strip())
+                            if match and (match[1].endswith((b"Error",b"Exception",b"Unavailable",b"Rejected",b"Hold"))):
+                                types.append(match[1].decode("ascii"))
+                                if match[2] and re.fullmatch(rb"(?:AGY_EN_NATIVE_|AGY_EN_|DUAL_|AUTO_|P4_|V3_|OWNER_|LEAN120_)[A-Z0-9_]{1,80}",match[2]):
+                                    codes.append(match[2].decode("ascii"))
+                    out["cold_frames"]=frames[-5:]
+                    out["cold_type"]=types[-1] if types else "NONE"
+                    out["cold_code"]=codes[-1] if codes else "NONE"
+                    # Exact source fingerprint directory; walk only existing owner-private cache locations.
+                    jobs=[]
+                    for dirpath,dirs,names in os.walk(root):
+                        dirs[:]=[name for name in dirs if name not in ("app","diagnostics","inbox","__pycache__",".git") and not (pathlib.Path(dirpath)/name).is_symlink()]
+                        if ".native-v13" in dirs:
+                            base=pathlib.Path(dirpath)
+                            job=base/".native-v13"/fp
+                            if job.is_dir() and not job.is_symlink():jobs.append((base,job))
+                            dirs.remove(".native-v13")
+                    out["native_count"]=len(jobs)
+                    if len(jobs)==1:
+                        base,job=jobs[0]
+                        out["native_artifact"]=int((job/"download.bin").is_file())
+                        out["native_evidence"]=int((job/"evidence.json").is_file())
+                        out["native_verified"]=int((job/"verified.json").is_file())
+                        out["native_index"]=int((base/(".dual-source-native-v13-"+fp+"-ai_en.json")).is_file())
+                        out["native_status"]="NONE"
+                        out["native_reason"]="NONE"
+                        if (job/"terminal.json").is_file():
+                            term=read(job/"terminal.json",4096)
+                            status=term.get("status")
+                            reason=term.get("reason")
+                            if status in ("PRE_PROVIDER_BLOCKED","NO_SOURCE","SOURCE_REJECTED","RESULT_UNKNOWN_REVIEW_REQUIRED"):out["native_status"]=status
+                            if isinstance(reason,str) and re.fullmatch(r"AGY_EN_[A-Z0-9_]{1,80}",reason):out["native_reason"]=reason
                 if not others:
                     markers={b"AUTO_EN_CACHED_REUSED=YES":"CACHE",b"AUTO_DUAL_AI_CACHED_REUSED=YES":"CACHE",b"AUTO_EN_SOURCE=VERIFIED_EN_STAGED_OR_ACQUIRED":"ACQUIRED_OR_STAGED",b"AUTO_EN_SOURCE=LOCAL_DIRECT":"LOCAL",b"AUTO_EN_SOURCE=TORRENT_SIDECAR":"SIDECAR"}
                     found={v for k,v in markers.items() if any(k in l for l in segment)}
