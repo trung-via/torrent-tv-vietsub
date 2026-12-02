@@ -865,6 +865,20 @@ for ($i=0; $i -lt $waitSeconds; $i++) {
                 }
             }
         }
+        if($v.PSObject.Properties['release_probe']){
+            if($v.release_probe -cnotin @('COMPLETE','UNVERIFIED')){throw 'U5_RELEASE_PROBE_INVALID'}
+            Write-Output ('U5_RELEASE_PROBE='+$v.release_probe)
+            if($v.release_probe -ceq 'COMPLETE'){
+                foreach($field in @('release_gate','release_title_equal','release_target_breeder','release_selected_breeder','release_detail_breeder_2026','release_detail_title_match','release_row_title_match','release_row_year_conflict','release_artifact_digest_ok','release_timeline_ok')){
+                    if($v.$field -notin @(0,1)){throw 'U5_RELEASE_FLAG_INVALID'}
+                    Write-Output ('U5_'+$field.ToUpperInvariant()+'='+[int]$v.$field)
+                }
+                foreach($field in @('release_target_year','release_selected_year')){
+                    if($v.$field -isnot [ValueType] -or [int]$v.$field -lt 0 -or [int]$v.$field -gt 2100){throw 'U5_RELEASE_YEAR_INVALID'}
+                    Write-Output ('U5_'+$field.ToUpperInvariant()+'='+[int]$v.$field)
+                }
+            }
+        }
         if($v.PSObject.Properties['cold_counts']){
             if($v.cold_reason -cnotmatch '^[A-Z0-9_]{1,100}$'){throw 'U5_COLD_REASON_INVALID'}
             Write-Output ('U5_COLD_REASON='+$v.cold_reason)
