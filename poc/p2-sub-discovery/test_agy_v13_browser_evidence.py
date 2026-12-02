@@ -233,6 +233,8 @@ class V13EvidenceTests(unittest.TestCase):
             ("Movie name: Example Film [2017]", True),
             ("Example Film: 2017", True),
             ("Download movie English subtitles. Example.Film.2017.1080p.WEB-DL.srt", True),
+            ("Download movie English subtitles.Example.Film.2017.1080p.srt / metadata", True),
+            ("Download movie English subtitles. Other.Example.Film.2017.1080p.srt / metadata", False),
             ("Download movie English subtitles. Other.Example.Film.2017.1080p.srt", False),
             ("Download movie English subtitles. Example.Film.2018.1080p.srt", False),
             ("Download movie English subtitles. Example.Film.2017.1080p.srt\nExample Film (2018)", False),
