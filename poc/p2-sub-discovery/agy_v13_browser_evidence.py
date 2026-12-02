@@ -284,7 +284,7 @@ def _subtitle_bytes(blob: bytes) -> bytes:
     return blob
 
 
-def _check_selected_movie(media, release):
+def _check_selected_movie(media, release, detail_texts=()):
     """AGY chooses the cut; Owner verifies film identity, not encoding similarity.
 
     Unknown runtime/FPS are not synchronization proof. Explicit conflicts and
@@ -293,8 +293,22 @@ def _check_selected_movie(media, release):
     target = preferred_media_release(media)
     selected = parse_release(release)
     if (not target.title or not selected.title
-            or target.title.removeprefix("the ") != selected.title.removeprefix("the ")
-            or (target.year is not None and target.year != selected.year)):
+            or target.title.removeprefix("the ") != selected.title.removeprefix("the ")):
+        raise AgyEnglishUnavailable("AGY_EN_MEDIA_RELEASE_MISMATCH")
+    if target.year is None or selected.year == target.year:
+        return
+    if selected.year is not None:
+        raise AgyEnglishUnavailable("AGY_EN_MEDIA_RELEASE_MISMATCH")
+    # Missing release year is not a conflict. Use only the already bound
+    # candidate detail's explicit movie title/year, never the requested year.
+    years = set()
+    for text in detail_texts:
+        for line in text.splitlines():
+            line = re.sub(r"(?i)^\s*(?:(?:movie\s+)?(?:name|title)|movie)\s*:\s*", "", line.strip())
+            match = re.match(r"^(.+?)\s*\(?((?:19|20)\d{2})\)?(?=\s|$|[.,:;|\-])", line)
+            if match and parse_release(match[1]).title.removeprefix("the ") == target.title.removeprefix("the "):
+                years.add(int(match[2]))
+    if years != {target.year}:
         raise AgyEnglishUnavailable("AGY_EN_MEDIA_RELEASE_MISMATCH")
 
 
@@ -352,7 +366,7 @@ def verify_evidence(request: BrowserRequest, proof: BrowserEvidence) -> Asset:
                                     if not gate["accepted"] else "AGY_EN_RELEASE_UNOBSERVED")
     # The selected candidate's observed download remains bound above.
     # Encoding metadata (group/source/resolution/codec) is not a cut proof.
-    _check_selected_movie(request.media, gate["chosen_release"])
+    _check_selected_movie(request.media, gate["chosen_release"], gate["chosen_detail_texts"])
     _check_selected_runtime(gate, proof.duration_seconds)
     contents = _subtitle_bytes(proof.download_bytes)
     try:
