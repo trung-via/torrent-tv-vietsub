@@ -1,0 +1,73 @@
+# One Owner-context read-only audit of exact Clayface E2 event and P4 module bytes.
+Set-StrictMode -Version Latest
+$ErrorActionPreference='Stop'
+if($env:GITHUB_ACTIONS -eq 'true' -or -not [Environment]::UserInteractive){throw 'OWNER_CONTEXT_REQUIRED'}
+$spool=Join-Path $env:ProgramData 'TorrentTVVietsub\LaptopHostOps'
+$rq=Get-Content -LiteralPath (Join-Path $spool 'Requests\request.json') -Raw|ConvertFrom-Json
+if($rq.nonce -cnotmatch '^[a-f0-9]{32}$' -or $rq.operation -cne 'owner-u5-p4-source-audit'){throw 'U5_AUDIT_REQUEST_INVALID'}
+$py=@'
+import os,sys,pathlib,json,hashlib,re,ast,datetime
+root=pathlib.Path(os.environ["LOCALAPPDATA"])/"TorrentTVVietsub"/"OwnerBridge"
+spool=pathlib.Path(os.environ["ProgramData"])/"TorrentTVVietsub"/"LaptopHostOps"
+nonce=sys.argv[1]
+rid="000000000000000000000001b378e23e"
+out={"schema":"TTV-U5-P4-SOURCE-AUDIT-V1","nonce":nonce,"activation":"MISSING","feed":"MISSING","registry":"MISSING","bridge":"MISSING","event":"UNVERIFIED","p2":"UNVERIFIED","en":"UNVERIFIED","log":"UNVERIFIED"}
+def blob(p):
+    if not p.is_file() or p.is_symlink() or p.stat().st_size>2097152:return "MISSING"
+    b=p.read_bytes().replace(b"\r\n",b"\n")
+    return hashlib.sha1(("blob "+str(len(b))+"\0").encode()+b).hexdigest()
+def read(p,limit):
+    if p.is_symlink() or not p.is_file() or not 0<p.stat().st_size<=limit:raise ValueError("INVALID")
+    return json.loads(p.read_text(encoding="utf-8-sig"))
+try:
+    for key,rel in (("activation","poc/p2-aisub/paired_activation.py"),("feed","poc/p2-aisub/lan_revision_feed.py"),("registry","poc/p2-sub-discovery/owner_r2_progressive_registry.py"),("bridge","poc/p2-sub-discovery/owner_session_bridge.py")):
+        out[key]=blob(root/"app"/rel)
+    lib=read(spool/"Receipts"/("g2-"+rid+".library.json"),8192)
+    if lib.get("request_id")!=rid or lib.get("status")!="LIBRARY_READY":raise ValueError("LIBRARY")
+    h=lib["torrent_hash"];idx=lib["file_id"]
+    if not re.fullmatch("[a-f0-9]{40}",h) or type(idx)!=int:raise ValueError("MEDIA")
+    profile=read(root/"p3-p4-policy.json",32768)["profile_id"]
+    fp=hashlib.sha256("\0".join((profile,h,str(idx))).encode()).hexdigest()
+    begin=datetime.datetime(2026,12,2,3,49,15,tzinfo=datetime.timezone.utc).timestamp()
+    # Existing event records contain exact source fingerprint, not just title.
+    hits=[]
+    for p in (root/"inbox").glob("event-*"):
+        if p.suffix not in (".done",".json",".blocked",".review"):continue
+        try:
+            d=read(p,32768)
+            if d.get("source_fingerprint")!=fp:continue
+            # Windows creation time preserves event identity through rename; do not use last-write as launch time.
+            created=getattr(p.stat(),"st_birthtime",p.stat().st_ctime)
+            if begin-5<=created<=begin+120:hits.append((p,d))
+        except Exception:continue
+    out["event"]="UNIQUE" if len(hits)==1 else ("MISSING" if not hits else "AMBIGUOUS")
+    if len(hits)==1:
+        p,d=hits[0]
+        eid=d.get("event_id")
+        if not isinstance(eid,str) or not re.fullmatch("[a-f0-9]{32}",eid):raise ValueError("EVENT")
+        out["p2"]={".done":"DONE",".json":"PENDING",".blocked":"BLOCKED",".review":"REVIEW"}[p.suffix]
+        log=root/"diagnostics"/"owner-full.log"
+        if log.is_file() and not log.is_symlink():
+            with log.open("rb") as f:
+                f.seek(max(0,log.stat().st_size-16777216));lines=f.read(16777216).splitlines()
+            claims=[i for i,l in enumerate(lines) if b"OWNER_FULL_TRACE 'P2_EVENT_CLAIMED'" in l and eid.encode() in l]
+            ends=[i for i,l in enumerate(lines) if b"OWNER_FULL_TRACE 'P2_EVENT_FINISHED'" in l and eid.encode() in l]
+            if len(claims)==1 and len(ends)==1 and claims[0]<ends[0]:
+                segment=lines[claims[0]:ends[0]+1]
+                others=[l for l in segment if b"OWNER_FULL_TRACE 'P2_EVENT_CLAIMED'" in l and eid.encode() not in l]
+                out["log"]="BOUND_NONOVERLAP" if not others else "BOUND_CONCURRENT"
+                if not others:
+                    markers={b"AUTO_EN_CACHED_REUSED=YES":"CACHE",b"AUTO_DUAL_AI_CACHED_REUSED=YES":"CACHE",b"AUTO_EN_SOURCE=VERIFIED_EN_STAGED_OR_ACQUIRED":"ACQUIRED_OR_STAGED",b"AUTO_EN_SOURCE=LOCAL_DIRECT":"LOCAL",b"AUTO_EN_SOURCE=TORRENT_SIDECAR":"SIDECAR"}
+                    found={v for k,v in markers.items() if any(k in l for l in segment)}
+                    out["en"]=next(iter(found)) if len(found)==1 else "UNVERIFIED"
+            else:out["log"]="MISSING_OR_AMBIGUOUS"
+except Exception:
+    pass
+print(json.dumps(out,separators=(",",":")))
+'@
+$raw=& py -3 -I -B -c $py $rq.nonce 2>$null
+if($LASTEXITCODE -ne 0){throw 'U5_OWNER_AUDIT_PYTHON_FAILED'}
+$v=($raw|Out-String).Trim()|ConvertFrom-Json
+if($v.schema -cne 'TTV-U5-P4-SOURCE-AUDIT-V1' -or $v.nonce -cne $rq.nonce){throw 'U5_OWNER_AUDIT_BINDING'}
+[IO.File]::WriteAllText((Join-Path $spool ('Receipts\u5-p4-source-'+$rq.nonce+'.json')),($v|ConvertTo-Json -Compress),[Text.UTF8Encoding]::new($false))
+Write-Output 'U5_OWNER_AUDIT_RECEIPT_WRITTEN'
