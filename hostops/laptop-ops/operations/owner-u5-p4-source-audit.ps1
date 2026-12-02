@@ -41,6 +41,7 @@ try:
             if begin-2<=created<=begin+280:hits.append((p,d))
         except Exception:continue
     out["event"]="UNIQUE" if len(hits)==1 else ("MISSING" if not hits else "AMBIGUOUS")
+    out.update({"p4_scope":"UNVERIFIED","activate_200":0,"revision_200":0,"revision_204":0,"source_hold":0,"activate_rejected":0,"reason":"NONE"})
     if len(hits)==1:
         p,d=hits[0]
         eid=d.get("event_id")
@@ -56,6 +57,27 @@ try:
                 segment=lines[claims[0]:ends[0]+1]
                 others=[l for l in segment if b"OWNER_FULL_TRACE 'P2_EVENT_CLAIMED'" in l and eid.encode() not in l]
                 out["log"]="BOUND_NONOVERLAP" if not others else "BOUND_CONCURRENT"
+                # Count only the exact event's nonoverlapping P2 log segment.
+                # Subsequent lines are not session-bound; report separately as context.
+                stop=next((j for j in range(ends[0]+1,len(lines)) if b"OWNER_FULL_TRACE 'P2_EVENT_CLAIMED'" in lines[j] or b"OWNER_FULL_DIAGNOSTICS_STARTED" in lines[j]),len(lines))
+                after=lines[ends[0]+1:stop]
+                if not others:
+                    out["p4_scope"]="EVENT_PLUS_UNBOUND_TAIL"
+                    # These are fixed literal marker counts, never raw lines.
+                    window=segment+after
+                    for key,mark in (("activate_200",b"P4_ACTIVATE_HTTP_200"),("revision_200",b"P4_REVISION_HTTP_200"),("revision_204",b"P4_REVISION_HTTP_204"),("source_hold",b"P4_REVISION_CURRENT_SOURCE_HOLD"),("activate_rejected",b"P4_ACTIVATE_REJECTED_")):
+                        out[key]=sum(mark in line for line in window)
+                    allowed={"UNCLASSIFIED"}
+                    tree=ast.parse((root/"app/poc/p2-aisub/paired_activation.py").read_text(encoding="utf-8"))
+                    for node in ast.walk(tree):
+                        if isinstance(node,ast.Assign) and any(isinstance(t,ast.Name) and t.id=="_SAFE_ACTIVATION_REASONS" for t in node.targets):
+                            allowed.update(x.value for x in ast.walk(node.value) if isinstance(x,ast.Constant) and isinstance(x.value,str) and re.fullmatch(r"[A-Z0-9_]{1,100}",x.value))
+                    reasons=set()
+                    for line in window:
+                        for match in re.finditer(rb"P4_ACTIVATE_REJECTED_([A-Z0-9_]{1,100})\b",line):
+                            code=match.group(1).decode("ascii")
+                            if code in allowed:reasons.add(code)
+                    out["reason"]=next(iter(reasons)) if len(reasons)==1 else ("MULTIPLE" if reasons else "NONE")
                 if not others:
                     markers={b"AUTO_EN_CACHED_REUSED=YES":"CACHE",b"AUTO_DUAL_AI_CACHED_REUSED=YES":"CACHE",b"AUTO_EN_SOURCE=VERIFIED_EN_STAGED_OR_ACQUIRED":"ACQUIRED_OR_STAGED",b"AUTO_EN_SOURCE=LOCAL_DIRECT":"LOCAL",b"AUTO_EN_SOURCE=TORRENT_SIDECAR":"SIDECAR"}
                     found={v for k,v in markers.items() if any(k in l for l in segment)}
