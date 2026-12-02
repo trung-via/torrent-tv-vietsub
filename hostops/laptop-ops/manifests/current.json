@@ -1,9 +1,9 @@
 {
   "schema": "TTV-LAPTOP-HOSTOPS-OPERATION-V1",
-  "operation": "owner-u5-p4-source-audit",
-  "category": "diagnostics",
+  "operation": "owner-u5-p4-cursor-install",
+  "category": "owner-maintenance",
   "risk": "ROUTINE",
-  "script_path": "hostops/laptop-ops/operations/owner-u5-p4-source-audit.ps1",
-  "script_sha256": "5b55890caf897ac444fc24fe3297eb7f6f36726bb9b3842ed768f99f32d21009",
+  "script_path": "hostops/laptop-ops/operations/owner-u5-p4-cursor-install.ps1",
+  "script_sha256": "76e29899389bd4b95e6b6e47ef2556d4a5b3326029118dafa24dfe4e7c5be8d8",
   "arguments": []
 }
