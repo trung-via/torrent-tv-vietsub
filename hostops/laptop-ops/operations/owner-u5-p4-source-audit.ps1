@@ -344,9 +344,16 @@ try {
     $cmds=@(Get-CimInstance Win32_Process -Filter "Name='python.exe' OR Name='pythonw.exe'" -ErrorAction Stop | Where-Object {$_.CommandLine -and $_.CommandLine -match 'owner_session_bridge'} | ForEach-Object {[string]$_.CommandLine})
     $env:TTV_AUDIT_OWNER_CMDLINES=ConvertTo-Json -InputObject $cmds -Compress
 }catch{$env:TTV_AUDIT_OWNER_CMDLINES='[]'}
-$raw=& py -3 -I -B -c $py $rq.nonce 2>$null
-Remove-Item Env:TTV_AUDIT_OWNER_CMDLINES -ErrorAction SilentlyContinue
-if($LASTEXITCODE -ne 0){throw 'U5_OWNER_AUDIT_PYTHON_FAILED'}
+# Windows command lines are bounded; execute the identical Python source as a file.
+$pyFile=Join-Path ([IO.Path]::GetTempPath()) ('ttv-u5-audit-'+[Guid]::NewGuid().ToString('N')+'.py')
+try {
+    [IO.File]::WriteAllText($pyFile,$py,[Text.UTF8Encoding]::new($false))
+    $raw=& py -3 -I -B $pyFile $rq.nonce 2>$null
+    if($LASTEXITCODE -ne 0){throw 'U5_OWNER_AUDIT_PYTHON_FAILED'}
+} finally {
+    Remove-Item -LiteralPath $pyFile -Force -ErrorAction SilentlyContinue
+    Remove-Item Env:TTV_AUDIT_OWNER_CMDLINES -ErrorAction SilentlyContinue
+}
 $v=($raw|Out-String).Trim()|ConvertFrom-Json
 if($v.schema -cne 'TTV-U5-P4-SOURCE-AUDIT-V1' -or $v.nonce -cne $rq.nonce){throw 'U5_OWNER_AUDIT_BINDING'}
 [IO.File]::WriteAllText((Join-Path $spool ('Receipts\u5-p4-source-'+$rq.nonce+'.json')),($v|ConvertTo-Json -Compress),[Text.UTF8Encoding]::new($false))
