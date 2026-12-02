@@ -4,6 +4,6 @@
   "category": "owner-maintenance",
   "risk": "ROUTINE",
   "script_path": "hostops/laptop-ops/operations/clayface-handoff-audit.ps1",
-  "script_sha256": "9d030b00f4b6fe8c3e80c3bac408d24a0c2a932022d4cf1c15fd51bb40c96ea8",
+  "script_sha256": "e04dbfdf5a03718de443bf22db0b6a0e059a99afa9a4fdc512dc3c240b9bbb12",
   "arguments": []
 }
