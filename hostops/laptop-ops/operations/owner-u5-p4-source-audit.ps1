@@ -1,4 +1,4 @@
-# One Owner-context read-only audit of exact Clayface E2 event and P4 module bytes.
+# Read-only: correlate exact retained Library file with the post-U5 launch on 2026-12-02; no replay or provider call.
 Set-StrictMode -Version Latest
 $ErrorActionPreference='Stop'
 if($env:GITHUB_ACTIONS -eq 'true' -or -not [Environment]::UserInteractive){throw 'OWNER_CONTEXT_REQUIRED'}
@@ -28,7 +28,7 @@ try:
     if not re.fullmatch("[a-f0-9]{40}",h) or type(idx)!=int:raise ValueError("MEDIA")
     profile=read(root/"p3-p4-policy.json",32768)["profile_id"]
     fp=hashlib.sha256("\0".join((profile,h,str(idx))).encode()).hexdigest()
-    begin=datetime.datetime(2026,12,2,3,49,15,tzinfo=datetime.timezone.utc).timestamp()
+    begin=datetime.datetime(2026,12,2,11,51,33,tzinfo=datetime.timezone.utc).timestamp()
     # Existing event records contain exact source fingerprint, not just title.
     hits=[]
     for p in (root/"inbox").glob("event-*"):
@@ -38,7 +38,7 @@ try:
             if d.get("source_fingerprint")!=fp:continue
             # Windows creation time preserves event identity through rename; do not use last-write as launch time.
             created=getattr(p.stat(),"st_birthtime",p.stat().st_ctime)
-            if begin-5<=created<=begin+120:hits.append((p,d))
+            if begin-2<=created<=begin+280:hits.append((p,d))
         except Exception:continue
     out["event"]="UNIQUE" if len(hits)==1 else ("MISSING" if not hits else "AMBIGUOUS")
     if len(hits)==1:
