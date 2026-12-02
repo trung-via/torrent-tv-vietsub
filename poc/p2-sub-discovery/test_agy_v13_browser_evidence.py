@@ -228,6 +228,12 @@ class V13EvidenceTests(unittest.TestCase):
         for text, accepted in (
             ("Example Film (2017)\nVisible download", True),
             ("Movie title: Example Film 2017\nVisible download", True),
+            ("Subtitles for Example Film (2017)\nVisible download", True),
+            ("Download English subtitles for Example Film - (2017)", True),
+            ("Movie name: Example Film [2017]", True),
+            ("Example Film: 2017", True),
+            ("Not Example Film (2017)", False),
+            ("Other Film Example Film (2017)", False),
             ("Example Film (2018)\nVisible download", False),
             ("Different Film (2017)\nVisible download", False),
             ("Example Film (2017)\nExample Film (2018)", False),
