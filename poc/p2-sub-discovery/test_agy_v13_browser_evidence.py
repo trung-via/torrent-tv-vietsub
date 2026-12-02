@@ -220,6 +220,32 @@ class V13EvidenceTests(unittest.TestCase):
             with self.assertRaisesRegex(AgyEnglishUnavailable, "RELEASE_MISMATCH"):
                 self.verify(replace(p, outcomes=(out(1, listing), *p.outcomes[1:])))
 
+    def test_missing_release_year_uses_bound_detail_movie_year(self):
+        p = proof()
+        listing = dict(p.outcomes[0]["output"])
+        listing["rows"] = [dict(listing["rows"][0],
+            release="Example.Film.2160p.x264-OTHER.srt"), listing["rows"][1]]
+        for text, accepted in (
+            ("Example Film (2017)\nVisible download", True),
+            ("Movie title: Example Film 2017\nVisible download", True),
+            ("Example Film (2018)\nVisible download", False),
+            ("Different Film (2017)\nVisible download", False),
+            ("Example Film (2017)\nExample Film (2018)", False),
+            ("Visible download", False),
+        ):
+            chosen = dict(p.outcomes[2]["output"], fieldsetText=text)
+            retained = replace(p, outcomes=(out(1, listing), out(2, chosen), p.outcomes[-1]))
+            with self.subTest(text=text):
+                if accepted:
+                    self.assertEqual(self.verify(retained).cues, 125)
+                else:
+                    with self.assertRaisesRegex(AgyEnglishUnavailable, "RELEASE_MISMATCH"):
+                        self.verify(retained)
+        listing["rows"][0] = dict(listing["rows"][0], release="Example.Film.2018.2160p.srt")
+        chosen = dict(p.outcomes[2]["output"], fieldsetText="Example Film (2017)")
+        with self.assertRaisesRegex(AgyEnglishUnavailable, "RELEASE_MISMATCH"):
+            self.verify(replace(p, outcomes=(out(1, listing), out(2, chosen), p.outcomes[-1])))
+
     def test_existing_matcher_still_rejects_different_movie(self):
         p = proof()
         listing = dict(p.outcomes[0]["output"])
