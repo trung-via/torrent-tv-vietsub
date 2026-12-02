@@ -38,11 +38,11 @@ if (-not $normalizedRoot.Equals($normalizedExpectedRoot,[StringComparison]::Ordi
     throw 'STOP: Git root does not match disposable upstream checkout'
 }
 $omp = (& git -C $OmpRoot rev-parse HEAD | Out-String).Trim()
-if ($LASTEXITCODE -ne 0 -or $omp -cne '52ab2df11bc54749ad7ad3d8771e2f0ce1f9550f') {
+if ($LASTEXITCODE -ne 0 -or $omp -cne '92e3122880b9b7c0dd16224e001a03e837996393') {
     throw 'STOP: pinned OMP commit mismatch'
 }
 $sub = (& git -C (Join-Path $OmpRoot 'android\vendor\2160player') rev-parse HEAD | Out-String).Trim()
-if ($LASTEXITCODE -ne 0 -or $sub -cne '6ba6edd39f5d986ddfae29b5425b8ac0b319844e') {
+if ($LASTEXITCODE -ne 0 -or $sub -cne '54ad1a13a398edfe324be1d4956424272df90d00') {
     throw 'STOP: pinned 2160player submodule commit mismatch'
 }
 $dirty = @(& git -C $OmpRoot status --porcelain --untracked-files=all)
@@ -61,12 +61,12 @@ $paths = @(
  'android/app/src/main/java/com/spacesarmat/omp/player/PlayerSession.kt'
 )
 $blobs = @(
- 'a5019bcd5d801643194217289b705dabed280aeb',
- '3e5a69c47e68298135d88d902d2121292dee4bbd',
- '2b3a6ddb3a573849e860a734e4ec9c6505a20740',
- '8cb9598156b396ef49723275a7a847e75b7a36dd',
- 'f23785f5b140a4c3a086f107c86bdb3d233e9814',
- '58a42a629c28643f608db1141397bbe40c62cf8f'
+ '6c9545cde47e1c4e03355ba8e20b3a0936d5b70d',
+ '234e1363feb7c7c887eeff29c4e90bd75a6cd7db',
+ '1c8952e787f53f38ca7aee8e859f7337138fd67a',
+ 'a65170eb9da4f754c68a1076a73c60793474c0ce',
+ 'e35015a2dc2ea74e1eee551bcadb69776f2f16f7',
+ '608326f5741e45740cff6e6c85330b3365b36a05'
 )
 $src = @()
 for ($i=0; $i -lt $paths.Count; $i++) {
