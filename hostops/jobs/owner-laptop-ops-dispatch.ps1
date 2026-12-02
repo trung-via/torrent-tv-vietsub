@@ -825,6 +825,21 @@ for ($i=0; $i -lt $waitSeconds; $i++) {
         Write-Output ('RB_OWNER_STATE='+$v.state)
         Write-Output ('RB_OWNER_REASON='+$v.reason)
     }
+    if ($receipt.operation -ceq 'owner-breeder-checkpoint-readonly') {
+        $file=Join-Path $outbox ('breeder-checkpoint-'+$nonce+'.json')
+        $item=Get-Item -LiteralPath $file -ErrorAction Stop
+        if($item.Length -le 0 -or $item.Length -gt 2048 -or ($item.Attributes -band [IO.FileAttributes]::ReparsePoint)){throw 'BREEDER_CHECKPOINT_RECEIPT_INVALID'}
+        $v=Get-Content -LiteralPath $file -Raw|ConvertFrom-Json
+        if($v.schema -cne 'TTV-BREEDER-CHECKPOINT-READ-V1' -or $v.nonce -cne $nonce){throw 'BREEDER_CHECKPOINT_RECEIPT_INVALID'}
+        foreach($field in @('status','final','first_origin','p4_cursor_source')){
+            if($v.$field -cnotmatch '^[A-Z0-9_]{1,100}$'){throw 'BREEDER_CHECKPOINT_CODE_INVALID'}
+            Write-Output ('BREEDER_CHECKPOINT_'+$field.ToUpperInvariant()+'='+$v.$field)
+        }
+        foreach($field in @('en_cues','revision','windows','translated_cues','post_resume_revision_200','post_resume_revision_204','original_claims','original_done','original_blocked','new_session_events')){
+            if($v.$field -isnot [ValueType] -or [long]$v.$field -lt 0 -or [long]$v.$field -gt 1000000){throw 'BREEDER_CHECKPOINT_COUNT_INVALID'}
+            Write-Output ('BREEDER_CHECKPOINT_'+$field.ToUpperInvariant()+'='+[long]$v.$field)
+        }
+    }
     if ($receipt.operation -ceq 'owner-breeder-en-resume') {
         $file=Join-Path $outbox ('breeder-en-resume-'+$nonce+'.json')
         $item=Get-Item -LiteralPath $file -ErrorAction Stop
