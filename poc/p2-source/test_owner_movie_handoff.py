@@ -6,7 +6,9 @@ from io import StringIO
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
-from unittest.mock import Mock, patch
+from unittest.mock import MagicMock, Mock, patch
+from urllib.error import HTTPError, URLError
+from owner_movie_handoff import _post
 from owner_movie_handoff import SelectedRelease, HandoffHold, add_selected_release, resolve_existing_file, handoff_private_request, publish_library_receipt, publish_observed_selection, publish_observed_magnet, main
 
 H = "a" * 40
@@ -16,6 +18,35 @@ META = {"hash": H, "file_stats": [{"id": 7, "path": "fixture.mp4"},
                                   {"id": 8, "path": "sample.mp4"}]}
 
 class HandoffTests(unittest.TestCase):
+    def test_transport_failure_names_action_without_private_details(self):
+        cases = [
+            (URLError(ConnectionRefusedError("private")), "CONNECT"),
+            (URLError(TimeoutError("private")), "TIMEOUT"),
+            (TimeoutError("private"), "TIMEOUT"),
+            (HTTPError("http://private", 503, "private", {}, None), "HTTP_503"),
+        ]
+        for action in ("list", "get"):
+            for error, kind in cases:
+                with self.subTest(action=action, kind=kind), patch("owner_movie_handoff.build_opener") as build:
+                    build.return_value.open.side_effect = error
+                    with self.assertRaises(HandoffHold) as caught:
+                        _post({"action": action}, 5)
+                    self.assertEqual(str(caught.exception), f"TS_{action.upper()}_{kind}")
+
+    def test_transport_distinguishes_invalid_json_and_oversize(self):
+        with patch("owner_movie_handoff.build_opener") as build:
+            response = MagicMock()
+            response.status = 200
+            build.return_value.open.return_value.__enter__.return_value = response
+            response.read.return_value = b"not json"
+            with self.assertRaisesRegex(HandoffHold, "^TS_LIST_JSON$"):
+                _post({"action": "list"}, 5)
+            response.read.return_value = b"x" * (2 * 1024 * 1024 + 1)
+            with self.assertRaisesRegex(HandoffHold, "^TS_GET_SIZE$"):
+                _post({"action": "get"}, 5)
+            response.read.return_value = b"[]"
+            self.assertEqual(_post({"action": "list"}, 5), [])
+
     def test_existing_library_exact_read_only(self):
         p = Mock(side_effect=[[{"hash": H}], META])
         result = resolve_existing_file(H, 7, post=p)
