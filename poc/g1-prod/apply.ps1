@@ -38,11 +38,11 @@ if (-not $normalizedRoot.Equals($normalizedExpectedRoot,[StringComparison]::Ordi
     throw 'STOP: Git root does not match disposable upstream checkout'
 }
 $omp = (& git -C $OmpRoot rev-parse HEAD | Out-String).Trim()
-if ($LASTEXITCODE -ne 0 -or $omp -cne '52ab2df11bc54749ad7ad3d8771e2f0ce1f9550f') {
+if ($LASTEXITCODE -ne 0 -or $omp -cne '92e3122880b9b7c0dd16224e001a03e837996393') {
     throw 'STOP: pinned OMP commit mismatch'
 }
 $sub = (& git -C (Join-Path $OmpRoot 'android\vendor\2160player') rev-parse HEAD | Out-String).Trim()
-if ($LASTEXITCODE -ne 0 -or $sub -cne '6ba6edd39f5d986ddfae29b5425b8ac0b319844e') {
+if ($LASTEXITCODE -ne 0 -or $sub -cne '54ad1a13a398edfe324be1d4956424272df90d00') {
     throw 'STOP: pinned 2160player submodule commit mismatch'
 }
 $dirty = @(& git -C $OmpRoot status --porcelain --untracked-files=all)
@@ -61,12 +61,12 @@ $paths = @(
  'android/app/src/main/java/com/spacesarmat/omp/player/PlayerSession.kt'
 )
 $blobs = @(
- 'a5019bcd5d801643194217289b705dabed280aeb',
- '3e5a69c47e68298135d88d902d2121292dee4bbd',
- '2b3a6ddb3a573849e860a734e4ec9c6505a20740',
- '8cb9598156b396ef49723275a7a847e75b7a36dd',
- 'f23785f5b140a4c3a086f107c86bdb3d233e9814',
- '58a42a629c28643f608db1141397bbe40c62cf8f'
+ '6c9545cde47e1c4e03355ba8e20b3a0936d5b70d',
+ '234e1363feb7c7c887eeff29c4e90bd75a6cd7db',
+ '1c8952e787f53f38ca7aee8e859f7337138fd67a',
+ 'a65170eb9da4f754c68a1076a73c60793474c0ce',
+ 'e35015a2dc2ea74e1eee551bcadb69776f2f16f7',
+ '608326f5741e45740cff6e6c85330b3365b36a05'
 )
 $src = @()
 for ($i=0; $i -lt $paths.Count; $i++) {
@@ -75,7 +75,7 @@ for ($i=0; $i -lt $paths.Count; $i++) {
     if ($LASTEXITCODE -ne 0 -or $sha -cne $blobs[$i]) {
         throw 'STOP: upstream source blob drift'
     }
-    $src += [IO.File]::ReadAllText($full)
+    $src += [IO.File]::ReadAllText($full).Replace("`r`n", "`n")
 }
 $helper = Join-Path $PSScriptRoot 'P1ProductionSubtitles.kt'
 $dest = Join-Path $OmpRoot 'android/app/src/main/java/com/spacesarmat/omp/player/P1ProductionSubtitles.kt'
@@ -94,12 +94,14 @@ if ($LASTEXITCODE -ne 0 -or $testHash -cne 'f4b0a7dda39172f7b9171cb8b40226890188
     throw 'STOP: G1 Production unit test blob pin incorrect'
 }
 function Once([string]$s,[string]$old,[string]$replacement) {
-    if (-not $s.Contains($old) -or $s.IndexOf($old) -ne $s.LastIndexOf($old)) {
-        throw 'STOP: missing/ambiguous upstream source anchor'
+    $old = $old.Replace("`r`n", "`n")
+    $replacement = $replacement.Replace("`r`n", "`n")
+    if (-not $s.Contains($old) -or $s.IndexOf($old, [StringComparison]::Ordinal) -ne $s.LastIndexOf($old, [StringComparison]::Ordinal)) {
+        throw ('STOP: missing/ambiguous upstream source anchor: ' + $old.Trim())
     }
     return $s.Replace($old,$replacement)
 }
-$nl = [Environment]::NewLine
+$nl = "`n"
 $a = $src[0]
 $a = Once $a 'export interface ServerConfig {' ('export interface ServerConfig {'+$nl+'  id?: string;')
 $a = Once $a '  readonly baseUrl: string;' ('  readonly baseUrl: string;'+$nl+'  readonly profileId?: string;')
@@ -197,8 +199,8 @@ $f = Once $src[5] '    fun goTo(i: Int, next: PlayerEngine? = null): Boolean {' 
 $f = Once $f '        pendingSub = carried?.second?.takeIf { it.external == null }' (
     '        pendingSub = if (subtitlePicksForItem != null) null else carried?.second?.takeIf { it.external == null }'+$nl+
     '        if (subtitlePicksForItem != null) subPicks = subtitlePicksForItem')
-# Tolerate upstream LF/CRLF (Git for Windows autocrlf may differ from PowerShell's Environment.NewLine).
-$nlF = if ($f.Contains("`r`n")) { "`r`n" } else { "`n" }
+# Inputs and inserted text use one LF convention throughout composition.
+$nlF = $nl
 $f = Once $f ('                wantSub = false'+$nlF+'                val n = DubMatch.pickSub(list, item()?.subtitles ?: emptyList(), subPicks)') (
     '                val files = item()?.subtitles ?: emptyList()'+$nlF+
     '                val saved = P1ProductionSubtitles.savedSidecarTrackIndex(subPicks, files, list)'+$nlF+
