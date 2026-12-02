@@ -879,6 +879,14 @@ for ($i=0; $i -lt $waitSeconds; $i++) {
                 }
             }
         }
+        if($v.PSObject.Properties['year_fix_baseline']){
+            if($v.year_fix_module -cnotmatch '^(MISSING|[a-f0-9]{40})$'){throw 'U5_YEAR_FIX_MODULE_INVALID'}
+            Write-Output ('U5_YEAR_FIX_MODULE='+$v.year_fix_module)
+            foreach($field in @('year_fix_baseline','year_fix_candidate','year_fix_regression')){
+                if($v.$field -cnotin @('UNVERIFIED','UNEXPECTED_PASS','EXPECTED_REJECTION','PASS','REJECTED','FAIL')){throw 'U5_YEAR_FIX_INVALID'}
+                Write-Output ('U5_'+$field.ToUpperInvariant()+'='+$v.$field)
+            }
+        }
         if($v.PSObject.Properties['cold_counts']){
             if($v.cold_reason -cnotmatch '^[A-Z0-9_]{1,100}$'){throw 'U5_COLD_REASON_INVALID'}
             Write-Output ('U5_COLD_REASON='+$v.cold_reason)
