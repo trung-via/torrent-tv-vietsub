@@ -304,6 +304,13 @@ def _check_selected_movie(media, release, detail_texts=()):
     years = set()
     for text in detail_texts:
         for line in text.splitlines():
+            # OpenSubtitles may put the observed full release after its
+            # subtitle-description sentence, e.g. "... subtitles. Film.2026".
+            # Parse only that delimited release, not arbitrary title substrings.
+            for suffix in re.split(r"(?i)\bsubtitles\.\s+", line)[1:]:
+                identity = parse_release(suffix.strip())
+                if identity.title.removeprefix("the ") == target.title.removeprefix("the ") and identity.year is not None:
+                    years.add(identity.year)
             # The candidate detail may render the title as a heading, a
             # labelled movie field, or a subtitle/download heading.
             line = re.sub(r"(?i)^\s*(?:(?:(?:movie|film)\s+)?(?:name|title)|movie|film)\s*:\s*", "", line.strip())
