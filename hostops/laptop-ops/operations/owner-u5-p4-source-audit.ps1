@@ -199,6 +199,66 @@ try:
                             reason=term.get("reason")
                             if status in ("PRE_PROVIDER_BLOCKED","NO_SOURCE","SOURCE_REJECTED","RESULT_UNKNOWN_REVIEW_REQUIRED"):out["native_status"]=status
                             if isinstance(reason,str) and re.fullmatch(r"AGY_EN_[A-Z0-9_]{1,80}",reason):out["native_reason"]=reason
+                        # Read-only verification of the exact retained browser evidence. No producer call.
+                        if out["native_reason"]=="AGY_EN_MEDIA_RELEASE_MISMATCH":
+                            out["release_probe"]="UNVERIFIED"
+                            try:
+                                app=root/"app"/"poc"
+                                sys.path[:0]=[str(app/"p2-sub-discovery"),str(app/"p2-aisub"),str(app/"p2-source")]
+                                from matcher import Media,preferred_media_release,parse_release
+                                import agy_v13_browser_evidence as v
+                                e=read(job/"evidence.json",16777216)
+                                media=Media(**e["media"])
+                                if media.torrent_hash.lower()!=h or media.file_index!=idx or media.server_profile_id!=profile:raise ValueError("MEDIA_BINDING")
+                                gate=v.filter_gate(e["outcomes"],e["artifacts"])
+                                target=preferred_media_release(media)
+                                selected=parse_release(gate["chosen_release"])
+                                title=lambda t:" ".join(t.casefold().removeprefix("the ").split())
+                                out["release_gate"]=int(bool(gate["accepted"]))
+                                out["release_title_equal"]=int(bool(target.title and selected.title and title(target.title)==title(selected.title)))
+                                out["release_target_breeder"]=int(title(target.title)=="breeder")
+                                out["release_selected_breeder"]=int(title(selected.title)=="breeder")
+                                out["release_target_year"]=target.year if type(target.year)==int else 0
+                                out["release_selected_year"]=selected.year if type(selected.year)==int else 0
+                                out["release_detail_breeder_2026"]=int(any(re.search(r"(?i)\bbreeder\b[^\r\n]{0,40}\b2026\b",t) for t in gate["chosen_detail_texts"]))
+                                # Check candidate-specific title and release row, not unrelated search rows.
+                                detail=0; row_match=0; row_year_conflict=0
+                                import urllib.parse
+                                def sid(url):
+                                    match=re.search(r"/subtitles/(\d+)(?:/|$)",urllib.parse.urlsplit(str(url or "")).path)
+                                    return match[1] if match else ""
+                                for outcome in e["outcomes"]:
+                                    if outcome.get("error") or outcome.get("tool")!="evaluate_script":continue
+                                    data=outcome.get("output")
+                                    if isinstance(data,str):
+                                        data=data.strip()
+                                        if data.startswith(chr(96)*3):data=re.sub(r"^"+chr(96)*3+r"(?:json)?\s*|\s*"+chr(96)*3+r"$","",data)
+                                        try:data=json.loads(data)
+                                        except ValueError:continue
+                                    if not isinstance(data,dict):continue
+                                    if sid(data.get("url"))==gate["chosen_candidate"] and data.get("btnVisible") is True:
+                                        detail|=int(bool(re.search(r"(?i)\bbreeder\b[^\r\n]{0,50}\b2026\b",str(data.get("title","")))))
+                                    for row in data.get("rows") or []:
+                                        if not isinstance(row,dict) or sid(row.get("href"))!=gate["chosen_candidate"]:continue
+                                        parsed=parse_release(str(row.get("title") or ""))
+                                        row_match|=int(title(parsed.title)=="breeder" and parsed.year==2026)
+                                        row_year_conflict|=int(parsed.year is not None and parsed.year!=2026)
+                                out["release_detail_title_match"]=detail
+                                out["release_row_title_match"]=row_match
+                                out["release_row_year_conflict"]=row_year_conflict
+                                # Test remaining existing runtime/SRT checks independently, without changing receipt.
+                                raw=(job/"download.bin").read_bytes()
+                                out["release_artifact_digest_ok"]=int(len(e["artifacts"])==1 and e["artifacts"][0].get("sha256")==hashlib.sha256(raw).hexdigest() and e["artifacts"][0].get("bytes")==len(raw))
+                                try:
+                                    v._check_selected_runtime(gate,e["duration"])
+                                    content=v._subtitle_bytes(raw)
+                                    count=v.validate_timed_text(content,"srt")
+                                    obs=v.timeline_observation(content,e["duration"])
+                                    out["release_timeline_ok"]=int(count>0 and obs["last_cue_ms"]<=(e["duration"]+2)*1000)
+                                except Exception:out["release_timeline_ok"]=0
+                                out["release_probe"]="COMPLETE"
+                            except Exception:
+                                out["release_probe"]="UNVERIFIED"
                 if not others:
                     markers={b"AUTO_EN_CACHED_REUSED=YES":"CACHE",b"AUTO_DUAL_AI_CACHED_REUSED=YES":"CACHE",b"AUTO_EN_SOURCE=VERIFIED_EN_STAGED_OR_ACQUIRED":"ACQUIRED_OR_STAGED",b"AUTO_EN_SOURCE=LOCAL_DIRECT":"LOCAL",b"AUTO_EN_SOURCE=TORRENT_SIDECAR":"SIDECAR"}
                     found={v for k,v in markers.items() if any(k in l for l in segment)}
