@@ -54,8 +54,43 @@ if($LASTEXITCODE -eq 0 -and $tvEpoch -match '^\d{10}$'){
  Write-Output ('U5_OBSERVE_CURRENT_TV_CLOCK_DELTA_SECONDS='+([long]$tvEpoch-$now))
 }else{Write-Output 'U5_OBSERVE_TV_CLOCK_UNVERIFIED'}
 # Read retained logcat with explicit buffers and filter; never expose raw lines.
-$logs=@(& $adb -s $s logcat -b main -d -t 10000 -v epoch 'TorrentTV-Vietsub:I' '*:S' 2>$null)
-if($LASTEXITCODE -eq 0){
+$logs=@()
+$logcatStatus='UNAVAILABLE'
+$logcatProcess=[System.Diagnostics.Process]::new()
+try{
+ $logcatProcess.StartInfo.FileName=$adb
+ $logcatProcess.StartInfo.UseShellExecute=$false
+ $logcatProcess.StartInfo.CreateNoWindow=$true
+ $logcatProcess.StartInfo.RedirectStandardOutput=$true
+ $logcatProcess.StartInfo.RedirectStandardError=$true
+ foreach($arg in @('-s',$s,'logcat','-b','main','-d','-t','10000','-v','epoch','TorrentTV-Vietsub:I','*:S')){
+  $logcatProcess.StartInfo.ArgumentList.Add($arg)
+ }
+ $clock=[System.Diagnostics.Stopwatch]::StartNew()
+ if($logcatProcess.Start()){
+  $stdoutTask=$logcatProcess.StandardOutput.ReadToEndAsync()
+  $stderrTask=$logcatProcess.StandardError.ReadToEndAsync()
+  if($logcatProcess.WaitForExit([int][Math]::Max(0,15000-$clock.ElapsedMilliseconds))){
+   $remaining=[int][Math]::Max(0,15000-$clock.ElapsedMilliseconds)
+   if([System.Threading.Tasks.Task]::WaitAll([System.Threading.Tasks.Task[]]@($stdoutTask,$stderrTask),$remaining)){
+    if($logcatProcess.ExitCode -eq 0){
+     $logs=@($stdoutTask.GetAwaiter().GetResult() -split '\r?\n')
+     $logcatStatus='OK'
+    }
+   }else{$logcatStatus='TIMEOUT'}
+  }else{
+   $logcatStatus='TIMEOUT'
+   # Kill only this specific adb client process; never adb server or other jobs.
+   try{if(!$logcatProcess.HasExited){$logcatProcess.Kill();[void]$logcatProcess.WaitForExit(1000)}}catch{}
+  }
+ }
+}catch{
+ if($logcatStatus -ne 'TIMEOUT'){$logcatStatus='UNAVAILABLE'}
+}finally{
+ $logcatProcess.Dispose()
+}
+Write-Output ('U5_OBSERVE_LOGCAT_STATUS='+$logcatStatus)
+if($logcatStatus -eq 'OK'){
  $known=@($logs|Where-Object{$_ -match '\bP4_TV_(ACTIVATE_NOT_READY|SESSION_ACCEPTED|OFFER_RECEIVED_UNVERIFIED|OVERLAY_INSTALLED|SAVED_OVERLAY_RESTORED)\b'})
  $parsed=@($known|Where-Object{$_ -match '^\s*(\d{10})(?:\.\d+)?\s'})
  $recent=@($parsed|Where-Object{$_ -match '^\s*(\d{10})(?:\.\d+)?\s' -and [long]$Matches[1] -ge ($start-3)})
@@ -68,7 +103,7 @@ if($LASTEXITCODE -eq 0){
   Write-Output ('U5_OBSERVE_'+$tag+'_POST_ATTEMPT_COUNT='+$epochs.Count)
   if($epochs.Count){Write-Output ('U5_OBSERVE_'+$tag+'_FIRST_AFTER_ATTEMPT_SECONDS='+($epochs[0]-$start))}
  }
-}else{Write-Output 'U5_OBSERVE_LOGCAT_UNAVAILABLE'}
+}elseif($logcatStatus -eq 'TIMEOUT'){Write-Output 'U5_OBSERVE_LOGCAT_TIMEOUT'}else{Write-Output 'U5_OBSERVE_LOGCAT_UNAVAILABLE'}
 # Durable ledger is app-private. Count only complete, valid version/digest pairs;
 # this is historical context, NOT exact-session proof or visible cue evidence.
 $ledger=((& $adb -s $s shell run-as $pkg cat shared_prefs/p4-approved-revisions-v1.xml 2>$null)|Out-String)
