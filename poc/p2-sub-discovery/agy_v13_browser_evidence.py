@@ -24,7 +24,7 @@ from opensubtitles import Asset, MAX_SUBTITLE_BYTES, SubtitleApiError, validate_
 
 RECIPE_VERSION = "V13.5"
 # Bump whenever local acquisition acceptance semantics change.
-VERIFICATION_REVISION = "V13.4-BR07-1"
+VERIFICATION_REVISION = "V13.5-FLAT-DETAIL-1"
 MODEL = "gemini-4-hydrogen-low"
 THINKING_LEVEL = "low"
 MAX_DOWNLOAD_BYTES = 6 * 1024 * 1024
@@ -71,7 +71,20 @@ def filter_gate(outputs,artifacts):
             except (ValueError,TypeError):continue
             if isinstance(x,dict):result.append(x)
         return result
-    groups={};details={};detail_text={};clicks=[];selected_rows={}; non_english={};detail_english=set();detail_conflicts={}
+    def detail_release(d):
+        # First-party English detail is an alternative identity observation,
+        # not a second acquisition route or a model final assertion.
+        title=re.sub(r"(?i)\s*(?:[-|]\s*)?(?:english subtitles?|subtitles? english)(?:\s*[-|]\s*opensubtitles(?:\.org)?)?\s*$","",d["title"]).strip()
+        title=re.sub(r"(?i)^subtitles?\s+","",title).strip()
+        identity=parse_release(title)
+        if not identity.title:return ""
+        if identity.year is not None:return title
+        # Use explicit year metadata only; never substitute the requested year.
+        text=d["fieldsetText"]
+        years=set(re.findall(r"(?im)^\s*(?:(?:movie|release)\s+)?year\s*:\s*((?:19|20)\d{2})\s*$",text))
+        if len(years)==1:return title+" "+next(iter(years))
+        return title
+    groups={};details={};detail_text={};detail_releases={};clicks=[];selected_rows={}; non_english={};detail_english=set();detail_conflicts={}
     for out in outputs:
         if out.get("error") or out.get("tool")!="evaluate_script":continue
         for d in docs(out.get("output")):
@@ -81,7 +94,9 @@ def filter_gate(outputs,artifacts):
             if did and d.get("btnVisible") is True and isinstance(d.get("fieldsetText"),str) and d["fieldsetText"] and sid(d.get("downloadHref"))==did:
                 details.setdefault(did,[]).append(event)
                 detail_text[(did,event)]=d["fieldsetText"]
-                if english_detail(d):detail_english.add((did,event))
+                if english_detail(d):
+                    detail_english.add((did,event))
+                    detail_releases[(did,event)]=detail_release(d)
                 if any(language_state(d.get(k))=="conflict" for k in ("lang","language","language_code","languageCode")):
                     detail_conflicts.setdefault(did,[]).append(event)
             if d.get("clicked") is True:
@@ -183,16 +198,25 @@ def filter_gate(outputs,artifacts):
         chosen,event,chosen_page=clicks[0]
         rows=[(e,label,en) for e,label,en in selected_rows.get(chosen,[]) if e<event]
         labels={label for e,label,en in rows}
-        if (len(labels)==1 and not any(e<event for e in non_english.get(chosen,[]))
+        if (len(labels)<=1 and not any(e<event for e in non_english.get(chosen,[]))
                 and not any(e<event for e in detail_conflicts.get(chosen,[]))):
             detail_events=[x for x in details.get(chosen,[]) if x<event]
-            # Accept independently observed row and detail in either order.
-            # For blank row language require corroboration from the selected
-            # first-party detail, in addition to the English filtered page.
-            language_ok=any(en for e,label,en in rows) or any((chosen,x) in detail_english for x in detail_events)
+            english_events=[x for x in detail_events if (chosen,x) in detail_english]
+            language_ok=any(en for e,label,en in rows) or bool(english_events)
             chosen_details=[detail_text[(chosen,x)] for x in detail_events]
-            click_ok=bool(chosen_details and language_ok)
-            if click_ok:chosen_release=next(iter(labels))
+            # List evidence is optional when the selected first-party detail
+            # identifies the English movie and binds the same ordinary download.
+            # Still reject contradictory observed rows and explicit languages.
+            if labels:
+                chosen_release=next(iter(labels))
+            else:
+                observed={detail_releases[(chosen,x)] for x in english_events
+                          if detail_releases.get((chosen,x))}
+                identities={(parse_release(v).title.removeprefix("the "),parse_release(v).year)
+                            for v in observed}
+                if len(identities)==1:
+                    chosen_release=sorted(observed)[0]
+            click_ok=bool(chosen_details and language_ok and chosen_release)
     ids={sid(x) for x in artifacts[0].get("candidate_refs",[])}-{""} if len(artifacts)==1 and artifacts[0].get("copied_to_job") is True else set()
     download_ok=bool(click_ok and ids=={chosen})
     return {"accepted":download_ok,"reason":"SELECTED_ENGLISH_AND_DOWNLOAD_BOUND" if download_ok else "DOWNLOAD_UNVERIFIED" if click_ok else "SELECTED_CANDIDATE_UNBOUND","chosen_candidate":chosen,"chosen_release":chosen_release,"chosen_page":chosen_page,"selected_list_verified":selected_list_ok,"english_list_verified":list_ok,"scoped_count_matches_unique_rows":count_ok,"pagination_terminal_verified":list_ok,"english_candidates":len(complete[0]["ids"]) if list_ok else 0,"english_rows_observed":len(next(iter(groups.values()))["ids"]) if len(groups)==1 else 0,"ordinary_click_bound":click_ok,"download_verified":download_ok,"detail_candidates":len(details),"distinct_release_groups_compared":compared_groups,"candidate_details_compared_before_click":compared_details,"distinct_observed_release_labels_compared":compared_labels,"compared_candidates_missing_group":missing_group,"release_compatibility_verified":False,"chosen_detail_texts":chosen_details,"release_rows":release_rows,"compared_candidate_ids":sorted(compared_ids)}
@@ -260,7 +284,7 @@ def _subtitle_bytes(blob: bytes) -> bytes:
     return blob
 
 
-def _check_selected_movie(media, release):
+def _check_selected_movie(media, release, detail_texts=()):
     """AGY chooses the cut; Owner verifies film identity, not encoding similarity.
 
     Unknown runtime/FPS are not synchronization proof. Explicit conflicts and
@@ -269,8 +293,35 @@ def _check_selected_movie(media, release):
     target = preferred_media_release(media)
     selected = parse_release(release)
     if (not target.title or not selected.title
-            or target.title.removeprefix("the ") != selected.title.removeprefix("the ")
-            or (target.year is not None and target.year != selected.year)):
+            or target.title.removeprefix("the ") != selected.title.removeprefix("the ")):
+        raise AgyEnglishUnavailable("AGY_EN_MEDIA_RELEASE_MISMATCH")
+    if target.year is None or selected.year == target.year:
+        return
+    if selected.year is not None:
+        raise AgyEnglishUnavailable("AGY_EN_MEDIA_RELEASE_MISMATCH")
+    # Missing release year is not a conflict. Use only the already bound
+    # candidate detail's explicit movie title/year, never the requested year.
+    years = set()
+    for text in detail_texts:
+        for line in text.splitlines():
+            # OpenSubtitles may put the observed full release after its
+            # subtitle-description sentence, e.g. "... subtitles. Film.2026".
+            # Parse only that delimited release, not arbitrary title substrings.
+            for suffix in re.split(r"(?i)\bsubtitles\.\s*", line)[1:]:
+                # Only match the complete target title at the beginning of
+                # the observed release field, followed by an explicit year.
+                title_pattern = r"[. _-]+".join(re.escape(word) for word in target.title.removeprefix("the ").split())
+                year_match = re.match(r"(?i)^(?:the[. _-]+)?" + title_pattern + r"[. _-]+\(?((?:19|20)\d{2})\)?(?!\d)", suffix.strip())
+                if year_match:
+                    years.add(int(year_match[1]))
+            # The candidate detail may render the title as a heading, a
+            # labelled movie field, or a subtitle/download heading.
+            line = re.sub(r"(?i)^\s*(?:(?:(?:movie|film)\s+)?(?:name|title)|movie|film)\s*:\s*", "", line.strip())
+            line = re.sub(r"(?i)^(?:download\s+)?(?:english\s+)?subtitles?\s*(?:for\s+|of\s+|:\s*|\s+)", "", line)
+            match = re.match(r"^(.+?)\s*(?:[-–—:|,]\s*)?[\[(]?\s*((?:19|20)\d{2})\s*[\])]?(?=\s|$|[.,:;|\-])", line)
+            if match and parse_release(match[1].strip(" -–—:|,")).title.removeprefix("the ") == target.title.removeprefix("the "):
+                years.add(int(match[2]))
+    if years != {target.year}:
         raise AgyEnglishUnavailable("AGY_EN_MEDIA_RELEASE_MISMATCH")
 
 
@@ -328,7 +379,7 @@ def verify_evidence(request: BrowserRequest, proof: BrowserEvidence) -> Asset:
                                     if not gate["accepted"] else "AGY_EN_RELEASE_UNOBSERVED")
     # The selected candidate's observed download remains bound above.
     # Encoding metadata (group/source/resolution/codec) is not a cut proof.
-    _check_selected_movie(request.media, gate["chosen_release"])
+    _check_selected_movie(request.media, gate["chosen_release"], gate["chosen_detail_texts"])
     _check_selected_runtime(gate, proof.duration_seconds)
     contents = _subtitle_bytes(proof.download_bytes)
     try:

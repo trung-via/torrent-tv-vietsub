@@ -63,7 +63,7 @@ class V13EvidenceTests(unittest.TestCase):
 
     def test_compact_recipe_keeps_verifier_contract_and_rollback(self):
         self.assertEqual(RECIPE_VERSION, "V13.5")
-        self.assertEqual(VERIFICATION_REVISION, "V13.4-BR07-1")
+        self.assertEqual(VERIFICATION_REVISION, "V13.5-FLAT-DETAIL-1")
         self.assertLess(len(RECIPE), len(RECIPE_V13_1) * 0.75)
         self.assertLess(len(RECIPE), len(RECIPE_V13_4))
         self.assertIn('Return ONLY compact JSON', RECIPE)
@@ -161,6 +161,25 @@ class V13EvidenceTests(unittest.TestCase):
             with self.assertRaises(AgyEnglishUnavailable):
                 self.verify(replace(retained,outcomes=(out(1,bad_listing),out(3,bad_detail),p.outcomes[-1])))
 
+    def test_detail_only_exact_english_movie_and_artifact(self):
+        p=proof()
+        chosen=dict(p.outcomes[2]["output"],title="Example Film (2017) English subtitles")
+        retained=replace(p,outcomes=(out(3,chosen),p.outcomes[-1]))
+        self.assertEqual(self.verify(retained).cues,125)
+        for title in ("Different Film (2017) English subtitles",
+                      "Example Film (2018) English subtitles",
+                      "Example Film English subtitles",
+                      "Example Film (2017) Russian subtitles"):
+            with self.subTest(title=title), self.assertRaises(AgyEnglishUnavailable):
+                self.verify(replace(retained,outcomes=(out(3,dict(chosen,title=title)),p.outcomes[-1])))
+        for detail in (dict(chosen,language="Russian"),
+                       dict(chosen,fieldsetText="Visible download\nRuntime: 90 minutes"),
+                       dict(chosen,downloadHref="/en/subtitleserve/sub/222")):
+            with self.assertRaises(AgyEnglishUnavailable):
+                self.verify(replace(retained,outcomes=(out(3,detail),p.outcomes[-1])))
+        with self.assertRaises(AgyEnglishUnavailable):
+            self.verify(replace(retained,artifacts=(dict(p.artifacts[0],candidate_refs=["/en/download/sub/222"]),)))
+
     def test_duration_overrun_is_rejected_without_retiming(self):
         with self.assertRaisesRegex(AgyEnglishUnavailable, "OVERRUN"):
             self.verify(replace(proof(), duration_seconds=1))
@@ -200,6 +219,44 @@ class V13EvidenceTests(unittest.TestCase):
             listing["rows"][0] = dict(listing["rows"][0], release=bad)
             with self.assertRaisesRegex(AgyEnglishUnavailable, "RELEASE_MISMATCH"):
                 self.verify(replace(p, outcomes=(out(1, listing), *p.outcomes[1:])))
+
+    def test_missing_release_year_uses_bound_detail_movie_year(self):
+        p = proof()
+        listing = dict(p.outcomes[0]["output"])
+        listing["rows"] = [dict(listing["rows"][0],
+            release="Example.Film.2160p.x264-OTHER.srt"), listing["rows"][1]]
+        for text, accepted in (
+            ("Example Film (2017)\nVisible download", True),
+            ("Movie title: Example Film 2017\nVisible download", True),
+            ("Subtitles for Example Film (2017)\nVisible download", True),
+            ("Download English subtitles for Example Film - (2017)", True),
+            ("Movie name: Example Film [2017]", True),
+            ("Example Film: 2017", True),
+            ("Download movie English subtitles. Example.Film.2017.1080p.WEB-DL.srt", True),
+            ("Download movie English subtitles.Example.Film.2017.1080p.srt / metadata", True),
+            ("Download movie English subtitles. Other.Example.Film.2017.1080p.srt / metadata", False),
+            ("Download movie English subtitles. Other.Example.Film.2017.1080p.srt", False),
+            ("Download movie English subtitles. Example.Film.2018.1080p.srt", False),
+            ("Download movie English subtitles. Example.Film.2017.1080p.srt\nExample Film (2018)", False),
+            ("Not Example Film (2017)", False),
+            ("Other Film Example Film (2017)", False),
+            ("Example Film (2018)\nVisible download", False),
+            ("Different Film (2017)\nVisible download", False),
+            ("Example Film (2017)\nExample Film (2018)", False),
+            ("Visible download", False),
+        ):
+            chosen = dict(p.outcomes[2]["output"], fieldsetText=text)
+            retained = replace(p, outcomes=(out(1, listing), out(2, chosen), p.outcomes[-1]))
+            with self.subTest(text=text):
+                if accepted:
+                    self.assertEqual(self.verify(retained).cues, 125)
+                else:
+                    with self.assertRaisesRegex(AgyEnglishUnavailable, "RELEASE_MISMATCH"):
+                        self.verify(retained)
+        listing["rows"][0] = dict(listing["rows"][0], release="Example.Film.2018.2160p.srt")
+        chosen = dict(p.outcomes[2]["output"], fieldsetText="Example Film (2017)")
+        with self.assertRaisesRegex(AgyEnglishUnavailable, "RELEASE_MISMATCH"):
+            self.verify(replace(p, outcomes=(out(1, listing), out(2, chosen), p.outcomes[-1])))
 
     def test_existing_matcher_still_rejects_different_movie(self):
         p = proof()
