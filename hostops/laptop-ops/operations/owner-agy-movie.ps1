@@ -206,6 +206,8 @@ def site_evidence(records, source_page, page_argument, selected_release=None, se
     by_id = {}
     selected = None
     bound_read = False
+    release_seen = magnet_seen = False
+    page_context = None
     denial = re.compile(r"access denied|403 forbidden|verify (?:you are|that you are) human|making sure you.re not a bot|anti.bot challenge|just a moment|captcha",re.I)
 
     def identity(event, step, info):
@@ -241,7 +243,19 @@ def site_evidence(records, source_page, page_argument, selected_release=None, se
             if pair[0] == "list_pages":
                 pages = [source_page(output,h) for h in ("ext.to","www.ext.to")]
                 pages = [p for p in pages if p is not None]
-                selected = pages[0] if len(pages)==1 else None
+                next_page = pages[0] if len(pages)==1 else None
+                # Keep split evidence only within the same unambiguous page context.
+                rows = [row.strip() for row in output.splitlines()
+                        if next_page is not None and re.match(r"^\s*"+str(next_page)+r":",row)] if isinstance(output,str) else []
+                urls = re.findall(r"https?://[^\s\]\)<>\"']+",rows[0],re.I) if len(rows)==1 else []
+                context = (next_page,urls[0]) if len(urls)==1 else None
+                if context is None or context != page_context:
+                    release_seen = magnet_seen = False
+                page_context = context
+                selected = next_page
+            elif pair[0] in ("navigate_page","new_page","close_page","reload_page","select_page"):
+                if pair[0] != "select_page" or pair[2] != selected:
+                    release_seen = magnet_seen = False
             elif pair[0] in ("take_snapshot","evaluate_script") and selected is not None and pair[2] == selected and isinstance(output,str) and output.strip():
                 if denial.search(output):
                     return "ACCESS_BLOCKED"
@@ -249,7 +263,11 @@ def site_evidence(records, source_page, page_argument, selected_release=None, se
                 # rather than a snapshot. For that path require the model's
                 # selected release label in the actual bound read output.
                 if selected_magnet is not None:
-                    if label and label in normalize(output) and selected_magnet in output:
+                    release_here = bool(label and label in normalize(output))
+                    magnet_here = selected_magnet in output
+                    release_seen = release_seen or release_here
+                    magnet_seen = magnet_seen or magnet_here
+                    if (release_here and magnet_here) or (page_context is not None and release_seen and magnet_seen):
                         bound_read = True
                 elif pair[0] == "take_snapshot" or (label and label in normalize(output)):
                     bound_read = True
