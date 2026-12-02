@@ -304,9 +304,12 @@ def _check_selected_movie(media, release, detail_texts=()):
     years = set()
     for text in detail_texts:
         for line in text.splitlines():
-            line = re.sub(r"(?i)^\s*(?:(?:movie\s+)?(?:name|title)|movie)\s*:\s*", "", line.strip())
-            match = re.match(r"^(.+?)\s*\(?((?:19|20)\d{2})\)?(?=\s|$|[.,:;|\-])", line)
-            if match and parse_release(match[1]).title.removeprefix("the ") == target.title.removeprefix("the "):
+            # The candidate detail may render the title as a heading, a
+            # labelled movie field, or a subtitle/download heading.
+            line = re.sub(r"(?i)^\s*(?:(?:(?:movie|film)\s+)?(?:name|title)|movie|film)\s*:\s*", "", line.strip())
+            line = re.sub(r"(?i)^(?:download\s+)?(?:english\s+)?subtitles?\s*(?:for\s+|of\s+|:\s*|\s+)", "", line)
+            match = re.match(r"^(.+?)\s*(?:[-–—:|,]\s*)?[\[(]?\s*((?:19|20)\d{2})\s*[\])]?(?=\s|$|[.,:;|\-])", line)
+            if match and parse_release(match[1].strip(" -–—:|,")).title.removeprefix("the ") == target.title.removeprefix("the "):
                 years.add(int(match[2]))
     if years != {target.year}:
         raise AgyEnglishUnavailable("AGY_EN_MEDIA_RELEASE_MISMATCH")
