@@ -1,4 +1,4 @@
-# One disposable source composition for U2. No APK build, install, provider, or TV operation.
+# U2 composition and U3 scoped ARMv7 debug build. No install, provider, or TV operation.
 $ErrorActionPreference='Stop'
 $PSNativeCommandUseErrorActionPreference=$false
 Set-StrictMode -Version Latest
@@ -55,6 +55,85 @@ try{
  & git -C $omp diff --check
  if($LASTEXITCODE -ne 0){throw 'U2_DIFF_CHECK_FAILED'}
  Write-Output 'U2_COMPOSED_SOURCE_PASS_NOT_ANDROID_BUILD'
+ $stage='U3_TOOLCHAIN'
+ $node='C:\Program Files\nodejs'
+ $sdk='C:\TOOL\Android-SDK'
+ $adoptium='C:\Program Files\Eclipse Adoptium'
+ function Get-Jdk([string]$prefix){
+   Get-ChildItem -LiteralPath $adoptium -Directory -ErrorAction Stop | Where-Object { $_.Name -like "$prefix*" -and (Test-Path -LiteralPath (Join-Path $_.FullName 'bin\javac.exe') -PathType Leaf) } | Sort-Object Name -Descending | Select-Object -First 1 -ExpandProperty FullName
+ }
+ $j21=Get-Jdk 'jdk-21'
+ $j17=Get-Jdk 'jdk-17'
+ if(!$j21 -or !$j17 -or !(Test-Path -LiteralPath (Join-Path $node 'npm.cmd')) -or !(Test-Path -LiteralPath (Join-Path $sdk 'platforms\android-37.0\android.jar'))){throw 'U3_TOOLCHAIN_MISSING'}
+ $env:JAVA_HOME=$j21
+ $env:JAVA_HOME_17_X64=$j17
+ $env:ANDROID_HOME=$sdk
+ $env:ANDROID_SDK_ROOT=$sdk
+ $env:PATH="$node;$(Join-Path $j21 'bin');$sdk\platform-tools;$env:PATH"
+ $nodeVersion=(& node.exe --version|Out-String).Trim()
+ if($LASTEXITCODE -ne 0){throw 'U3_NODE_VERSION_FAILED'}
+ Write-Output ('U3_NODE_VERSION='+$nodeVersion)
+ $cache=Join-Path $env:RUNNER_WORKSPACE '_omp-fast-cache'
+ $env:GRADLE_USER_HOME=Join-Path $cache 'gradle'
+ $env:NPM_CONFIG_CACHE=Join-Path $cache 'npm'
+ New-Item -ItemType Directory -Force -Path $env:GRADLE_USER_HOME,$env:NPM_CONFIG_CACHE|Out-Null
+ $stage='U3_NPM'
+ Push-Location $omp
+ try {
+   & npm.cmd ci --no-audit --no-fund --prefer-offline
+   if($LASTEXITCODE -ne 0){throw 'U3_NPM_CI_FAILED'}
+   & npm.cmd ci --prefix desktop --no-audit --no-fund --prefer-offline
+   if($LASTEXITCODE -ne 0){throw 'U3_DESKTOP_DEPENDENCIES_FAILED'}
+   $stage='U3_WEB_TEST'
+   & npx.cmd --no-install vitest run tests/launchActions.test.ts tests/ui/nativePlayer.test.tsx -t 'Flow 3'
+   if($LASTEXITCODE -ne 0){throw 'U3_FLOW3_WEB_TEST_FAILED'}
+   Write-Output 'U3_FLOW3_WEB_TEST_PASS'
+   $stage='U3_ANDROID_SYNC'
+   & npm.cmd run android:sync
+   if($LASTEXITCODE -ne 0){throw 'U3_ANDROID_SYNC_FAILED'}
+ }finally{Pop-Location}
+ $stage='U3_GRADLE'
+ $initScript=Join-Path $dir 'test-log.init.gradle'
+ @'
+ allprojects {
+     tasks.withType(Test).configureEach {
+         maxHeapSize = '1536m'
+         maxParallelForks = 1
+         testLogging.exceptionFormat = "FULL"
+     }
+ }
+'@ | Set-Content -LiteralPath $initScript -Encoding ascii
+ Push-Location (Join-Path $omp 'android')
+ try{
+   & .\gradlew.bat assembleSideloadDebug :app:testSideloadDebugUnitTest --tests com.spacesarmat.omp.player.EngineChooserTest.flow3IntentIsOptionalAndExact --tests com.spacesarmat.omp.player.P1ProductionSubtitlesTest '-PompAbi=armeabi-v7a' '-Porg.gradle.java.installations.fromEnv=JAVA_HOME_17_X64' --build-cache --no-daemon --console plain --init-script $initScript
+   if($LASTEXITCODE -ne 0){throw 'U3_ANDROID_BUILD_OR_TEST_FAILED'}
+ }finally{Pop-Location}
+ Write-Output 'U3_ANDROID_BUILD_TARGETED_TEST_PASS'
+ $stage='U3_STAGE'
+ $output=Join-Path $omp 'android\app\build\outputs\apk\sideload\debug'
+ $apks=@(Get-ChildItem -LiteralPath $output -File -Filter '*armeabi-v7a*.apk')
+ if($apks.Count -ne 1){throw 'U3_ARMV7_APK_COUNT'}
+ $apk=$apks[0]
+ Add-Type -AssemblyName System.IO.Compression
+ Add-Type -AssemblyName System.IO.Compression.FileSystem
+ $zip=[IO.Compression.ZipFile]::OpenRead($apk.FullName)
+ try {
+   if(!@($zip.Entries|Where-Object{$_.FullName -like 'lib/armeabi-v7a/*.so'}).Count){throw 'U3_ARMV7_LIBS_MISSING'}
+   if(@($zip.Entries|Where-Object{$_.FullName -match '^lib/(arm64-v8a|x86|x86_64)/' -or $_.FullName -match '(?i)p1-g1c\.register|p1-g1-external\.vi\.srt|p1-vietsub-utf8\.srt'}).Count){throw 'U3_APK_CONTENT_MISMATCH'}
+ }finally{$zip.Dispose()}
+ $candidate=(& git -C $source rev-parse HEAD|Out-String).Trim()
+ if($LASTEXITCODE -ne 0 -or $candidate -cnotmatch '^[a-f0-9]{40}$'){throw 'U3_CANDIDATE_PIN'}
+ $sum=(Get-FileHash -LiteralPath $apk.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+ $stageDir=Join-Path $cache ('omp-upgrade-staged\'+$candidate)
+ if(Test-Path -LiteralPath $stageDir){throw 'U3_STAGE_ALREADY_EXISTS'}
+ New-Item -ItemType Directory -Path $stageDir|Out-Null
+ $dest=Join-Path $stageDir 'app-armeabi-v7a-sideload-debug.apk'
+ Copy-Item -LiteralPath $apk.FullName -Destination $dest
+ if((Get-FileHash -LiteralPath $dest -Algorithm SHA256).Hash.ToLowerInvariant() -cne $sum){throw 'U3_STAGE_COPY_MISMATCH'}
+ @('schema=TTV-FLOW3-DUAL-APK-STAGE-V1',"app_commit=$candidate","baseline_commit=$prior","omp_commit=$pin","submodule_commit=$player",'variant=app-armeabi-v7a-sideload-debug.apk',"sha256=$sum","run_id=$env:GITHUB_RUN_ID",'device_installed=no','real_lan_tested=no')|Set-Content -LiteralPath (Join-Path $stageDir 'stage-receipt.txt') -Encoding ascii
+ Write-Output ('U3_APK_SHA256='+$sum)
+ Write-Output 'U3_ARMV7_APK_STAGED_NOT_INSTALLED'
+
 } catch {
  Write-Output ('U2_FAILED_STAGE='+$stage)
  throw
