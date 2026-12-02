@@ -1,18 +1,18 @@
 {
   "schema": "TTV-FLOW3-DUAL-TV-V1",
-  "omp_pin": "52ab2df11bc54749ad7ad3d8771e2f0ce1f9550f",
+  "omp_pin": "92e3122880b9b7c0dd16224e001a03e837996393",
   "p3_source_pin": "a6bd7882054b2d942809502c34c25c5b9c682cd1",
   "upstream_blobs": {
-    "src/launchActions.ts": "b79d57ed2de95121cc587f1d3cd32814af4c27dc",
-    "src/platform/androidRemote.ts": "154a4547bce5a16aab2dc2d19f749211a01e7fc9",
-    "src/ui/nav.ts": "49a7b62ab9f74d896fcc7e1a4cd11ad7584fbbed",
-    "src/app.tsx": "cc5dec038a87500c909c8785f5cd7124f32fe62c",
-    "src/screens/NativePlayer.tsx": "b97bd31a268499917e67789f679c44ccfe945234",
-    "src/player/nativePlayer.ts": "3e5a69c47e68298135d88d902d2121292dee4bbd",
-    "android/app/src/main/java/com/spacesarmat/omp/player/NativePlayer.kt": "2b3a6ddb3a573849e860a734e4ec9c6505a20740",
-    "android/app/src/main/java/com/spacesarmat/omp/player/PlayerActivity.kt": "8cb9598156b396ef49723275a7a847e75b7a36dd",
-    "tests/launchActions.test.ts": "7bb93e2d59510a13f624ca265dc496f6f74edb6d",
-    "tests/ui/nativePlayer.test.tsx": "c4761d293f055951474dde5acf57107766d39680",
+    "src/launchActions.ts": "35b3bfd413664315671f2648a2ea64b33f7e7d1f",
+    "src/platform/androidRemote.ts": "5a10e46020e16ff66ee62430d67e3e4f12cfe6e2",
+    "src/ui/nav.ts": "73544671bc6ff3345931c3a44738842884097df3",
+    "src/app.tsx": "b902bfdd6cf0aba4fdd016411f7a4fe215addebc",
+    "src/screens/NativePlayer.tsx": "9ad8528d4cc3aea801ef8a0e1353e9e99a10b3dd",
+    "src/player/nativePlayer.ts": "234e1363feb7c7c887eeff29c4e90bd75a6cd7db",
+    "android/app/src/main/java/com/spacesarmat/omp/player/NativePlayer.kt": "1c8952e787f53f38ca7aee8e859f7337138fd67a",
+    "android/app/src/main/java/com/spacesarmat/omp/player/PlayerActivity.kt": "a65170eb9da4f754c68a1076a73c60793474c0ce",
+    "tests/launchActions.test.ts": "7868a17c2854320b02c77d026fff899e0d4eb373",
+    "tests/ui/nativePlayer.test.tsx": "53cb6b846024abb4075c06a88817fe51b6b9542b",
     "android/app/src/test/java/com/spacesarmat/omp/player/EngineChooserTest.kt": "d115a94cbd261d4c168a3cc096ef866c73fb0ae8"
   },
   "p3_patcher_blob": "557b2f22b6146aac38de747331aaf9776657769c",
@@ -35,8 +35,16 @@
         "    const from = a.from;\n    // Only the authenticated Android remote ingress grants this intent.\n    const token = pairedRemote === true && raw && typeof raw === 'object' && !Array.isArray(raw)\n      ? (raw as Record<string, unknown>).flow3Vietsub : undefined;\n    const flow3Vietsub = typeof token === 'string' && /^[a-f0-9]{32}$/.test(token) ? token : undefined;\n    const originRoute = currentRoute.value;\n    const originStack = routeStack.value;"
       ],
       [
-        "          openPlayer(from ? { name: 'player', queue, index, startAt, from } : { name: 'player', queue, index, startAt });",
-        "          // A later local navigation wins; do not apply a delayed intent to another play.\n          if (flow3Vietsub && (currentRoute.value !== originRoute || routeStack.value !== originStack ||\n              sequence !== launchSequence || client.value !== c)) { resumeOnboarding(); return; }\n          if (flow3Vietsub && queue[index].hash?.toLowerCase() !== hash) { resumeOnboarding(); return; }\n          openPlayer({ name: 'player', queue, index, startAt,\n            ...(from ? { from } : {}), ...(flow3Vietsub ? { flow3Vietsub } : {}) });"
+        "            const route: { name: 'player'; queue: typeof queue; index: number; startAt?: number; from?: string; seasonNext?: boolean } = {",
+        "            const route: { name: 'player'; queue: typeof queue; index: number; startAt?: number; from?: string; seasonNext?: boolean; flow3Vietsub?: string } = {"
+      ],
+      [
+        "          const open = () => {",
+        "          const open = () => {\n            // A later local navigation or launch wins, including during cache preparation.\n            if (flow3Vietsub && (currentRoute.value !== originRoute || routeStack.value !== originStack ||\n                sequence !== launchSequence || client.value !== c)) { resumeOnboarding(); return; }"
+      ],
+      [
+        "            openPlayer(route);",
+        "            if (flow3Vietsub && queue[index].hash?.toLowerCase() !== hash) { resumeOnboarding(); return; }\n            if (flow3Vietsub) route.flow3Vietsub = flow3Vietsub;\n            openPlayer(route);"
       ]
     ],
     "src/platform/androidRemote.ts": [
@@ -47,24 +55,24 @@
     ],
     "src/ui/nav.ts": [
       [
-        "startAt?: number; from?: string }",
-        "startAt?: number; from?: string; flow3Vietsub?: string }"
+        "startAt?: number; from?: string; seasonNext?: boolean }",
+        "startAt?: number; from?: string; seasonNext?: boolean; flow3Vietsub?: string }"
       ]
     ],
     "src/app.tsx": [
       [
-        "<NativePlayerScreen queue={r.queue} index={r.index} startAt={r.startAt} from={r.from} />",
-        "<NativePlayerScreen queue={r.queue} index={r.index} startAt={r.startAt} from={r.from} flow3Vietsub={r.flow3Vietsub} />"
+        "<NativePlayerScreen queue={r.queue} index={r.index} startAt={r.startAt} from={r.from} seasonNext={r.seasonNext} />",
+        "<NativePlayerScreen queue={r.queue} index={r.index} startAt={r.startAt} from={r.from} seasonNext={r.seasonNext} flow3Vietsub={r.flow3Vietsub} />"
       ]
     ],
     "src/screens/NativePlayer.tsx": [
       [
-        "  from?: string;\n}",
-        "  from?: string;\n  flow3Vietsub?: string;\n}"
+        "  seasonNext?: boolean;\n}",
+        "  seasonNext?: boolean;\n  flow3Vietsub?: string;\n}"
       ],
       [
-        "export function NativePlayerScreen({ queue, index, startAt, from }: Props)",
-        "export function NativePlayerScreen({ queue, index, startAt, from, flow3Vietsub }: Props)"
+        "export function NativePlayerScreen({ queue, index, startAt, from, seasonNext }: Props)",
+        "export function NativePlayerScreen({ queue, index, startAt, from, seasonNext, flow3Vietsub }: Props)"
       ],
       [
         "        engine: engineFor(s.playerEngine, queue[index].hash ? getTrackPref(queue[index].hash!) : null),",
