@@ -93,6 +93,27 @@ try{
    if($LASTEXITCODE -ne 0){throw 'U3_ANDROID_SYNC_FAILED'}
  }finally{Pop-Location}
  $stage='U3_GRADLE'
+
+ # Upstream's Linux executable name is not available on this Windows runner.
+ # Resolve the exact existing interpreter already used by the overlays; no global PATH or installation change.
+ $pythonExe=(& py -3 -I -B -c 'import sys; print(sys.executable)'|Out-String).Trim()
+ if($LASTEXITCODE -ne 0 -or ![IO.Path]::IsPathFullyQualified($pythonExe) -or !(Test-Path -LiteralPath $pythonExe -PathType Leaf)){throw 'U3_PYTHON_EXECUTABLE_UNAVAILABLE'}
+ & $pythonExe -I -B -c 'import sys; assert sys.version_info.major == 3'
+ if($LASTEXITCODE -ne 0){throw 'U3_PYTHON_PROBE_FAILED'}
+ $subRoot=Join-Path $omp 'android/vendor/2160player'
+ $gradleFile=Join-Path $subRoot 'player-core/build.gradle.kts'
+ $blob=(& git -C $subRoot hash-object -- player-core/build.gradle.kts|Out-String).Trim()
+ if($LASTEXITCODE -ne 0 -or $blob -cne '6ca5092503a170f9564e8d59669bc18262db9875'){throw 'U3_NEXTLIB_GRADLE_SOURCE_DRIFT'}
+ $gradleText=[IO.File]::ReadAllText($gradleFile)
+ $oldCall='val cmd = listOf("python3", scriptFile.asFile.absolutePath, aarFile.absolutePath, out.absolutePath)'
+ if($gradleText.IndexOf($oldCall,[StringComparison]::Ordinal) -lt 0 -or $gradleText.IndexOf($oldCall,[StringComparison]::Ordinal) -ne $gradleText.LastIndexOf($oldCall,[StringComparison]::Ordinal)){throw 'U3_NEXTLIB_PYTHON_ANCHOR_DRIFT'}
+ # Kotlin accepts forward-slash Windows absolute paths. Escape quote and dollar in Kotlin string literals.
+ $kotlinPython=$pythonExe.Replace('\','/').Replace('"','\"').Replace('$','\$')
+ $newCall='val cmd = listOf("'+$kotlinPython+'", scriptFile.asFile.absolutePath, aarFile.absolutePath, out.absolutePath)'
+ [IO.File]::WriteAllText($gradleFile,$gradleText.Replace($oldCall,$newCall),[Text.UTF8Encoding]::new($false))
+ & git -C $subRoot diff --check
+ if($LASTEXITCODE -ne 0){throw 'U3_NEXTLIB_DIFF_CHECK_FAILED'}
+ Write-Output 'U3_NEXTLIB_WINDOWS_PYTHON_BOUND'
  $initScript=Join-Path $dir 'test-log.init.gradle'
  @'
  allprojects {
