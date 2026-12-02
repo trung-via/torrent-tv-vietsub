@@ -4,7 +4,7 @@ $ErrorActionPreference='Stop'
 if($env:GITHUB_ACTIONS -eq 'true' -or -not [Environment]::UserInteractive){throw 'OWNER_CONTEXT_REQUIRED'}
 $spool=Join-Path $env:ProgramData 'TorrentTVVietsub\LaptopHostOps'
 $rq=Get-Content -LiteralPath (Join-Path $spool 'Requests\request.json') -Raw|ConvertFrom-Json
-if($rq.nonce -cnotmatch '^[a-f0-9]{32}$' -or $rq.operation -cne 'owner-u5-p4-source-audit'){throw 'U5_AUDIT_REQUEST_INVALID'}
+if($rq.schema -cne 'TTV-LAPTOP-HOSTOPS-REQUEST-V1' -or $rq.nonce -cnotmatch '^[a-f0-9]{32}$' -or $rq.source_commit -cnotmatch '^[a-f0-9]{40}$' -or $rq.manifest_path -cne 'hostops/laptop-ops/manifests/current.json' -or $rq.manifest_sha256 -cnotmatch '^[a-f0-9]{64}$'){throw 'U5_AUDIT_REQUEST_INVALID'}
 $py=@'
 import os,sys,pathlib,json,hashlib,re,ast,datetime
 root=pathlib.Path(os.environ["LOCALAPPDATA"])/"TorrentTVVietsub"/"OwnerBridge"
