@@ -527,7 +527,7 @@ for ($i=0; $i -lt $waitSeconds; $i++) {
             }
         }
     }
-    if ($receipt.operation -cin @('owner-breeder-handoff-audit','owner-e2-existing-receipt','owner-e2-metadata-sync','report-bridge-clayface','clayface-handoff-audit','owner-agy-movie','owner-odyssey-en-stage-1124','owner-p3-gate-readonly-1124','agy-odyssey-trained-search-1124','agy-trained-search-readout-1124','agy-odyssey-direct-test-c-1124','agy-neon-indexed-search-1124','agy-neon-indexed-readout-1124','agy-spiderman-model-compare-1124','agy-spiderman-browser-readout-1124','agy-hydrogen-tooltrace-1124','opensubtitles-spiderman-http-control-1124','agy-browser-native-preflight-1124','agy-native-browser-interactive-1124','agy-native-browser-readout-1124','owner-g21-r4-reconcile','owner-g21-r4-acceptance','owner-g21-r5-acceptance','owner-g2-sintel-library-once','owner-g2-speed-first-bunny','owner-g2-deploy-readout','owner-g2-deploy-delta','owner-g2-start-applied','owner-g2-production-once','owner-g2-production-readout','owner-g2-production-resume','owner-g2-finalize','owner-g2-finalize-reconcile','owner-g2-finalize-chain','owner-flow3-overlay-readout','owner-flow3-overlay-apply','owner-flow3-overlay-resume','owner-flow3-dual-preflight','owner-flow3-dual-apply','owner-flow3-agy-metadata-once','owner-flow3-agy-denial-readout','owner-flow3-agy-r2-replay','owner-flow3-agy-context','owner-flow3-denial-marker-reconcile','owner-flow3-post-human-verification','owner-flow3-g2-marker-repair','owner-flow3-training-audit','owner-g21-r4-readout','agy-native-browser-srt-qa-1124','agy-browser-headless-control-1124','agy-browser-headless-restore-1124')) {
+    if ($receipt.operation -cin @('owner-breeder-handoff-resume','owner-breeder-handoff-audit','owner-e2-existing-receipt','owner-e2-metadata-sync','report-bridge-clayface','clayface-handoff-audit','owner-agy-movie','owner-odyssey-en-stage-1124','owner-p3-gate-readonly-1124','agy-odyssey-trained-search-1124','agy-trained-search-readout-1124','agy-odyssey-direct-test-c-1124','agy-neon-indexed-search-1124','agy-neon-indexed-readout-1124','agy-spiderman-model-compare-1124','agy-spiderman-browser-readout-1124','agy-hydrogen-tooltrace-1124','opensubtitles-spiderman-http-control-1124','agy-browser-native-preflight-1124','agy-native-browser-interactive-1124','agy-native-browser-readout-1124','owner-g21-r4-reconcile','owner-g21-r4-acceptance','owner-g21-r5-acceptance','owner-g2-sintel-library-once','owner-g2-speed-first-bunny','owner-g2-deploy-readout','owner-g2-deploy-delta','owner-g2-start-applied','owner-g2-production-once','owner-g2-production-readout','owner-g2-production-resume','owner-g2-finalize','owner-g2-finalize-reconcile','owner-g2-finalize-chain','owner-flow3-overlay-readout','owner-flow3-overlay-apply','owner-flow3-overlay-resume','owner-flow3-dual-preflight','owner-flow3-dual-apply','owner-flow3-agy-metadata-once','owner-flow3-agy-denial-readout','owner-flow3-agy-r2-replay','owner-flow3-agy-context','owner-flow3-denial-marker-reconcile','owner-flow3-post-human-verification','owner-flow3-g2-marker-repair','owner-flow3-training-audit','owner-g21-r4-readout','agy-native-browser-srt-qa-1124','agy-browser-headless-control-1124','agy-browser-headless-restore-1124')) {
         $file = Join-Path $outbox ('odyssey-stage-' + $nonce + '.json')
         if (Test-Path -LiteralPath $file -PathType Leaf) {
             $item = Get-Item -LiteralPath $file -Force
@@ -856,7 +856,8 @@ for ($i=0; $i -lt $waitSeconds; $i++) {
     }
     Write-Output 'HOSTOPS_OWNER_OPS=SUCCESS_OWNER_PRIVATE_LOG'
     Write-Output ('HOSTOPS_OWNER_OPS_OPERATION=' + $receipt.operation)
-    if ($movieIngress -and $movieMode -ceq 'play' -and $receipt.operation -ceq 'owner-agy-movie') {
+    if (($movieIngress -and $movieMode -ceq 'play' -and $receipt.operation -ceq 'owner-agy-movie') -or $receipt.operation -ceq 'owner-breeder-handoff-resume') {
+        $playRequestId=if($receipt.operation -ceq 'owner-breeder-handoff-resume'){([UInt64]7348333373).ToString('x32')}else{$nonce}
         $stagePath=Join-Path $outbox ('odyssey-stage-'+$nonce+'.json')
         $v=Get-Content -LiteralPath $stagePath -Raw|ConvertFrom-Json
         if($receipt.result -cne 'SUCCESS' -or $v.schema -cne 'TTV-ODYSSEY-STAGE-V1' -or $v.nonce -cne $nonce -or $v.reason -cne 'E2_PLAY_LIBRARY_READY'){
@@ -867,7 +868,7 @@ for ($i=0; $i -lt $waitSeconds; $i++) {
         if ((& git rev-parse 'HEAD:poc/p2-source/owner_movie_play.ps1').Trim() -cne '14a9639a3c1988d392bd53064f5a13dcc0a32e9c'){throw 'G2_PLAY_SOURCE_DRIFT'}
         & git diff --quiet HEAD -- 'poc/p2-source/owner_movie_play.ps1'
         if($LASTEXITCODE -ne 0){throw 'G2_PLAY_SOURCE_DRIFT'}
-        & pwsh -NoLogo -NoProfile -NonInteractive -File $play -RequestId $nonce -EnableVietsub
+        & pwsh -NoLogo -NoProfile -NonInteractive -File $play -RequestId $playRequestId -EnableVietsub
         if($LASTEXITCODE -ne 0){throw 'G2_PLAY_HOLD_NO_REPLAY'}
         return
     }
