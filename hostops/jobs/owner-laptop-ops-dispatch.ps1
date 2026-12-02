@@ -825,6 +825,16 @@ for ($i=0; $i -lt $waitSeconds; $i++) {
         Write-Output ('RB_OWNER_STATE='+$v.state)
         Write-Output ('RB_OWNER_REASON='+$v.reason)
     }
+    if ($receipt.operation -ceq 'owner-breeder-en-resume') {
+        $file=Join-Path $outbox ('breeder-en-resume-'+$nonce+'.json')
+        $item=Get-Item -LiteralPath $file -ErrorAction Stop
+        if($item.Length -le 0 -or $item.Length -gt 512 -or ($item.Attributes -band [IO.FileAttributes]::ReparsePoint)){throw 'BREEDER_RESUME_RECEIPT_INVALID'}
+        $v=Get-Content -LiteralPath $file -Raw | ConvertFrom-Json
+        if($v.schema -cne 'TTV-BREEDER-EN-RESUME-V1' -or $v.nonce -cne $nonce -or $v.status -cnotmatch '^[A-Z0-9_]{1,100}$' -or $v.requeued -isnot [bool] -or $v.owner_ready -isnot [bool]){throw 'BREEDER_RESUME_RECEIPT_INVALID'}
+        Write-Output ('BREEDER_EN_RESUME='+$v.status)
+        Write-Output ('BREEDER_EN_EVENT_REQUEUED='+$v.requeued)
+        Write-Output ('BREEDER_EN_OWNER_READY='+$v.owner_ready)
+    }
     if ($receipt.operation -ceq 'owner-u5-p4-source-audit') {
         $f=Join-Path $outbox ('u5-p4-source-'+$nonce+'.json')
         $item=Get-Item -LiteralPath $f -Force
