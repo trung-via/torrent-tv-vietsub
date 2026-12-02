@@ -828,7 +828,7 @@ for ($i=0; $i -lt $waitSeconds; $i++) {
     if ($receipt.operation -ceq 'owner-u5-p4-source-audit') {
         $f=Join-Path $outbox ('u5-p4-source-'+$nonce+'.json')
         $item=Get-Item -LiteralPath $f -Force
-        if($item.Length -le 0 -or $item.Length -gt 2048 -or ($item.Attributes -band [IO.FileAttributes]::ReparsePoint)){throw 'U5_AUDIT_RECEIPT_INVALID'}
+        if($item.Length -le 0 -or $item.Length -gt 4096 -or ($item.Attributes -band [IO.FileAttributes]::ReparsePoint)){throw 'U5_AUDIT_RECEIPT_INVALID'}
         $v=Get-Content -LiteralPath $f -Raw|ConvertFrom-Json
         if($v.schema -cne 'TTV-U5-P4-SOURCE-AUDIT-V1' -or $v.nonce -cne $nonce -or $v.event -cnotin @('UNVERIFIED','UNIQUE','MISSING','AMBIGUOUS') -or $v.p2 -cnotin @('UNVERIFIED','DONE','PENDING','BLOCKED','REVIEW') -or $v.en -cnotin @('UNVERIFIED','CACHE','ACQUIRED_OR_STAGED','LOCAL','SIDECAR') -or $v.log -cnotin @('UNVERIFIED','BOUND_NONOVERLAP','BOUND_CONCURRENT','MISSING_OR_AMBIGUOUS')){throw 'U5_AUDIT_RECEIPT_SCOPE'}
         foreach($field in @('activation','feed','registry','bridge')){
@@ -843,6 +843,27 @@ for ($i=0; $i -lt $waitSeconds; $i++) {
                 Write-Output ('U5_P4_'+$field.ToUpperInvariant()+'='+[long]$v.$field)
             }
             Write-Output ('U5_P4_REASON='+$v.reason)
+        }
+        if($v.PSObject.Properties['cold_frames']){
+            foreach($frame in @($v.cold_frames)){
+                if($frame -cnotmatch '^[A-Za-z0-9_]{1,64}\.py:[0-9]{1,6}:[A-Za-z0-9_]{1,64}$'){throw 'U5_COLD_FRAME_INVALID'}
+                Write-Output ('U5_COLD_FRAME='+$frame)
+            }
+            foreach($field in @('cold_type','cold_code')){
+                if($v.$field -cnotmatch '^[A-Za-z0-9_]{1,100}$'){throw 'U5_COLD_CODE_INVALID'}
+                Write-Output ('U5_'+$field.ToUpperInvariant()+'='+$v.$field)
+            }
+            Write-Output ('U5_NATIVE_COUNT='+[int]$v.native_count)
+            if($v.native_count -eq 1){
+                foreach($field in @('native_artifact','native_evidence','native_verified','native_index')){
+                    if($v.$field -notin @(0,1)){throw 'U5_NATIVE_FLAG_INVALID'}
+                    Write-Output ('U5_'+$field.ToUpperInvariant()+'='+[int]$v.$field)
+                }
+                foreach($field in @('native_status','native_reason')){
+                    if($v.$field -cnotmatch '^[A-Z0-9_]{1,100}$'){throw 'U5_NATIVE_CODE_INVALID'}
+                    Write-Output ('U5_'+$field.ToUpperInvariant()+'='+$v.$field)
+                }
+            }
         }
         if($v.PSObject.Properties['cold_counts']){
             if($v.cold_reason -cnotmatch '^[A-Z0-9_]{1,100}$'){throw 'U5_COLD_REASON_INVALID'}
