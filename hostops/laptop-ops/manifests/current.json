@@ -1,9 +1,9 @@
 {
   "schema": "TTV-LAPTOP-HOSTOPS-OPERATION-V1",
-  "operation": "owner-source-inventory-readonly",
+  "operation": "clayface-handoff-audit",
   "category": "diagnostics",
   "risk": "ROUTINE",
-  "script_path": "hostops/laptop-ops/operations/owner-source-inventory-readonly.ps1",
-  "script_sha256": "5eb9bb03d85b67c9a07ef51c2f23fde0855a49bd23a5a8fb98e285bcf403c14f",
+  "script_path": "hostops/laptop-ops/operations/clayface-handoff-audit.ps1",
+  "script_sha256": "c093f1ac899e683212db69081307dabcfd967071b4a7c86614296f8388488e23",
   "arguments": []
 }
