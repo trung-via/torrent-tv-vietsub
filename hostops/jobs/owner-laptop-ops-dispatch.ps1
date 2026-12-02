@@ -879,6 +879,11 @@ for ($i=0; $i -lt $waitSeconds; $i++) {
                 }
             }
         }
+        if($v.PSObject.Properties['year_fix_reason']){
+            if($v.year_fix_reason -cnotmatch '^[A-Z0-9_]{1,100}$' -or $v.year_fix_shape -cnotmatch '^[A-Za-z0-9 :()\[\],.\-_|]{1,100}$'){throw 'U5_YEAR_FIX_DETAIL_INVALID'}
+            Write-Output ('U5_YEAR_FIX_REASON='+$v.year_fix_reason)
+            Write-Output ('U5_YEAR_FIX_SHAPE='+$v.year_fix_shape)
+        }
         if($v.PSObject.Properties['year_fix_baseline']){
             if($v.year_fix_module -cnotmatch '^(MISSING|[a-f0-9]{40})$'){throw 'U5_YEAR_FIX_MODULE_INVALID'}
             Write-Output ('U5_YEAR_FIX_MODULE='+$v.year_fix_module)
