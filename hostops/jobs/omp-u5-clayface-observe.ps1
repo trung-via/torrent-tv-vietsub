@@ -9,10 +9,20 @@ $pkg='com.spacesarmat.omp.test'
 $receipt=Join-Path $env:ProgramData ('TorrentTVVietsub\LaptopHostOps\Receipts\g2-'+$rid+'.library.json')
 $marker=Join-Path $env:LOCALAPPDATA ('TorrentTVVietsub\G23\g23-'+$rid+'-launch-attempt.json')
 $r=Get-Content -LiteralPath $receipt -Raw|ConvertFrom-Json
-$m=Get-Content -LiteralPath $marker -Raw|ConvertFrom-Json
+$raw=Get-Content -LiteralPath $marker -Raw
+$m=$raw|ConvertFrom-Json -DateKind String
+# Reproduce old conversion in memory only; do not rewrite the original receipt.
+$legacy=$raw|ConvertFrom-Json
+Write-Output ('U5_OBSERVE_LEGACY_TIMESTAMP_TYPE='+$legacy.utc.GetType().Name)
+Write-Output ('U5_OBSERVE_LEGACY_PARSED_UTC='+[DateTimeOffset]::Parse([string]$legacy.utc).ToUniversalTime().ToString('o'))
 if($r.schema -cne 'TTV-G2-LIBRARY-RECEIPT-V1' -or $r.status -cne 'LIBRARY_READY' -or $r.request_id -cne $rid -or $m.attempt -cne $rid -or $m.library_request_id -cne $rid -or $m.hash -cne $r.torrent_hash -or $m.file -ne $r.file_id){throw 'U5_OBSERVE_RECEIPT_MISMATCH'}
 Write-Output 'U5_OBSERVE_ORIGINAL_ATTEMPT_BOUND=YES'
-$start=[DateTimeOffset]::Parse([string]$m.utc).ToUnixTimeSeconds()
+$parsed=[DateTimeOffset]::ParseExact([string]$m.utc,'o',[Globalization.CultureInfo]::InvariantCulture,[Globalization.DateTimeStyles]::None)
+$start=$parsed.ToUnixTimeSeconds()
+$runStart=[DateTimeOffset]::Parse('2026-12-02T03:48:56Z',[Globalization.CultureInfo]::InvariantCulture).ToUnixTimeSeconds()
+$runAck=[DateTimeOffset]::Parse('2026-12-02T03:49:17Z',[Globalization.CultureInfo]::InvariantCulture).ToUnixTimeSeconds()
+Write-Output ('U5_OBSERVE_MARKER_WITHIN_ORIGINAL_RUN='+($start -ge $runStart -and $start -le $runAck))
+if($start -lt $runStart -or $start -gt $runAck){throw 'U5_OBSERVE_ORIGINAL_TIME_UNRESOLVED'}
 Write-Output ('U5_OBSERVE_ATTEMPT_UTC='+[DateTimeOffset]::FromUnixTimeSeconds($start).ToString('o'))
 $adb='C:\TOOL\Android-SDK\platform-tools\adb.exe'
 $d=@(& $adb devices 2>$null)
@@ -35,13 +45,28 @@ if($LASTEXITCODE -eq 0){
  $key=[regex]::Escape('name="'+$rid+'"')
  Write-Output ('U5_OBSERVE_EXACT_INTENT_CONSUMED='+[bool]($xml -match $key))
 }else{Write-Output 'U5_OBSERVE_INTENT_PREF_UNAVAILABLE'}
+# Compare clocks now; a current match alone cannot establish historical clock stability.
+$tvEpoch=((& $adb -s $s shell date +%s 2>$null)|Out-String).Trim()
+$now=[DateTimeOffset]::UtcNow.ToUnixTimeSeconds()
+if($LASTEXITCODE -eq 0 -and $tvEpoch -match '^\d{10}$'){
+ Write-Output ('U5_OBSERVE_CURRENT_TV_CLOCK_DELTA_SECONDS='+([long]$tvEpoch-$now))
+}else{Write-Output 'U5_OBSERVE_TV_CLOCK_UNVERIFIED'}
 # Filter exact known markers by epoch, not an arbitrary tail or raw log text.
 $logs=@(& $adb -s $s logcat -d -v epoch -s 'TorrentTV-Vietsub:I' 2>$null)
 if($LASTEXITCODE -eq 0){
  $recent=@($logs|Where-Object{$_ -match '^\s*(\d{10})(?:\.\d+)?\s' -and [long]$Matches[1] -ge $start})
  Write-Output ('U5_OBSERVE_RETAINED_MARKERS_SINCE_ATTEMPT='+$recent.Count)
  foreach($tag in @('P4_TV_ACTIVATE_NOT_READY','P4_TV_SESSION_ACCEPTED','P4_TV_OFFER_RECEIVED_UNVERIFIED','P4_TV_OVERLAY_INSTALLED','P4_TV_SAVED_OVERLAY_RESTORED')){
-  Write-Output ('U5_OBSERVE_'+$tag+'_COUNT='+@($recent|Where-Object{$_ -match ('\b'+$tag+'\b')}).Count)
+  $epochs=@($recent|Where-Object{$_ -match ('\b'+$tag+'\b')}|ForEach-Object{if($_ -match '^\s*(\d{10})(?:\.\d+)?\s'){[long]$Matches[1]}})
+  Write-Output ('U5_OBSERVE_'+$tag+'_COUNT='+$epochs.Count)
+  if($epochs.Count){
+   Write-Output ('U5_OBSERVE_'+$tag+'_FIRST_AFTER_LAUNCH_SECONDS='+($epochs[0]-$start))
+   Write-Output ('U5_OBSERVE_'+$tag+'_LAST_AFTER_LAUNCH_SECONDS='+($epochs[-1]-$start))
+   if($epochs.Count -gt 1){
+    $intervals=@(for($i=1;$i -lt $epochs.Count;$i++){$epochs[$i]-$epochs[$i-1]})
+    Write-Output ('U5_OBSERVE_'+$tag+'_INTERVAL_5_TO_8_SECONDS_COUNT='+@($intervals|Where-Object{$_ -ge 5 -and $_ -le 8}).Count)
+   }
+  }
  }
 }else{Write-Output 'U5_OBSERVE_LOGCAT_UNAVAILABLE'}
 try{
