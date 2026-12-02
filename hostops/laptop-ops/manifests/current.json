@@ -1,9 +1,9 @@
 {
   "schema": "TTV-LAPTOP-HOSTOPS-OPERATION-V1",
-  "operation": "owner-u5-p4-source-audit",
+  "operation": "owner-breeder-handoff-audit",
   "category": "diagnostics",
   "risk": "ROUTINE",
-  "script_path": "hostops/laptop-ops/operations/owner-u5-p4-source-audit.ps1",
-  "script_sha256": "9a9f96ba12a0a69573a880853f8606970e504980d6314df92d1479beaf97bf67",
+  "script_path": "hostops/laptop-ops/operations/owner-breeder-handoff-audit.ps1",
+  "script_sha256": "10b027798c7b6f912e4c29f35a7979339ca827d74d4829486e5ed6abcdcf419e",
   "arguments": []
 }
