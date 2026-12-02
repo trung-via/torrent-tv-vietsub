@@ -1781,7 +1781,7 @@ for ($i=0; $i -lt $waitSeconds; $i++) {
             }
         }
     }
-    if ($receipt.operation -cin @('owner-u5-p4-cursor-install', 'owner-p2-selector-178-install',
+    if ($receipt.operation -cin @('owner-g1-year-fix-install', 'owner-u5-p4-cursor-install', 'owner-p2-selector-178-install',
                                  'owner-p2-coverage-178-install')) {
         $summaryFile = Join-Path $outbox 'selector-install.json'
         if (Test-Path -LiteralPath $summaryFile -PathType Leaf) {
@@ -1790,7 +1790,7 @@ for ($i=0; $i -lt $waitSeconds; $i++) {
                 -not ($item.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
                 $summary = Get-Content -LiteralPath $summaryFile -Raw | ConvertFrom-Json
                 $expected = @('schema','nonce','result','installed_modules','owner')
-                $moduleCount = if ($receipt.operation -ceq 'owner-p2-coverage-178-install') { 1 } else { 2 }
+                $moduleCount = if ($receipt.operation -cin @('owner-g1-year-fix-install','owner-p2-coverage-178-install')) { 1 } else { 2 }
                 $codes = @('PREFLIGHT_PASS_NO_STOP','ALREADY_INSTALLED',
                     'INSTALLED_OWNER_READY','ROLLED_BACK_OWNER_READY',
                     'SELECTOR_PENDING_OWNER_EVENT','SELECTOR_P2_ACTIVE_OR_UNCERTAIN',
