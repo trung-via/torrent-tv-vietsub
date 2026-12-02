@@ -252,6 +252,51 @@ class PCActivationTests(unittest.TestCase):
         self.assertEqual(events,["P4_ACTIVATE_HTTP_200",
                                  "P4_REVISION_HTTP_204"])
 
+    def test_applied_cursor_only_suppresses_exact_current_offer(self):
+        from io import BytesIO
+        from progressive_handoff import ProgressiveSubtitleSession
+        reply = self.controller.activate(self.request())
+        sid = reply["session_id"]
+        feed = self.controller.feed_for(sid)
+        job = ProgressiveSubtitleSession(src(), "srt", MEDIA)
+        window = job.next_window()
+        rev = job.commit(window, {i: "Synthetic translated cue" for i in window.ids},
+                         expected_version=0, source_sha256=job.source_sha256,
+                         media_key=MEDIA)
+        feed.publish(rev)
+        cls = make_paired_handler(self.controller)
+        handler = object.__new__(cls)
+        responses = []
+        handler.send_response = responses.append
+        handler.send_error = responses.append
+        handler.send_header = lambda *_: None
+        handler.end_headers = lambda: None
+        handler.path = "/p4/revision/" + sid
+        secret = derive_session_secret(MASTER, sid, MEDIA, self.handoff.source_sha256)
+        def get(n, cursor=None, valid=True):
+            nonce = format(n, "032x")
+            handler.headers = {
+                "X-P4-Nonce": nonce,
+                "X-P4-Authorization": hmac.new(secret,
+                    ("TTV-P4-LAN-READ-V1\n" + sid + "\n" + nonce).encode("ascii"),
+                    hashlib.sha256).hexdigest() if valid else "0"*64,
+            }
+            if cursor is not None:
+                handler.headers["X-P4-Applied-Revision"] = cursor
+            handler.wfile = BytesIO()
+            handler.do_GET()
+            return responses[-1], handler.wfile.getvalue()
+        exact = f"{rev.version}:{rev.sha256}"
+        wire = feed.latest()
+        self.assertEqual(get(1), (200, wire))  # old clients and failed import
+        self.assertEqual(get(2, exact), (204, b""))
+        self.assertEqual(get(3, f"0:{rev.sha256}"), (200, wire))
+        self.assertEqual(get(4, f"{rev.version}:" + "f"*64), (200, wire))
+        self.assertEqual(get(5, "malformed"), (200, wire))
+        self.assertEqual(get(6, exact, False), (401, b""))
+        self.assertEqual(get(2, exact), (401, b""))  # nonce replay still rejected
+        self.assertEqual(get(7), (200, wire))  # no server-side sticky ACK
+
     def test_activation_403_emits_only_fixed_private_reason(self):
         from io import BytesIO
         events=[]

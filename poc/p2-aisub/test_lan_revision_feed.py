@@ -85,8 +85,13 @@ class SessionRevisionFeedTests(TestCase):
         wire=self.feed.latest()
         self.assertEqual(self.feed.publish(self.first),"DUPLICATE_NOOP")
         self.assertEqual(self.feed.latest(),wire)
+        first_cursor = f"{self.first.version}:{self.first.sha256}"
+        self.assertIsNone(self.feed.latest(first_cursor))
         self.assertEqual(self.feed.publish(self.second),"PUBLISHED")
         self.assertEqual(json.loads(self.feed.latest())["version"],2)
+        self.assertEqual(self.feed.latest(first_cursor), self.feed.latest())
+        self.assertIsNone(self.feed.latest(f"{self.second.version}:{self.second.sha256}"))
+        self.assertIsNotNone(self.feed.latest())
         with self.assertRaisesRegex(ValueError,"STALE_VERSION"):
             self.feed.publish(self.first)
         fake=replace(self.second,payload=b"fake",sha256=hashlib.sha256(b"fake").hexdigest())
