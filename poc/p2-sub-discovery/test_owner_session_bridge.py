@@ -632,15 +632,20 @@ class OwnerSessionBridgeTests(unittest.TestCase):
         event_started = threading.Event()
         tick_during_event = threading.Event()
 
-        class EndSyntheticJob(Exception):
+        class EndSyntheticJob(BaseException):
+            # Test-only stop must escape the runtime's recoverable poll handler.
             pass
 
         def long_running_event(**_kwargs):
             event_started.set()
-            self.assertTrue(tick_during_event.wait(timeout=3),
-                            "Owner health ticker did not run during P2")
-            self.assertEqual(read_owner_agent_health(owner_root=self.root),
-                             "READY")
+            try:
+                self.assertTrue(tick_during_event.wait(timeout=3),
+                                "Owner health ticker did not run during P2")
+                self.assertEqual(read_owner_agent_health(owner_root=self.root),
+                                 "READY")
+            except Exception as exc:
+                # Preserve failed assertions instead of letting the poll loop retry.
+                raise EndSyntheticJob() from exc
             raise EndSyntheticJob()
 
         def observe_tick(state):
@@ -652,15 +657,18 @@ class OwnerSessionBridgeTests(unittest.TestCase):
                               {"CI": "false", "GITHUB_ACTIONS": "false"}),
               mock.patch("automatic_vietsub_flow.build_owner_auto_flow",
                          return_value=type("Flow", (), {})()),
+              mock.patch("owner_session_bridge.consume_inert_runner_wakes"),
               mock.patch("owner_session_bridge.poll_private_events",
                          side_effect=long_running_event),
               mock.patch("owner_session_bridge._HEALTH_TICK_SECONDS", 0.03)):
-            with self.assertRaises(EndSyntheticJob):
+            with self.assertRaises(EndSyntheticJob) as stopped:
                 run_owner_agent(
                     private_root=self.root, cache_root=self.root / "cache",
                     state_root=self.root / "state", interval_seconds=0.5,
                     emit=lambda _line: None,
                     diagnostic_tick=observe_tick)
+        if stopped.exception.__cause__ is not None:
+            raise stopped.exception.__cause__
         self.assertTrue(tick_during_event.is_set())
         self.assertGreaterEqual(ready_ticks.count("READY"), 1)
         self.assertEqual(read_owner_agent_health(owner_root=self.root),
