@@ -844,6 +844,15 @@ for ($i=0; $i -lt $waitSeconds; $i++) {
             }
             Write-Output ('U5_P4_REASON='+$v.reason)
         }
+        if($v.PSObject.Properties['cold_counts']){
+            if($v.cold_reason -cnotmatch '^[A-Z0-9_]{1,100}$'){throw 'U5_COLD_REASON_INVALID'}
+            Write-Output ('U5_COLD_REASON='+$v.cold_reason)
+            Write-Output ('U5_COLD_LIVE='+[int][bool]$v.PSObject.Properties['cold_live'])
+            foreach($field in @('p2_start','p2_complete','blocked','transient','en_cache','final_reuse')){
+                if(!$v.cold_counts.PSObject.Properties[$field] -or $v.cold_counts.$field -isnot [ValueType] -or [long]$v.cold_counts.$field -lt 0 -or [long]$v.cold_counts.$field -gt 10000000){throw 'U5_COLD_COUNT_INVALID'}
+                Write-Output ('U5_COLD_'+$field.ToUpperInvariant()+'='+[long]$v.cold_counts.$field)
+            }
+        }
         if($v.PSObject.Properties['event_markers'] -and $v.PSObject.Properties['tail_markers']){
             foreach($scopeName in @('event','tail')){
                 $counts=$v.($scopeName+'_markers')
