@@ -257,6 +257,43 @@ try:
                                     out["release_timeline_ok"]=int(count>0 and obs["last_cue_ms"]<=(e["duration"]+2)*1000)
                                 except Exception:out["release_timeline_ok"]=0
                                 out["release_probe"]="COMPLETE"
+                                # Execute only the two changed functions from the pinned candidate in memory.
+                                out["year_fix_baseline"]="UNVERIFIED"
+                                out["year_fix_candidate"]="UNVERIFIED"
+                                out["year_fix_regression"]="UNVERIFIED"
+                                out["year_fix_module"]=blob(pathlib.Path(v.__file__))
+                                if out["year_fix_module"]=="0da4aa3449d717683c49f8da9e83e9376ca61c60":
+                                    proof=v.BrowserEvidence(media,e["duration"],e["fps"],tuple(e["outcomes"]),tuple(e["artifacts"]),raw,True)
+                                    try:
+                                        v.verify_evidence(v.BrowserRequest(media),proof)
+                                        out["year_fix_baseline"]="UNEXPECTED_PASS"
+                                    except v.AgyEnglishUnavailable as exc:
+                                        if str(exc)=="AGY_EN_MEDIA_RELEASE_MISMATCH":out["year_fix_baseline"]="EXPECTED_REJECTION"
+                                    if out["year_fix_baseline"]=="EXPECTED_REJECTION":
+                                        candidate="def _check_selected_movie(media, release, detail_texts=()):\n    \"\"\"AGY chooses the cut; Owner verifies film identity, not encoding similarity.\n\n    Unknown runtime/FPS are not synchronization proof. Explicit conflicts and\n    invalid SRT remain rejected by the separate timeline checks.\n    \"\"\"\n    target = preferred_media_release(media)\n    selected = parse_release(release)\n    if (not target.title or not selected.title\n            or target.title.removeprefix(\"the \") != selected.title.removeprefix(\"the \")):\n        raise AgyEnglishUnavailable(\"AGY_EN_MEDIA_RELEASE_MISMATCH\")\n    if target.year is None or selected.year == target.year:\n        return\n    if selected.year is not None:\n        raise AgyEnglishUnavailable(\"AGY_EN_MEDIA_RELEASE_MISMATCH\")\n    # Missing release year is not a conflict. Use only the already bound\n    # candidate detail's explicit movie title/year, never the requested year.\n    years = set()\n    for text in detail_texts:\n        for line in text.splitlines():\n            line = re.sub(r\"(?i)^\\s*(?:(?:movie\\s+)?(?:name|title)|movie)\\s*:\\s*\", \"\", line.strip())\n            match = re.match(r\"^(.+?)\\s*\\(?((?:19|20)\\d{2})\\)?(?=\\s|$|[.,:;|\\-])\", line)\n            if match and parse_release(match[1]).title.removeprefix(\"the \") == target.title.removeprefix(\"the \"):\n                years.add(int(match[2]))\n    if years != {target.year}:\n        raise AgyEnglishUnavailable(\"AGY_EN_MEDIA_RELEASE_MISMATCH\")\n\n\ndef verify_evidence(request: BrowserRequest, proof: BrowserEvidence) -> Asset:\n    if not isinstance(proof, BrowserEvidence) or proof.media != request.media:\n        raise AgyEnglishUnavailable(\"AGY_EN_MEDIA_BINDING_MISMATCH\")\n    if not _valid_probe(proof.duration_seconds, proof.fps):\n        raise AgyEnglishUnavailable(\"AGY_EN_VIDEO_PROBE_REQUIRED\")\n    if (proof.fresh_download_verified is not True\n            or not isinstance(proof.download_bytes, bytes)\n            or not 0 < len(proof.download_bytes) <= MAX_DOWNLOAD_BYTES\n            or len(proof.artifacts) != 1 or not isinstance(proof.artifacts[0], dict)):\n        raise AgyEnglishUnavailable(\"AGY_EN_ARTIFACT_UNVERIFIED\")\n    a = proof.artifacts[0]\n    if (a.get(\"sha256\") != hashlib.sha256(proof.download_bytes).hexdigest()\n            or a.get(\"bytes\") != len(proof.download_bytes)):\n        raise AgyEnglishUnavailable(\"AGY_EN_ARTIFACT_HASH_MISMATCH\")\n    try:\n        gate = filter_gate(proof.outcomes, proof.artifacts)\n    except (TypeError, ValueError, KeyError, AttributeError):\n        raise AgyEnglishUnavailable(\"AGY_EN_EVIDENCE_INVALID\") from None\n    if not gate[\"accepted\"] or not gate[\"chosen_release\"]:\n        raise AgyEnglishUnavailable(\"AGY_EN_\" + gate[\"reason\"]\n                                    if not gate[\"accepted\"] else \"AGY_EN_RELEASE_UNOBSERVED\")\n    # The selected candidate's observed download remains bound above.\n    # Encoding metadata (group/source/resolution/codec) is not a cut proof.\n    _check_selected_movie(request.media, gate[\"chosen_release\"], gate[\"chosen_detail_texts\"])\n    _check_selected_runtime(gate, proof.duration_seconds)\n    contents = _subtitle_bytes(proof.download_bytes)\n    try:\n        count = validate_timed_text(contents, \"srt\")\n    except SubtitleApiError:\n        raise AgyEnglishUnavailable(\"AGY_EN_ARTIFACT_TIMELINE_INVALID\") from None\n    # Reject impossible overrun (2s allowance for container rounding/outro).\n    # This sanity bound is not evidence of dialogue alignment or completeness.\n    observation = timeline_observation(contents, proof.duration_seconds)\n    if observation[\"last_cue_ms\"] > (proof.duration_seconds + 2) * 1000:\n        raise AgyEnglishUnavailable(\"AGY_EN_ARTIFACT_OVERRUN\")\n    # A valid SRT is not proof of exact playback synchronization.\n    return Asset(0, \"en\", \"srt\", contents, hashlib.sha256(contents).hexdigest(), count)\n\n\n"
+                                        exec(compile(candidate,"pinned-g1-year-fix","exec"),v.__dict__)
+                                        try:
+                                            asset=v.verify_evidence(v.BrowserRequest(media),proof)
+                                            out["year_fix_candidate"]="PASS" if asset.cues>0 else "UNVERIFIED"
+                                        except v.AgyEnglishUnavailable as exc:
+                                            out["year_fix_candidate"]="REJECTED"
+                                        dummy=Media("fixture","a"*40,0,"Example.Film.2017.1080p.mkv")
+                                        passed=0
+                                        for release,details,wanted in (
+                                            ("Example.Film.2017.1080p.srt",(),True),
+                                            ("Example.Film.1080p.srt",("Example Film (2017)",),True),
+                                            ("Example.Film.1080p.srt",("Movie title: Example Film 2017",),True),
+                                            ("Example.Film.1080p.srt",(),False),
+                                            ("Example.Film.1080p.srt",("Example Film (2018)",),False),
+                                            ("Example.Film.1080p.srt",("Example Film (2017)\\nExample Film (2018)",),False),
+                                            ("Different.Film.1080p.srt",("Example Film (2017)",),False),
+                                            ("Example.Film.2018.1080p.srt",("Example Film (2017)",),False)):
+                                            try:
+                                                v._check_selected_movie(dummy,release,details)
+                                                actual=True
+                                            except v.AgyEnglishUnavailable:actual=False
+                                            passed+=int(actual==wanted)
+                                        out["year_fix_regression"]="PASS" if passed==8 else "FAIL"
                             except Exception:
                                 out["release_probe"]="UNVERIFIED"
                 if not others:
