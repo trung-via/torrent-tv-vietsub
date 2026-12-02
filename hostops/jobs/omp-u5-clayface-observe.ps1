@@ -1,4 +1,4 @@
-# Observe existing U5 checkpoint on the updated APK after Owner reload; no replay, ADD, provider or TV mutation.
+# Observe the exact post-U5 playback attempt. No replay, ADD, provider or TV mutation.
 $ErrorActionPreference='Stop'
 $PSNativeCommandUseErrorActionPreference=$false
 Set-StrictMode -Version Latest
@@ -7,7 +7,8 @@ $rid='000000000000000000000001b378e23e'
 $expected='5d49df2e77f8144963bcadab744a3c5f61f1face0538110aacf5885adc44bf6a'
 $pkg='com.spacesarmat.omp.test'
 $receipt=Join-Path $env:ProgramData ('TorrentTVVietsub\LaptopHostOps\Receipts\g2-'+$rid+'.library.json')
-$marker=Join-Path $env:LOCALAPPDATA ('TorrentTVVietsub\G23\g23-'+$rid+'-launch-attempt.json')
+$playId=([UInt64]7344497177).ToString('x32')
+$marker=Join-Path $env:LOCALAPPDATA ('TorrentTVVietsub\G23\g23-'+$playId+'-launch-attempt.json')
 $r=Get-Content -LiteralPath $receipt -Raw|ConvertFrom-Json
 $raw=Get-Content -LiteralPath $marker -Raw
 $m=$raw|ConvertFrom-Json -DateKind String
@@ -15,18 +16,16 @@ $m=$raw|ConvertFrom-Json -DateKind String
 $legacy=$raw|ConvertFrom-Json
 Write-Output ('U5_OBSERVE_LEGACY_TIMESTAMP_TYPE='+$legacy.utc.GetType().Name)
 Write-Output ('U5_OBSERVE_LEGACY_PARSED_UTC='+[DateTimeOffset]::Parse([string]$legacy.utc).ToUniversalTime().ToString('o'))
-if($r.schema -cne 'TTV-G2-LIBRARY-RECEIPT-V1' -or $r.status -cne 'LIBRARY_READY' -or $r.request_id -cne $rid -or $m.attempt -cne $rid -or $m.library_request_id -cne $rid -or $m.hash -cne $r.torrent_hash -or $m.file -ne $r.file_id){throw 'U5_OBSERVE_RECEIPT_MISMATCH'}
+if($r.schema -cne 'TTV-G2-LIBRARY-RECEIPT-V1' -or $r.status -cne 'LIBRARY_READY' -or $r.request_id -cne $rid -or $m.attempt -cne $playId -or $m.library_request_id -cne $rid -or $m.hash -cne $r.torrent_hash -or $m.file -ne $r.file_id){throw 'U5_OBSERVE_RECEIPT_MISMATCH'}
 Write-Output 'U5_OBSERVE_ORIGINAL_ATTEMPT_BOUND=YES'
 $parsed=[DateTimeOffset]::ParseExact([string]$m.utc,'o',[Globalization.CultureInfo]::InvariantCulture,[Globalization.DateTimeStyles]::None)
 $start=$parsed.ToUnixTimeSeconds()
-$runStart=[DateTimeOffset]::Parse('2026-12-02T03:48:56Z',[Globalization.CultureInfo]::InvariantCulture).ToUnixTimeSeconds()
-$runAck=[DateTimeOffset]::Parse('2026-12-02T03:49:17Z',[Globalization.CultureInfo]::InvariantCulture).ToUnixTimeSeconds()
+$runStart=[DateTimeOffset]::Parse('2026-12-02T11:51:33Z',[Globalization.CultureInfo]::InvariantCulture).ToUnixTimeSeconds()
+$runAck=[DateTimeOffset]::Parse('2026-12-02T11:51:42Z',[Globalization.CultureInfo]::InvariantCulture).ToUnixTimeSeconds()
 Write-Output ('U5_OBSERVE_MARKER_WITHIN_ORIGINAL_RUN='+($start -ge $runStart -and $start -le $runAck))
 if($start -lt $runStart -or $start -gt $runAck){throw 'U5_OBSERVE_ORIGINAL_TIME_UNRESOLVED'}
 Write-Output ('U5_OBSERVE_ATTEMPT_UTC='+[DateTimeOffset]::FromUnixTimeSeconds($start).ToString('o'))
-# Only observations after the verified Owner restart may support the new deployment.
-$start=[DateTimeOffset]::Parse('2026-12-02T11:31:19Z').ToUnixTimeSeconds()
-Write-Output 'U5_OBSERVE_SCOPE=POST_OWNER_CURSOR_INSTALL'
+Write-Output 'U5_OBSERVE_SCOPE=EXACT_POST_U5_ATTEMPT_TIME'
 $adb='C:\TOOL\Android-SDK\platform-tools\adb.exe'
 $d=@(& $adb devices 2>$null)
 $a=@($d|Where-Object{$_ -match '^\S+\s+device(\s|$)'})
@@ -45,8 +44,8 @@ Write-Output ('U5_OBSERVE_PLAYER_FOREGROUND='+$fg)
 # Only presence of exact request key, never print private preference values.
 $xml=((& $adb -s $s shell run-as $pkg cat shared_prefs/ttv-flow3-vietsub-v1.xml 2>$null)|Out-String)
 if($LASTEXITCODE -eq 0){
- $key=[regex]::Escape('name="'+$rid+'"')
- Write-Output ('U5_OBSERVE_HISTORICAL_INTENT_CONSUMED='+[bool]($xml -match $key))
+ $key=[regex]::Escape('name="'+$playId+'"')
+ Write-Output ('U5_OBSERVE_TEST_INTENT_CONSUMED='+[bool]($xml -match $key))
 }else{Write-Output 'U5_OBSERVE_INTENT_PREF_UNAVAILABLE'}
 # Compare clocks now; a current match alone cannot establish historical clock stability.
 $tvEpoch=((& $adb -s $s shell date +%s 2>$null)|Out-String).Trim()
@@ -54,24 +53,41 @@ $now=[DateTimeOffset]::UtcNow.ToUnixTimeSeconds()
 if($LASTEXITCODE -eq 0 -and $tvEpoch -match '^\d{10}$'){
  Write-Output ('U5_OBSERVE_CURRENT_TV_CLOCK_DELTA_SECONDS='+([long]$tvEpoch-$now))
 }else{Write-Output 'U5_OBSERVE_TV_CLOCK_UNVERIFIED'}
-# Filter exact known markers by epoch, not an arbitrary tail or raw log text.
-$logs=@(& $adb -s $s logcat -d -v epoch -s 'TorrentTV-Vietsub:I' 2>$null)
+# Read retained logcat with explicit buffers and filter; never expose raw lines.
+$logs=@(& $adb -s $s logcat -b main -d -t 10000 -v epoch 'TorrentTV-Vietsub:I' '*:S' 2>$null)
 if($LASTEXITCODE -eq 0){
- $recent=@($logs|Where-Object{$_ -match '^\s*(\d{10})(?:\.\d+)?\s' -and [long]$Matches[1] -ge $start})
- Write-Output ('U5_OBSERVE_RETAINED_MARKERS_SINCE_OWNER_INSTALL='+$recent.Count)
+ $known=@($logs|Where-Object{$_ -match '\bP4_TV_(ACTIVATE_NOT_READY|SESSION_ACCEPTED|OFFER_RECEIVED_UNVERIFIED|OVERLAY_INSTALLED|SAVED_OVERLAY_RESTORED)\b'})
+ $parsed=@($known|Where-Object{$_ -match '^\s*(\d{10})(?:\.\d+)?\s'})
+ $recent=@($parsed|Where-Object{$_ -match '^\s*(\d{10})(?:\.\d+)?\s' -and [long]$Matches[1] -ge ($start-3)})
+ Write-Output ('U5_OBSERVE_RETAINED_KNOWN_MARKERS='+$known.Count)
+ Write-Output ('U5_OBSERVE_EPOCH_PARSED_MARKERS='+$parsed.Count)
  foreach($tag in @('P4_TV_ACTIVATE_NOT_READY','P4_TV_SESSION_ACCEPTED','P4_TV_OFFER_RECEIVED_UNVERIFIED','P4_TV_OVERLAY_INSTALLED','P4_TV_SAVED_OVERLAY_RESTORED')){
+  $all=@($known|Where-Object{$_ -match ('\b'+$tag+'\b')})
   $epochs=@($recent|Where-Object{$_ -match ('\b'+$tag+'\b')}|ForEach-Object{if($_ -match '^\s*(\d{10})(?:\.\d+)?\s'){[long]$Matches[1]}})
-  Write-Output ('U5_OBSERVE_'+$tag+'_COUNT='+$epochs.Count)
-  if($epochs.Count){
-   Write-Output ('U5_OBSERVE_'+$tag+'_FIRST_AFTER_OWNER_INSTALL_SECONDS='+($epochs[0]-$start))
-   Write-Output ('U5_OBSERVE_'+$tag+'_LAST_AFTER_OWNER_INSTALL_SECONDS='+($epochs[-1]-$start))
-   if($epochs.Count -gt 1){
-    $intervals=@(for($i=1;$i -lt $epochs.Count;$i++){$epochs[$i]-$epochs[$i-1]})
-    Write-Output ('U5_OBSERVE_'+$tag+'_INTERVAL_5_TO_8_SECONDS_COUNT='+@($intervals|Where-Object{$_ -ge 5 -and $_ -le 8}).Count)
-   }
-  }
+  Write-Output ('U5_OBSERVE_'+$tag+'_RETAINED_COUNT='+$all.Count)
+  Write-Output ('U5_OBSERVE_'+$tag+'_POST_ATTEMPT_COUNT='+$epochs.Count)
+  if($epochs.Count){Write-Output ('U5_OBSERVE_'+$tag+'_FIRST_AFTER_ATTEMPT_SECONDS='+($epochs[0]-$start))}
  }
 }else{Write-Output 'U5_OBSERVE_LOGCAT_UNAVAILABLE'}
+# Durable ledger is app-private. Count only complete, valid version/digest pairs;
+# this is historical context, NOT exact-session proof or visible cue evidence.
+$ledger=((& $adb -s $s shell run-as $pkg cat shared_prefs/p4-approved-revisions-v1.xml 2>$null)|Out-String)
+if($LASTEXITCODE -eq 0 -and $ledger.Length -le 2097152){
+ try{
+  [xml]$doc=$ledger
+  $valid=0;$invalid=0
+  foreach($node in @($doc.SelectNodes('/map/int'))){
+   $name=$node.GetAttribute('name')
+   if($name -cnotmatch '^([a-f0-9]{64})\.version$'){continue}
+   $scope=$Matches[1]
+   $ver=0
+   $hashNodes=@($doc.SelectNodes("/map/string[@name='$scope.sha256']"))
+   if([int]::TryParse($node.GetAttribute('value'),[ref]$ver) -and $ver -ge 1 -and $ver -le 1000000 -and $hashNodes.Count -eq 1 -and $hashNodes[0].InnerText -cmatch '^[a-f0-9]{64}$'){$valid++}else{$invalid++}
+  }
+  Write-Output ('U5_OBSERVE_HISTORICAL_LEDGER_VALID_COUNT='+$valid)
+  Write-Output ('U5_OBSERVE_HISTORICAL_LEDGER_INVALID_COUNT='+$invalid)
+ }catch{Write-Output 'U5_OBSERVE_LEDGER_PARSE_UNVERIFIED'}
+}else{Write-Output 'U5_OBSERVE_LEDGER_UNAVAILABLE'}
 try{
  $v=Invoke-RestMethod -Uri 'http://127.0.0.1:8090/viewed' -Method POST -ContentType 'application/json' -Body '{"action":"list"}' -TimeoutSec 5 -NoProxy -MaximumRedirection 0
  $x=@($v|Where-Object{$_ -and $_.PSObject.Properties['hash'] -and [string]$_.hash -ieq [string]$r.torrent_hash -and $_.PSObject.Properties['file_index'] -and [int]$_.file_index -eq [int]$r.file_id -and $_.PSObject.Properties['timecode']})
