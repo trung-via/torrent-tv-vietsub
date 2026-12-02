@@ -10,7 +10,7 @@ import os,sys,pathlib,json,hashlib,re,ast,datetime
 root=pathlib.Path(os.environ["LOCALAPPDATA"])/"TorrentTVVietsub"/"OwnerBridge"
 spool=pathlib.Path(os.environ["ProgramData"])/"TorrentTVVietsub"/"LaptopHostOps"
 nonce=sys.argv[1]
-rid="000000000000000000000001b378e23e"
+rid=f"{7348333373:032x}"
 out={"schema":"TTV-U5-P4-SOURCE-AUDIT-V1","nonce":nonce,"activation":"MISSING","feed":"MISSING","registry":"MISSING","bridge":"MISSING","event":"UNVERIFIED","p2":"UNVERIFIED","en":"UNVERIFIED","log":"UNVERIFIED"}
 def blob(p):
     if not p.is_file() or p.is_symlink() or p.stat().st_size>2097152:return "MISSING"
@@ -28,7 +28,7 @@ try:
     if not re.fullmatch("[a-f0-9]{40}",h) or type(idx)!=int:raise ValueError("MEDIA")
     profile=read(root/"p3-p4-policy.json",32768)["profile_id"]
     fp=hashlib.sha256("\0".join((profile,h,str(idx))).encode()).hexdigest()
-    begin=datetime.datetime(2026,12,2,11,51,33,tzinfo=datetime.timezone.utc).timestamp()
+    begin=datetime.datetime(2026,12,2,14,39,37,tzinfo=datetime.timezone.utc).timestamp()
     # Existing event records contain exact source fingerprint, not just title.
     hits=[]
     for p in (root/"inbox").glob("event-*"):
@@ -53,7 +53,13 @@ try:
                 f.seek(max(0,log.stat().st_size-16777216));lines=f.read(16777216).splitlines()
             claims=[i for i,l in enumerate(lines) if b"OWNER_FULL_TRACE 'P2_EVENT_CLAIMED'" in l and eid.encode() in l]
             ends=[i for i,l in enumerate(lines) if b"OWNER_FULL_TRACE 'P2_EVENT_FINISHED'" in l and eid.encode() in l]
-            if len(claims)==1 and len(ends)==1 and claims[0]<ends[0]:
+            terminals=[i for i,l in enumerate(lines) if b"OWNER_FULL_TRACE 'P2_EVENT_BLOCKED'" in l and eid.encode() in l]
+            ends=sorted(set(ends+terminals))
+            if len(claims)==1 and not ends:
+                # Ongoing job: include current log interval, but flag it as live context.
+                ends=[len(lines)-1]
+                out["cold_live"]=1
+            if len(claims)==1 and len(ends)==1 and claims[0]<=ends[0]:
                 segment=lines[claims[0]:ends[0]+1]
                 others=[l for l in segment if b"OWNER_FULL_TRACE 'P2_EVENT_CLAIMED'" in l and eid.encode() not in l]
                 out["log"]="BOUND_NONOVERLAP" if not others else "BOUND_CONCURRENT"
@@ -93,6 +99,28 @@ try:
                     for label,rows in (("event",segment),("tail",after)):
                         out[label+"_markers"]={key:sum(mark in line for line in rows) for key,mark in markers_v2.items()}
 
+                # Separate exact event terminal error from contextual log counts.
+                if not others:
+                    cold={key:sum(mark in l for l in segment) for key,mark in (
+                        ("p2_start",b"AUTO_EN_TO_P2=STARTED"),
+                        ("p2_complete",b"AUTO_EN_TO_P2=COMPLETE"),
+                        ("blocked",b"OWNER_FULL_TRACE 'P2_EVENT_BLOCKED'"),
+                        ("transient",b"OWNER_FULL_TRACE 'P2_PREPROVIDER_TRANSIENT'"),
+                        ("en_cache",b"AUTO_EN_CACHED_REUSED=YES"),
+                        ("final_reuse",b"AUTO_VI_FINAL_SRT_REUSED=YES"))}
+                    out["cold_counts"]=cold
+                    allowed=set()
+                    for rel in ("poc/p2-sub-discovery/owner_session_bridge.py","poc/p2-sub-discovery/automatic_vietsub_flow.py","poc/p2-aisub/automatic_lean120_worker.py"):
+                        tree=ast.parse((root/"app"/rel).read_text(encoding="utf-8"))
+                        allowed.update(n.value for n in ast.walk(tree) if isinstance(n,ast.Constant) and isinstance(n.value,str) and re.fullmatch(r"(?:AUTO_|AGY_|V3_|P4_|BRAIN_|RESOLVER_|OWNER_|API_)[A-Z0-9_]{1,90}",n.value))
+                    # Error traceback immediately follows the exact terminal event.
+                    errors=set()
+                    for i in terminals:
+                        for row in lines[i+1:min(i+100,len(lines))]:
+                            if b"OWNER_FULL_TRACE " in row:break
+                            match=re.search(rb"(?:Error|Exception|Rejected|Hold|Unavailable): ([A-Z0-9_]{3,95})\s*$",row)
+                            if match and match.group(1).decode() in allowed:errors.add(match.group(1).decode())
+                    out["cold_reason"]=next(iter(errors)) if len(errors)==1 else ("MULTIPLE" if errors else "UNCLASSIFIED" if terminals else "NONE")
                 if not others:
                     markers={b"AUTO_EN_CACHED_REUSED=YES":"CACHE",b"AUTO_DUAL_AI_CACHED_REUSED=YES":"CACHE",b"AUTO_EN_SOURCE=VERIFIED_EN_STAGED_OR_ACQUIRED":"ACQUIRED_OR_STAGED",b"AUTO_EN_SOURCE=LOCAL_DIRECT":"LOCAL",b"AUTO_EN_SOURCE=TORRENT_SIDECAR":"SIDECAR"}
                     found={v for k,v in markers.items() if any(k in l for l in segment)}
