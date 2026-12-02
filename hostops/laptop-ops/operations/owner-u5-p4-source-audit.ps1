@@ -78,6 +78,21 @@ try:
                             code=match.group(1).decode("ascii")
                             if code in allowed:reasons.add(code)
                     out["reason"]=next(iter(reasons)) if len(reasons)==1 else ("MULTIPLE" if reasons else "NONE")
+                    # Event and subsequent context are separate; no assertion of HTTP session attribution.
+                    markers_v2={
+                        "checkpoint_ready":b"'P4_ROLLING_STATUS' {'code': 'P2_CHECKPOINT_READY'}",
+                        "checkpoint_pending":b"'P4_ROLLING_STATUS' {'code': 'P2_CHECKPOINT_PENDING'}",
+                        "en_index_missing":b"'P4_ROLLING_STATUS' {'code': 'EN_INDEX_NOT_READY'}",
+                        "ready_deferred":b"OWNER_FULL_TRACE 'P4_READY_DEFERRED_TRANSLATION_SAVED'",
+                        "progressive_hold":b"OWNER_P4_PROGRESSIVE_HOLD_NO_PROVIDER_RETRY",
+                        "final_reused":b"AUTO_VI_FINAL_SRT_REUSED=YES",
+                        "registry_missing":b"'P4_ROLLING_STATUS' {'code': 'ROLLING_FEED_MISSING'}",
+                        "media_mismatch":b"'P4_ROLLING_STATUS' {'code': 'MEDIA_KEY_MISMATCH'}",
+                        "flow_unbound":b"'P4_ROLLING_STATUS' {'code': 'FLOW_UNBOUND'}",
+                    }
+                    for label,rows in (("event",segment),("tail",after)):
+                        out[label+"_markers"]={key:sum(mark in line for line in rows) for key,mark in markers_v2.items()}
+
                 if not others:
                     markers={b"AUTO_EN_CACHED_REUSED=YES":"CACHE",b"AUTO_DUAL_AI_CACHED_REUSED=YES":"CACHE",b"AUTO_EN_SOURCE=VERIFIED_EN_STAGED_OR_ACQUIRED":"ACQUIRED_OR_STAGED",b"AUTO_EN_SOURCE=LOCAL_DIRECT":"LOCAL",b"AUTO_EN_SOURCE=TORRENT_SIDECAR":"SIDECAR"}
                     found={v for k,v in markers.items() if any(k in l for l in segment)}
