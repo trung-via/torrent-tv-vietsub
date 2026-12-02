@@ -1,10 +1,10 @@
-# Observe original U5 Clayface attempt, no replay/ADD/provider/TV mutation.
+# Observe existing U5 checkpoint on the updated APK after Owner reload; no replay, ADD, provider or TV mutation.
 $ErrorActionPreference='Stop'
 $PSNativeCommandUseErrorActionPreference=$false
 Set-StrictMode -Version Latest
 if($env:GITHUB_REPOSITORY -cne 'trung-via/torrent-tv-vietsub' -or $env:RUNNER_NAME -cne 'torrent-tv-vietsub-win'){throw 'U5_OBSERVE_WRONG_RUNNER'}
 $rid='000000000000000000000001b378e23e'
-$expected='3952b6b5f47ea13a3ed0d32fb75b92ed3644e28a1abbe5077c4bad45ef17d209'
+$expected='5d49df2e77f8144963bcadab744a3c5f61f1face0538110aacf5885adc44bf6a'
 $pkg='com.spacesarmat.omp.test'
 $receipt=Join-Path $env:ProgramData ('TorrentTVVietsub\LaptopHostOps\Receipts\g2-'+$rid+'.library.json')
 $marker=Join-Path $env:LOCALAPPDATA ('TorrentTVVietsub\G23\g23-'+$rid+'-launch-attempt.json')
@@ -24,6 +24,9 @@ $runAck=[DateTimeOffset]::Parse('2026-12-02T03:49:17Z',[Globalization.CultureInf
 Write-Output ('U5_OBSERVE_MARKER_WITHIN_ORIGINAL_RUN='+($start -ge $runStart -and $start -le $runAck))
 if($start -lt $runStart -or $start -gt $runAck){throw 'U5_OBSERVE_ORIGINAL_TIME_UNRESOLVED'}
 Write-Output ('U5_OBSERVE_ATTEMPT_UTC='+[DateTimeOffset]::FromUnixTimeSeconds($start).ToString('o'))
+# Only observations after the verified Owner restart may support the new deployment.
+$start=[DateTimeOffset]::Parse('2026-12-02T11:31:19Z').ToUnixTimeSeconds()
+Write-Output 'U5_OBSERVE_SCOPE=POST_OWNER_CURSOR_INSTALL'
 $adb='C:\TOOL\Android-SDK\platform-tools\adb.exe'
 $d=@(& $adb devices 2>$null)
 $a=@($d|Where-Object{$_ -match '^\S+\s+device(\s|$)'})
@@ -43,7 +46,7 @@ Write-Output ('U5_OBSERVE_PLAYER_FOREGROUND='+$fg)
 $xml=((& $adb -s $s shell run-as $pkg cat shared_prefs/ttv-flow3-vietsub-v1.xml 2>$null)|Out-String)
 if($LASTEXITCODE -eq 0){
  $key=[regex]::Escape('name="'+$rid+'"')
- Write-Output ('U5_OBSERVE_EXACT_INTENT_CONSUMED='+[bool]($xml -match $key))
+ Write-Output ('U5_OBSERVE_HISTORICAL_INTENT_CONSUMED='+[bool]($xml -match $key))
 }else{Write-Output 'U5_OBSERVE_INTENT_PREF_UNAVAILABLE'}
 # Compare clocks now; a current match alone cannot establish historical clock stability.
 $tvEpoch=((& $adb -s $s shell date +%s 2>$null)|Out-String).Trim()
@@ -55,13 +58,13 @@ if($LASTEXITCODE -eq 0 -and $tvEpoch -match '^\d{10}$'){
 $logs=@(& $adb -s $s logcat -d -v epoch -s 'TorrentTV-Vietsub:I' 2>$null)
 if($LASTEXITCODE -eq 0){
  $recent=@($logs|Where-Object{$_ -match '^\s*(\d{10})(?:\.\d+)?\s' -and [long]$Matches[1] -ge $start})
- Write-Output ('U5_OBSERVE_RETAINED_MARKERS_SINCE_ATTEMPT='+$recent.Count)
+ Write-Output ('U5_OBSERVE_RETAINED_MARKERS_SINCE_OWNER_INSTALL='+$recent.Count)
  foreach($tag in @('P4_TV_ACTIVATE_NOT_READY','P4_TV_SESSION_ACCEPTED','P4_TV_OFFER_RECEIVED_UNVERIFIED','P4_TV_OVERLAY_INSTALLED','P4_TV_SAVED_OVERLAY_RESTORED')){
   $epochs=@($recent|Where-Object{$_ -match ('\b'+$tag+'\b')}|ForEach-Object{if($_ -match '^\s*(\d{10})(?:\.\d+)?\s'){[long]$Matches[1]}})
   Write-Output ('U5_OBSERVE_'+$tag+'_COUNT='+$epochs.Count)
   if($epochs.Count){
-   Write-Output ('U5_OBSERVE_'+$tag+'_FIRST_AFTER_LAUNCH_SECONDS='+($epochs[0]-$start))
-   Write-Output ('U5_OBSERVE_'+$tag+'_LAST_AFTER_LAUNCH_SECONDS='+($epochs[-1]-$start))
+   Write-Output ('U5_OBSERVE_'+$tag+'_FIRST_AFTER_OWNER_INSTALL_SECONDS='+($epochs[0]-$start))
+   Write-Output ('U5_OBSERVE_'+$tag+'_LAST_AFTER_OWNER_INSTALL_SECONDS='+($epochs[-1]-$start))
    if($epochs.Count -gt 1){
     $intervals=@(for($i=1;$i -lt $epochs.Count;$i++){$epochs[$i]-$epochs[$i-1]})
     Write-Output ('U5_OBSERVE_'+$tag+'_INTERVAL_5_TO_8_SECONDS_COUNT='+@($intervals|Where-Object{$_ -ge 5 -and $_ -le 8}).Count)
@@ -75,3 +78,4 @@ try{
  if($x.Count -eq 1 -and [string]$x[0].timecode -match '^\d+$'){Write-Output ('U5_OBSERVE_EXACT_FILE_HISTORY_POSITION='+[long]$x[0].timecode)}else{Write-Output 'U5_OBSERVE_HISTORY_UNVERIFIED'}
 }catch{Write-Output 'U5_OBSERVE_HISTORY_UNAVAILABLE'}
 Write-Output 'U5_OBSERVE_CUE_RENDER_NOT_PROVEN'
+Write-Output 'U5_OBSERVE_CURRENT_MEDIA_BINDING_NOT_PROVEN_BY_HISTORY'
