@@ -75,7 +75,7 @@ for ($i=0; $i -lt $paths.Count; $i++) {
     if ($LASTEXITCODE -ne 0 -or $sha -cne $blobs[$i]) {
         throw 'STOP: upstream source blob drift'
     }
-    $src += [IO.File]::ReadAllText($full)
+    $src += [IO.File]::ReadAllText($full).Replace("`r`n", "`n")
 }
 $helper = Join-Path $PSScriptRoot 'P1ProductionSubtitles.kt'
 $dest = Join-Path $OmpRoot 'android/app/src/main/java/com/spacesarmat/omp/player/P1ProductionSubtitles.kt'
@@ -94,12 +94,14 @@ if ($LASTEXITCODE -ne 0 -or $testHash -cne 'f4b0a7dda39172f7b9171cb8b40226890188
     throw 'STOP: G1 Production unit test blob pin incorrect'
 }
 function Once([string]$s,[string]$old,[string]$replacement) {
-    if (-not $s.Contains($old) -or $s.IndexOf($old) -ne $s.LastIndexOf($old)) {
-        throw 'STOP: missing/ambiguous upstream source anchor'
+    $old = $old.Replace("`r`n", "`n")
+    $replacement = $replacement.Replace("`r`n", "`n")
+    if (-not $s.Contains($old) -or $s.IndexOf($old, [StringComparison]::Ordinal) -ne $s.LastIndexOf($old, [StringComparison]::Ordinal)) {
+        throw ('STOP: missing/ambiguous upstream source anchor: ' + $old.Trim())
     }
     return $s.Replace($old,$replacement)
 }
-$nl = [Environment]::NewLine
+$nl = "`n"
 $a = $src[0]
 $a = Once $a 'export interface ServerConfig {' ('export interface ServerConfig {'+$nl+'  id?: string;')
 $a = Once $a '  readonly baseUrl: string;' ('  readonly baseUrl: string;'+$nl+'  readonly profileId?: string;')
@@ -197,8 +199,8 @@ $f = Once $src[5] '    fun goTo(i: Int, next: PlayerEngine? = null): Boolean {' 
 $f = Once $f '        pendingSub = carried?.second?.takeIf { it.external == null }' (
     '        pendingSub = if (subtitlePicksForItem != null) null else carried?.second?.takeIf { it.external == null }'+$nl+
     '        if (subtitlePicksForItem != null) subPicks = subtitlePicksForItem')
-# Tolerate upstream LF/CRLF (Git for Windows autocrlf may differ from PowerShell's Environment.NewLine).
-$nlF = if ($f.Contains("`r`n")) { "`r`n" } else { "`n" }
+# Inputs and inserted text use one LF convention throughout composition.
+$nlF = $nl
 $f = Once $f ('                wantSub = false'+$nlF+'                val n = DubMatch.pickSub(list, item()?.subtitles ?: emptyList(), subPicks)') (
     '                val files = item()?.subtitles ?: emptyList()'+$nlF+
     '                val saved = P1ProductionSubtitles.savedSidecarTrackIndex(subPicks, files, list)'+$nlF+
