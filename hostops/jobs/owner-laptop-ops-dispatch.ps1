@@ -1705,7 +1705,7 @@ for ($i=0; $i -lt $waitSeconds; $i++) {
             }
         }
     }
-    if ($receipt.operation -cin @('owner-p2-selector-178-install',
+    if ($receipt.operation -cin @('owner-u5-p4-cursor-install', 'owner-p2-selector-178-install',
                                  'owner-p2-coverage-178-install')) {
         $summaryFile = Join-Path $outbox 'selector-install.json'
         if (Test-Path -LiteralPath $summaryFile -PathType Leaf) {
