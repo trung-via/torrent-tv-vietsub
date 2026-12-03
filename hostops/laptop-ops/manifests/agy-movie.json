@@ -4,7 +4,7 @@
   "category": "owner-maintenance",
   "risk": "ROUTINE",
   "script_path": "hostops/laptop-ops/operations/owner-agy-movie.ps1",
-  "script_sha256": "30b3c011ac64b7673fe53b4f83d8b5395c0c9f311d77a4c2fc6b8dafbdc273b8",
+  "script_sha256": "e1aa3e63e042eb26f6a776569d51b289bac1c22ac869693ea5ade9b8623bfa48",
   "arguments": [
     "-RequestMovie"
   ]
