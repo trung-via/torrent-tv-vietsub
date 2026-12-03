@@ -12,6 +12,36 @@ from urllib.request import build_opener,ProxyHandler
 from urllib.parse import urlsplit
 root=pathlib.Path(sys.argv[1])
 out=dict(health="UNVERIFIED",modules=0,tab="UNVERIFIED",pending="UNVERIFIED",archive="UNVERIFIED",log_scope="UNVERIFIED",claimed=-1,finished=-1,blocked=-1,preprovider=-1,access_blocked=-1,unknown_access=-1,p4_200=-1,p4_204=-1,new_events=-1)
+# Distinguish absent browser from a running profile with no listener.
+out.update(profile_processes=-1,listeners=-1,listener_profile=-1,profile_dir=-1,chrome_exe=-1,pwsh_present=-1,crash_events=-1,exit_marker="UNVERIFIED",browser_state="UNVERIFIED")
+try:
+    import os,subprocess,shutil
+    profile=root.parent/"NativeBrowserTest/CDP9555Profile"
+    out["profile_dir"]=int(profile.is_dir() and not profile.is_symlink())
+    out["chrome_exe"]=int((pathlib.Path(os.environ["ProgramFiles"])/"Google/Chrome/Application/chrome.exe").is_file())
+    out["pwsh_present"]=int(shutil.which("pwsh") is not None)
+    cmd="$ErrorActionPreference='Stop'; $profile=$env:TTV_NATIVE_PROFILE; $p=@(Get-CimInstance Win32_Process -Filter \"Name='chrome.exe'\" | Where-Object {$_.CommandLine -and $_.CommandLine.IndexOf($profile,[StringComparison]::OrdinalIgnoreCase) -ge 0}); $l=@(Get-NetTCPConnection -State Listen -ErrorAction Stop | Where-Object {$_.LocalPort -eq 9555}); $match=@($l | Where-Object {$_.OwningProcess -in @($p.ProcessId)}); @{profile_processes=$p.Count;listeners=$l.Count;listener_profile=$match.Count}|ConvertTo-Json -Compress"
+    # Strictly read process names/command lines locally, emit only counts.
+    # Empty process list is handled without accessing a missing property.
+    cmd=cmd.replace("@($p.ProcessId)","@($p | ForEach-Object {$_.ProcessId})")
+    proc=subprocess.run(["pwsh","-NoProfile","-NonInteractive","-Command",cmd],env=dict(os.environ,TTV_NATIVE_PROFILE=str(profile)),capture_output=True,timeout=15,check=True)
+    out.update(json.loads(proc.stdout))
+    if out["listeners"]==0 and out["profile_processes"]==0:out["browser_state"]="ABSENT"
+    elif out["listeners"]==0:out["browser_state"]="PROFILE_RUNNING_NO_LISTENER"
+    elif out["listeners"]!=out["listener_profile"]:out["browser_state"]="LISTENER_MISMATCH"
+    else:out["browser_state"]="PROFILE_LISTENING"
+    try:
+        prefs=json.loads((profile/"Default/Preferences").read_text(encoding="utf-8-sig"))
+        status=prefs.get("profile",{}).get("exit_type")
+        if status in ("Normal","Crashed","SessionEnded"):out["exit_marker"]=status.upper()
+    except Exception:pass
+    try:
+        # Application crash records are not necessarily attributable to 9555.
+        cmd="$ErrorActionPreference='Stop'; $e=@(Get-WinEvent -FilterHashtable @{LogName='Application';Id=1000,1001;StartTime=[datetime]'2026-12-03T15:24:38Z'} -ErrorAction SilentlyContinue | Where-Object {$_.Message -match '(?i)chrome\\.exe'}); $e.Count"
+        proc=subprocess.run(["pwsh","-NoProfile","-NonInteractive","-Command",cmd],capture_output=True,timeout=15,check=True)
+        out["crash_events"]=int(proc.stdout.strip())
+    except Exception:pass
+except Exception:pass
 def blob(p):
     raw=p.read_text(encoding="utf-8-sig").encode("utf-8")
     return hashlib.sha1(b"blob "+str(len(raw)).encode()+b"\0"+raw).hexdigest()
