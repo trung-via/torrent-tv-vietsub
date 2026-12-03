@@ -33,7 +33,7 @@ class Lean120GatewayTests(unittest.TestCase):
 
     def test_profile_can_change_model_without_code_edit(self):
         self.assertEqual(load_profile(Path(__file__).with_name("translator_profile.json")),
-                         self.profile)
+                         ModelProfile("antigravity", "gemini-4-neon-low", "low"))
         other = ModelProfile.from_json({
             "provider": "antigravity", "model": "example-model-low", "thinking_level": "low"})
         self.assertEqual(other.model, "example-model-low")
@@ -66,7 +66,14 @@ class Lean120GatewayTests(unittest.TestCase):
         self.assertEqual(data["target"][0]["id"], 121)
         self.assertEqual(data["read_only_before"][0]["id"], 117)
         self.assertEqual(data["read_only_after"][0]["id"], 241)
+        self.assertEqual(data["target"][0]["duration_ms"], 900)
         self.assertNotIn("start_ms", prompt)
+        self.assertIn("soft readability targets", prompt)
+        self.assertIn("across windows", prompt)
+        self.assertIn("actor, action, object", prompt)
+        self.assertIn("domain terms by scene context", prompt)
+        self.assertIn("affirmation into a contradiction", prompt)
+        self.assertIn("Translate idioms by their intended meaning", prompt)
         self.assertNotIn("media.", prompt)
         self.assertIn("speaker", prompt)
 
@@ -82,6 +89,26 @@ class Lean120GatewayTests(unittest.TestCase):
         translated = _parse_response(cli_result(self.window.ids), self.window)
         self.assertEqual(list(translated), list(range(1, 121)))
         self.assertEqual(translated[120], "Câu dịch thử 120")
+
+    def test_literal_newline_normalized_before_checkpoint(self):
+        rows = [{"id": i, "vi": "Test"} for i in self.window.ids]
+        rows[0]["vi"] = r"Line one\nLine two"
+        rows[1]["vi"] = r"First\r\nSecond"
+        rows[2]["vi"] = "A\n\nB"
+        rows[3]["vi"] = "Already\nnormalized"
+        rows[4]["vi"] = r"Keep \u1234 and \t literal"
+        response = json.dumps({"event": "result", "result": {
+            "status": "SUCCESS", "structured_output": {"translations": rows}}}) + "\n"
+        translated = _parse_response(response, self.window)
+        self.assertEqual(translated[1], "Line one\nLine two")
+        self.assertEqual(translated[2], "First\nSecond")
+        self.assertEqual(translated[3], "A\nB")
+        self.assertEqual(translated[4], "Already\nnormalized")
+        self.assertEqual(translated[5], r"Keep \u1234 and \t literal")
+        rev = self.session.commit(self.window, translated, expected_version=0,
+                                  source_sha256=self.session.source_sha256, media_key=KEY)
+        cues = parse_cues(rev.payload, "srt")
+        self.assertEqual(cues[0].text, "Line one\nLine two")
 
     def test_invalid_output_rejected(self):
         rows = [{"id": i, "vi": f"Đã dịch {i}"} for i in self.window.ids]

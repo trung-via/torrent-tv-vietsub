@@ -431,6 +431,26 @@ class AutoLean120WorkerTests(unittest.TestCase):
         self.assertEqual(old.profile_for_source(fresh), low)  # rollback reuses Low
         self.assertEqual(len(self.folders()), 3)
 
+    def test_owner_medium_neon_transition_reuses_exact_existing_jobs(self):
+        medium = ModelProfile("antigravity", "gemini-4-hydrogen-medium", "medium")
+        neon = ModelProfile("antigravity", "gemini-4-neon-low", "low")
+        completed, fresh = handoff(1), handoff(1, OTHER)
+        old = self.worker(preserve_hydrogen_jobs=True)
+        old.run(completed)
+        for profile in (medium, neon):
+            candidate = self.worker(profile=profile, preserve_hydrogen_jobs=True)
+            self.assertEqual(candidate.profile_for_source(completed), PROFILE)
+            self.assertTrue(candidate.run(completed).complete)
+            self.assertEqual(len(self.provider.calls), 1)
+        new = self.worker(profile=neon, preserve_hydrogen_jobs=True)
+        self.assertEqual(new.profile_for_source(fresh), neon)
+        new.run(fresh)
+        rollback = self.worker(preserve_hydrogen_jobs=True)
+        self.assertEqual(rollback.profile_for_source(fresh), neon)
+        self.assertEqual(self.worker(profile=medium, preserve_hydrogen_jobs=True)
+                         .profile_for_source(fresh), neon)
+        self.assertEqual(len(self.provider.calls), 2)
+
     def test_owner_profile_transition_never_replays_unknown_high_call(self):
         source = handoff(1)
         self.provider.fail_on = 1
