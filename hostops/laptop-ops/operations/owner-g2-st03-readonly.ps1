@@ -12,7 +12,7 @@ root,spool=map(pathlib.Path,sys.argv[1:3])
 request_id="000000000000000000000001b832546b"
 base=root/"LaptopHostOps"
 run=base/("agy-movie-"+request_id)
-out=dict(state="UNVERIFIED",stage="UNVERIFIED",selection="UNVERIFIED",site="UNVERIFIED",memory_input="UNVERIFIED",memory_update="UNVERIFIED",memory_binding="UNVERIFIED",prompt_binding="UNVERIFIED",model="UNVERIFIED",trace_records=-1,tool_records=-1,tool_calls=-1,eval_calls=-1,elapsed_ms=-1,input_revision=-1,current_revision=-1,output_revision=-1,resolution=-1,size_mb=-1,seeds=-1,matrix_entries=-1,matrix_changed=-1)
+out=dict(state="UNVERIFIED",stage="UNVERIFIED",selection="UNVERIFIED",site="UNVERIFIED",memory_input="UNVERIFIED",memory_update="UNVERIFIED",memory_binding="UNVERIFIED",prompt_binding="UNVERIFIED",model="UNVERIFIED",trace_records=-1,tool_records=-1,tool_calls=-1,eval_calls=-1,elapsed_ms=-1,input_revision=-1,current_revision=-1,output_revision=-1,resolution=-1,size_mb=-1,seeds=-1,matrix_entries=-1,matrix_changed=-1,terminal_records=-1,errors=-1,non_tool_records=-1,last_tool_record=-1,last_output_record=-1,stdout_bytes=-1,stderr_bytes=-1,challenge="UNVERIFIED",last_tool="UNVERIFIED",last_event="UNVERIFIED",last_step="UNVERIFIED",tool_sequence="UNVERIFIED",stderr_class="UNVERIFIED")
 def read(p):
     if p.is_symlink() or not p.is_file() or p.stat().st_size>8_000_000:raise ValueError("file")
     return json.loads(p.read_text(encoding="utf-8-sig"))
@@ -24,22 +24,24 @@ def main():
     stage=read(spool/"Receipts"/("odyssey-stage-"+request_id+".json"))
     if stage.get("schema")!="TTV-ODYSSEY-STAGE-V1" or stage.get("nonce")!=request_id:return
     out["stage"]=token(stage.get("reason"))
-    v=read(run/"result.json")
-    if v.get("request_id")!=request_id:return
-    out["state"]="RESULT_BOUND"
-    out["site"]=token(v.get("site_evidence"))
-    elapsed=v.get("elapsed_seconds")
-    if type(elapsed) in (float,int) and 0<=elapsed<600:out["elapsed_ms"]=round(elapsed*1000)
-    final=v.get("model_final")
-    if isinstance(final,dict) and final.get("request_id")==request_id and final.get("title")=="Big Buck Bunny" and final.get("year")==2008:
-        out["selection"]=token(final.get("status"))
-        c=final.get("candidate")
-        if isinstance(c,dict) and "magnet" not in c:
-            for k in ("resolution","size_mb","seeds"):out[k]=integer(c.get(k))
-    l=v.get("learning",{})
-    out["memory_input"]=token(l.get("input"))
-    out["memory_update"]=token(l.get("update"))
-    out["input_revision"]=integer(l.get("revision"))
+    out["state"]="STAGE_BOUND"
+    if (run/"result.json").is_file():
+        v=read(run/"result.json")
+        if v.get("request_id")!=request_id:return
+        out["state"]="RESULT_BOUND"
+        out["site"]=token(v.get("site_evidence"))
+        elapsed=v.get("elapsed_seconds")
+        if type(elapsed) in (float,int) and 0<=elapsed<600:out["elapsed_ms"]=round(elapsed*1000)
+        final=v.get("model_final")
+        if isinstance(final,dict) and final.get("request_id")==request_id and final.get("title")=="Big Buck Bunny" and final.get("year")==2008:
+            out["selection"]=token(final.get("status"))
+        l=v.get("learning",{})
+        out["memory_input"]=token(l.get("input"))
+        out["memory_update"]=token(l.get("update"))
+        out["input_revision"]=integer(l.get("revision"))
+    else:
+        out["state"]="NO_RESULT_FILE"
+        out["memory_update"]="NO_FINAL_UPDATE"
     raw=(run/"agy-stdout.jsonl").read_text(encoding="utf-8-sig")
     rows=[]
     for line in raw.splitlines():
@@ -48,22 +50,50 @@ def main():
             if isinstance(e,dict):rows.append(e)
         except ValueError:pass
     out["trace_records"]=len(rows)
+    out["stdout_bytes"]=len(raw.encode("utf-8"))
+    out["terminal_records"]=sum(e.get("event")=="result" for e in rows)
+    out["last_event"]=token(str(rows[-1].get("event","")).upper()) if rows else "EMPTY"
+    if rows:
+        step=rows[-1].get("step_update",{})
+        if isinstance(step,dict):out["last_step"]=token(str(step.get("step_type","")).upper())
+    stderr=(run/"agy-stderr.txt").read_text(encoding="utf-8-sig",errors="replace")
+    out["stderr_bytes"]=len(stderr.encode("utf-8"))
+    out["stderr_class"]="EMPTY" if not stderr.strip() else "RATE_LIMIT" if re.search(r"rate.limit|quota|429",stderr,re.I) else "PERMISSION" if re.search(r"permission|denied",stderr,re.I) else "MCP" if re.search(r"mcp|browser",stderr,re.I) else "OTHER"
+    out["challenge"]="NOT_OBSERVED"
+    out["errors"]=0
+    out["non_tool_records"]=0
     calls=[]
     tool_records=0
-    for e in rows:
+    for idx,e in enumerate(rows,1):
         st=e.get("step_update")
         if not isinstance(st,dict):continue
         info=st.get("tool_info")
-        if not isinstance(info,dict):continue
+        if not isinstance(info,dict):
+            out["non_tool_records"]+=1
+            continue
         tool_records+=1
+        out["last_tool_record"]=idx
+        if info.get("error") or st.get("error"):out["errors"]+=1
+        if "output" in info:
+            out["last_output_record"]=idx
+            v=info.get("output")
+            if isinstance(v,str) and re.search(r"captcha|access denied|verify.{0,20}human|just a moment|making sure you.re not a bot",v,re.I):out["challenge"]="OBSERVED"
+
         params=info.get("parameters")
         if isinstance(params,dict) and isinstance(params.get("ToolName"),str):calls.append(params["ToolName"])
     out["tool_records"]=tool_records
     out["tool_calls"]=len(calls)
     out["eval_calls"]=calls.count("evaluate_script")
+    allowed={"list_pages","select_page","navigate_page","new_page","reload_page","take_snapshot","evaluate_script","click","fill","fill_form","press_key","wait_for","handle_dialog","get_console_message","list_console_messages","close_page"}
+    out["last_tool"]=calls[-1].upper() if calls and calls[-1] in allowed else "OTHER" if calls else "NONE"
+    out["tool_sequence"]="_".join(c.upper() if c in allowed else "OTHER" for c in calls[:12]) or "NONE"
+    out["tool_sequence"]=out["tool_sequence"][:240]
+
     if any(e.get("event")=="init" and "gemini-4-neon-low" in json.dumps(e) for e in rows):out["model"]="NEON_LOW_TRACE"
     elif 'MODEL = "gemini-4-neon-low"' in (run/"owner-agy-movie.py").read_text(encoding="utf-8-sig"):out["model"]="NEON_LOW_CONFIG"
     inp=read(run/"learning-input.json")
+    if out["input_revision"]<0:out["input_revision"]=integer(inp.get("revision"))
+    if out["memory_input"]=="UNVERIFIED":out["memory_input"]="INPUT_FILE_PRESENT"
     prompt=(run/"prompt.txt").read_text(encoding="utf-8-sig")
     if (inp.get("schema")=="TTV-G2-LEARNING-V1" and inp.get("revision")==out["input_revision"]
             and json.dumps(inp.get("report"),ensure_ascii=False,separators=(",",":")) in prompt):
