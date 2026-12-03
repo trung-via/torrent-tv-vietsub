@@ -33,7 +33,7 @@ class Lean120GatewayTests(unittest.TestCase):
 
     def test_profile_can_change_model_without_code_edit(self):
         self.assertEqual(load_profile(Path(__file__).with_name("translator_profile.json")),
-                         self.profile)
+                         ModelProfile("antigravity", "gemini-4-neon-low", "low"))
         other = ModelProfile.from_json({
             "provider": "antigravity", "model": "example-model-low", "thinking_level": "low"})
         self.assertEqual(other.model, "example-model-low")
@@ -69,6 +69,11 @@ class Lean120GatewayTests(unittest.TestCase):
         self.assertEqual(data["target"][0]["duration_ms"], 900)
         self.assertNotIn("start_ms", prompt)
         self.assertIn("soft readability targets", prompt)
+        self.assertIn("across windows", prompt)
+        self.assertIn("actor, action, object", prompt)
+        self.assertIn("domain terms by scene context", prompt)
+        self.assertIn("affirmation into a contradiction", prompt)
+        self.assertIn("Translate idioms by their intended meaning", prompt)
         self.assertNotIn("media.", prompt)
         self.assertIn("speaker", prompt)
 

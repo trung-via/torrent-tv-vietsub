@@ -442,12 +442,13 @@ class AutoLean120WorkerTests(unittest.TestCase):
             self.assertEqual(candidate.profile_for_source(completed), PROFILE)
             self.assertTrue(candidate.run(completed).complete)
             self.assertEqual(len(self.provider.calls), 1)
-        new = self.worker(profile=medium, preserve_hydrogen_jobs=True)
+        new = self.worker(profile=neon, preserve_hydrogen_jobs=True)
+        self.assertEqual(new.profile_for_source(fresh), neon)
         new.run(fresh)
         rollback = self.worker(preserve_hydrogen_jobs=True)
-        self.assertEqual(rollback.profile_for_source(fresh), medium)
-        self.assertEqual(self.worker(profile=neon, preserve_hydrogen_jobs=True)
-                         .profile_for_source(fresh), medium)
+        self.assertEqual(rollback.profile_for_source(fresh), neon)
+        self.assertEqual(self.worker(profile=medium, preserve_hydrogen_jobs=True)
+                         .profile_for_source(fresh), neon)
         self.assertEqual(len(self.provider.calls), 2)
 
     def test_owner_profile_transition_never_replays_unknown_high_call(self):

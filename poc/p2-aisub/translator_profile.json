@@ -1,5 +1,5 @@
 {
   "provider": "antigravity",
-  "model": "gemini-4-hydrogen-high",
-  "thinking_level": "high"
+  "model": "gemini-4-neon-low",
+  "thinking_level": "low"
 }
