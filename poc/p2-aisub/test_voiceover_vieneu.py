@@ -72,12 +72,60 @@ class VieNeuAdapterTests(unittest.TestCase):
         download = Mock(side_effect=cached)
         hub = SimpleNamespace(constants=SimpleNamespace(HF_HUB_OFFLINE=True),
                               hf_hub_download=download)
-        with patch.dict("sys.modules", {"huggingface_hub": hub}):
+        with patch.dict("sys.modules", {"huggingface_hub": hub}), \
+                patch("voiceover_vieneu._bind_missing_codec_ref") as bind:
             self.assertEqual(_cached_profile(), {
                 "backbone_repo": str(Path("model")),
                 "onnx_dir": str(Path("model") / "onnx_int8"),
             })
         self.assertEqual(download.call_count, 19)
+        bind.assert_called_once_with(Path("codec") / "moss_audio_tokenizer_decode_full.onnx")
+
+    def test_missing_codec_ref_created_without_overwriting_other_ref(self):
+        from pathlib import Path
+        from tempfile import TemporaryDirectory
+        from voiceover_vieneu import _bind_missing_codec_ref, CODEC_REVISION
+        with TemporaryDirectory() as root:
+            base = Path(root)
+            snapshot = base / "snapshots" / CODEC_REVISION
+            snapshot.mkdir(parents=True)
+            codec = snapshot / "moss_audio_tokenizer_decode_full.onnx"
+            codec.touch()
+            ref = base / "refs" / "main"
+            _bind_missing_codec_ref(codec)
+            self.assertEqual(ref.read_text(), CODEC_REVISION)
+            _bind_missing_codec_ref(codec)
+            ref.write_text("a" * 40)
+            with self.assertRaisesRegex(RuntimeError, "CODEC_PROFILE_MISMATCH"):
+                _bind_missing_codec_ref(codec)
+            self.assertEqual(ref.read_text(), "a" * 40)
+
+    def test_benchmark_packages_reused_without_replacing_owner_path(self):
+        from pathlib import Path
+        from tempfile import TemporaryDirectory
+        import sys
+        from voiceover_vieneu import _reuse_benchmark_packages
+        with TemporaryDirectory() as root:
+            base = Path(root)
+            env = base / "venv"
+            exe = env / "Scripts" / "python.exe"
+            exe.parent.mkdir(parents=True)
+            exe.touch()
+            packages = env / "Lib" / "site-packages"
+            packages.mkdir(parents=True)
+            (base / "sdk385-ready.txt").write_text(str(exe), encoding="utf-8")
+            cfg = env / "pyvenv.cfg"
+            cfg.write_text("version = " + ".".join(map(str, sys.version_info[:3])))
+            previous = sys.path[:]
+            try:
+                _reuse_benchmark_packages(base)
+                _reuse_benchmark_packages(base)
+                self.assertEqual(sys.path, previous + [str(packages)])
+                cfg.write_text("version = 2.7.0")
+                with self.assertRaisesRegex(RuntimeError, "ABI_MISMATCH"):
+                    _reuse_benchmark_packages(base)
+            finally:
+                sys.path[:] = previous
 
     def test_cache_failure_does_not_start_sdk(self):
         create = Mock()
