@@ -1180,6 +1180,23 @@ for ($i=0; $i -lt $waitSeconds; $i++) {
             Write-Output ('G2_ST01_REPORT_BASE64='+$encoded)
         }
     }
+    if ($receipt.operation -ceq 'owner-g2-st04-retrospective') {
+        $f=Join-Path $outbox ('g2-st04-'+$nonce+'.json')
+        $v=Get-Content -LiteralPath $f -Raw|ConvertFrom-Json
+        if($v.schema -cne 'TTV-G2-ST04-V1' -or $v.nonce -cne $nonce -or $v.data.model -cne 'gemini-4-neon-low' -or $v.data.status -cnotmatch '^[A-Z0-9_]{1,100}$'){throw 'G2_ST04_RECEIPT_INVALID'}
+        Write-Output ('G2_ST04_STATUS='+$v.data.status)
+        Write-Output ('G2_ST04_MODEL='+$v.data.model)
+        Write-Output ('G2_ST04_TRACE_RECORDS='+[int]$v.data.trace_records)
+        Write-Output ('G2_ST04_TOOL_RECORDS='+[int]$v.data.tool_records)
+        Write-Output ('G2_ST04_ELAPSED_MS='+[int]$v.data.elapsed_ms)
+        if($v.data.trace_hash -cmatch '^[a-f0-9]{64}$'){Write-Output ('G2_ST04_TRACE_SHA256='+$v.data.trace_hash)}
+        if($v.data.status -ceq 'ST04_LEARNING_CANDIDATE'){
+            $report=$v.data.report|ConvertTo-Json -Depth 5 -Compress
+            if($report.Length -gt 18000 -or $report -match 'https?://|magnet:\?|[a-fA-F0-9]{40,}'){throw 'G2_ST04_REPORT_INVALID'}
+            $encoded=[Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($report))
+            Write-Output ('G2_ST04_REPORT_BASE64='+$encoded)
+        }
+    }
     if ($receipt.operation -ceq 'owner-neon-low-install') {
         $f=Join-Path $outbox ('neon-low-install-'+$nonce+'.json')
         $v=Get-Content -LiteralPath $f -Raw|ConvertFrom-Json
