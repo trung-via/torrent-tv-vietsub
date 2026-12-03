@@ -1133,7 +1133,7 @@ for ($i=0; $i -lt $waitSeconds; $i++) {
             if($value -cnotmatch '^[A-Z0-9_]{1,100}$'){throw 'G3_FILM_READ_VALUE_INVALID'}
             Write-Output ('G3_FILM_'+$key.ToUpperInvariant()+'='+$value)
         }
-        foreach($key in @('p3','claim','provider','download','verified','cache','p4_200','p4_204','stdout_bytes','stderr_bytes','tool_calls','tool_errors','download_actions','browser_downloads','challenge_first','challenge_last','challenge_count','strong_challenge','ordinary_after','error_before_challenge','error_after_challenge','agy_processes','job_processes','partial_downloads')){
+        foreach($key in @('p3','claim','provider','download','verified','cache','p4_200','p4_204','stdout_bytes','stderr_bytes','tool_calls','tool_errors','download_actions','browser_downloads','challenge_first','challenge_last','challenge_count','strong_challenge','ordinary_after','error_before_challenge','error_after_challenge','agy_processes','job_processes','partial_downloads','chrome_profile_processes','active_downloads')){
             $value=[int]$v.data.$key
             if($value -lt -1 -or $value -gt 1073741824){throw 'G3_FILM_READ_COUNT_INVALID'}
             Write-Output ('G3_FILM_'+$key.ToUpperInvariant()+'='+$value)
