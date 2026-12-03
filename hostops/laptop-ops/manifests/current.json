@@ -4,6 +4,6 @@
   "category": "diagnostics",
   "risk": "ROUTINE",
   "script_path": "hostops/laptop-ops/operations/owner-breeder-checkpoint-readonly.ps1",
-  "script_sha256": "8500878d7a850466c7802b487cda26c9a261c3e0121fa3449fff7d1fd65ae8df",
+  "script_sha256": "7b97afc43a5ee3d03995bf966b69b32515d856f4f353ad96994e8da1aed95875",
   "arguments": []
 }

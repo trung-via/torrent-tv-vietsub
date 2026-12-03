@@ -37,10 +37,13 @@ def main():
     for f in (spool/"History").glob("request-*.json"):
         try:
             v=json.loads(f.read_text(encoding="utf-8-sig"))
-            if v.get("source_commit")=="df42dd056a1bffc4309138f3edfd15d99f9d9433" and v.get("operation")=="owner-u5-p4-cursor-install" and re.fullmatch("[a-f0-9]{32}",v["nonce"]):matches.append(v)
+            if v.get("source_commit")=="df42dd056a1bffc4309138f3edfd15d99f9d9433" and re.fullmatch("[a-f0-9]{32}",v["nonce"]):matches.append(v)
         except (OSError,ValueError,KeyError):pass
     status="NO_UNIQUE_REQUEST"
     if len(matches)==1:
+        receipt=json.loads((spool/"History"/("receipt-"+matches[0]["nonce"]+".json")).read_text(encoding="utf-8-sig"))
+        if receipt.get("source_commit")!=matches[0]["source_commit"] or receipt.get("nonce")!=matches[0]["nonce"] or receipt.get("result")!="FAILED_NO_RETRY":raise ValueError("RECEIPT_MISMATCH")
+        out["windows"]=int(receipt.get("operation")=="owner-u5-p4-cursor-install")
         log=root.parent/"LaptopHostOps"/("run-"+matches[0]["nonce"])/"full-owner-output.log"
         if log.is_file():
             raw=log.read_bytes()
