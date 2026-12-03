@@ -1,0 +1,101 @@
+# G3 approved personal-device upgrade; reuse existing Flow3 APK preflight and in-place install.
+$ErrorActionPreference='Stop'
+$PSNativeCommandUseErrorActionPreference=$false
+Set-StrictMode -Version Latest
+if($env:GITHUB_REPOSITORY -cne 'trung-via/torrent-tv-vietsub' -or $env:RUNNER_NAME -cne 'torrent-tv-vietsub-win' -or $env:RUNNER_OS -cne 'Windows'){throw 'G3_RUNNER_MISMATCH'}
+$cache=Join-Path $env:RUNNER_WORKSPACE '_omp-fast-cache'
+$candidate='0ba709458bf4e6105619ac21c8769540632c8c14'
+$sha='40f62358ce3f590780478439543e201f7155d1ffbfeb19b9089d72731a9c0585'
+$stage=Join-Path $cache ('omp-upgrade-staged\'+$candidate)
+$apk=Join-Path $stage 'app-armeabi-v7a-sideload-debug.apk'
+$meta=Get-Content -LiteralPath (Join-Path $stage 'stage-receipt.txt')
+foreach($line in @('schema=TTV-FLOW3-DUAL-APK-STAGE-V1',('app_commit='+$candidate),'baseline_commit=a6bd7882054b2d942809502c34c25c5b9c682cd1','omp_commit=92e3122880b9b7c0dd16224e001a03e837996393','submodule_commit=54ad1a13a398edfe324be1d4956424272df90d00','variant=app-armeabi-v7a-sideload-debug.apk',('sha256='+$sha),'run_id=47082876586','device_installed=no')){
+    if($meta -cnotcontains $line){throw 'G3_STAGE_RECEIPT_DRIFT'}
+}
+if((Get-FileHash -LiteralPath $apk -Algorithm SHA256).Hash.ToLowerInvariant() -cne $sha){throw 'G3_STAGED_APK_DRIFT'}
+Write-Output 'G3_STAGED_APK_SHA256_PASS'
+# Check the exact completed Owner maintenance receipt before TV mutation.
+$spool=Join-Path $env:ProgramData 'TorrentTVVietsub\LaptopHostOps'
+$req=Get-Content -LiteralPath (Join-Path $spool 'Requests\request.json') -Raw|ConvertFrom-Json
+$rr=Get-Content -LiteralPath (Join-Path $spool 'Receipts\receipt.json') -Raw|ConvertFrom-Json
+if($req.source_commit -cne 'fd8400acf6ac81cbfa78a62362c9d882a36fa21c' -or $rr.source_commit -cne 'fd8400acf6ac81cbfa78a62362c9d882a36fa21c' -or $rr.operation -cne 'owner-g3-vieneu-install' -or $rr.result -cne 'SUCCESS' -or $rr.nonce -cne $req.nonce){throw 'G3_OWNER_RECEIPT_DRIFT'}
+$v=Get-Content -LiteralPath (Join-Path $spool ('Receipts\g3-install-'+$req.nonce+'.json')) -Raw|ConvertFrom-Json
+if($v.schema -cne 'TTV-G3-OWNER-INSTALL-V1' -or $v.nonce -cne $req.nonce -or $v.source -cne '2f88208ba40ec061fc69a5e28b3bb6c0a97aa6aa' -or $v.result -cne 'INSTALLED_OWNER_READY' -or [int]$v.count -ne 12){throw 'G3_OWNER_NOT_READY'}
+if([string](Get-ScheduledTask -TaskName 'TorrentTV-Vietsub-OwnerAgent' -TaskPath '\').State -cne 'Running'){throw 'G3_OWNER_TASK_NOT_RUNNING'}
+Write-Output 'G3_OWNER_INSTALL_RECEIPT_PASS'
+$nonce=$req.nonce
+        $adb='C:\TOOL\Android-SDK\platform-tools\adb.exe'
+        $devices=@(& $adb devices 2>$null)
+        $auth=@($devices|Where-Object{$_ -match '^\S+\s+device(\s|$)'})
+        if($LASTEXITCODE -ne 0 -or $auth.Count -ne 1 -or @($devices|Where-Object{$_ -match '^\S+\s+(offline|unauthorized)(\s|$)'}).Count){Write-Output 'FLOW3_DUAL_TV_HOLD_ADB_UNAVAILABLE';return}
+        $serial=($auth[0] -split '\s+')[0]
+        if(((& $adb -s $serial shell getprop ro.product.model 2>$null)|Out-String).Trim() -cne 'MiTV-ASTR0'){throw 'FLOW3_DUAL_TV_MODEL'}
+        $abi=((& $adb -s $serial shell getprop ro.product.cpu.abilist 2>$null)|Out-String).Trim()
+        if($LASTEXITCODE -ne 0 -or ($abi -split ',') -cnotcontains 'armeabi-v7a'){throw 'FLOW3_DUAL_TV_ABI'}
+        $pkg='com.spacesarmat.omp.test'
+        $act=((& $adb -s $serial shell dumpsys activity activities 2>$null)|Out-String)
+        if($LASTEXITCODE -ne 0){throw 'FLOW3_DUAL_TV_ACTIVITY'}
+        $playing=@($act -split '\r?\n'|Where-Object{$_ -match 'mResumedActivity|topResumedActivity' -and $_ -match 'com\.spacesarmat\.omp\.test/' -and $_ -match 'PlayerActivity'}).Count -gt 0
+        $paths=@(& $adb -s $serial shell pm path $pkg 2>$null|ForEach-Object{([string]$_).Trim()})
+        if($LASTEXITCODE -ne 0 -or $paths.Count -ne 1 -or $paths[0] -notmatch '^package:(/data/app/[^ \r\n]+/base\.apk)$'){Write-Output 'FLOW3_DUAL_TV_HOLD_OLD_APK_LAYOUT';return}
+        $remote=$Matches[1]
+        $currentHash=((& $adb -s $serial shell sha256sum $remote 2>$null)|Out-String).Trim()
+        if($LASTEXITCODE -ne 0 -or $currentHash -notmatch '^([a-fA-F0-9]{64})\s'){throw 'G3_TV_READBACK_HASH'}
+        $currentSha=$Matches[1].ToLowerInvariant()
+        if($currentSha -ceq $sha){Write-Output 'G3_TV_ALREADY_INSTALLED_HASH_PASS';return}
+        if($playing){Write-Output 'G3_TV_HOLD_ACTIVE_PLAYBACK';return}
+        # Retain actual old base APK privately for rollback, no device writes.
+        $rollback=Join-Path $cache ('g3-vieneu-rollback\'+$nonce)
+        New-Item -ItemType Directory -Path $rollback -ErrorAction Stop|Out-Null
+        $old=Join-Path $rollback 'previous-base.apk'
+        & $adb -s $serial pull $remote $old 2>$null|Out-Null
+        if($LASTEXITCODE -ne 0 -or -not (Test-Path -LiteralPath $old -PathType Leaf)){throw 'FLOW3_DUAL_TV_OLD_APK_READ'}
+        $oldsha=(Get-FileHash -LiteralPath $old -Algorithm SHA256).Hash.ToLowerInvariant()
+        if($oldsha -cne $currentSha){throw 'G3_TV_BACKUP_HASH_MISMATCH'}
+        $tool=@(Get-ChildItem -LiteralPath 'C:\TOOL\Android-SDK\build-tools' -Directory|Where-Object{(Test-Path -LiteralPath (Join-Path $_.FullName 'apksigner.bat')) -and (Test-Path -LiteralPath (Join-Path $_.FullName 'aapt2.exe'))}|Sort-Object Name -Descending|Select-Object -First 1)
+        if($tool.Count -ne 1){throw 'FLOW3_DUAL_SDK_TOOLS'}
+        $signer=Join-Path $tool[0].FullName 'apksigner.bat'
+        $aapt=Join-Path $tool[0].FullName 'aapt2.exe'
+        $jdk=@(Get-ChildItem -LiteralPath 'C:\Program Files\Eclipse Adoptium' -Directory|Where-Object{$_.Name -like 'jdk-21*' -and (Test-Path -LiteralPath (Join-Path $_.FullName 'bin\java.exe'))}|Sort-Object Name -Descending|Select-Object -First 1)
+        if($jdk.Count -ne 1){throw 'FLOW3_DUAL_JAVA'}
+        $env:JAVA_HOME=$jdk[0].FullName
+        function Cert([string]$file){
+            $lines=@(& $signer verify --print-certs $file 2>$null)
+            if($LASTEXITCODE -ne 0){throw 'FLOW3_DUAL_APK_SIGNATURE'}
+            $digests=@($lines|ForEach-Object{if($_ -match '^Signer #\d+ certificate SHA-256 digest: ([0-9a-fA-F]{64})$'){$Matches[1].ToLowerInvariant()}})
+            if($digests.Count -ne 1){throw 'FLOW3_DUAL_APK_SIGNER_COUNT'}
+            return $digests[0]
+        }
+        function Version([string]$file){
+            $lines=@(& $aapt dump badging $file 2>$null)
+            if($LASTEXITCODE -ne 0){throw 'FLOW3_DUAL_APK_BADGING'}
+            $p=@($lines|Where-Object{$_ -match "^package: name='com\.spacesarmat\.omp\.test' versionCode='\d+'"})
+            if($p.Count -ne 1 -or $p[0] -notmatch "versionCode='(\d+)'"){throw 'FLOW3_DUAL_APK_PACKAGE'}
+            return [long]$Matches[1]
+        }
+        $oldcert=Cert $old;$newcert=Cert $apk
+        $oldver=Version $old;$newver=Version $apk
+
+if($oldcert -cne $newcert){Write-Output 'G3_TV_HOLD_SIGNER_MISMATCH';return}
+if($newver -lt $oldver){Write-Output 'G3_TV_HOLD_VERSION_DOWNGRADE';return}
+Write-Output 'G3_TV_PREFLIGHT_PASS_ARM32_SIGNER_VERSION_ROLLBACK'
+# Recheck playback and base hash immediately before a single in-place replacement.
+$act=((& $adb -s $serial shell dumpsys activity activities 2>$null)|Out-String)
+if($LASTEXITCODE -ne 0){throw 'G3_TV_ACTIVITY_RECHECK'}
+if(@($act -split '\r?\n'|Where-Object{$_ -match 'mResumedActivity|topResumedActivity' -and $_ -match 'com\.spacesarmat\.omp\.test/' -and $_ -match 'PlayerActivity'}).Count){Write-Output 'G3_TV_HOLD_ACTIVE_PLAYBACK';return}
+$hash=((& $adb -s $serial shell sha256sum $remote 2>$null)|Out-String).Trim()
+if($LASTEXITCODE -ne 0 -or $hash -notmatch '^([a-fA-F0-9]{64})\s' -or $Matches[1].ToLowerInvariant() -cne $oldsha){throw 'G3_TV_OLD_APK_DRIFT'}
+$intent=Join-Path $rollback 'install-intent.json'
+$bytes=[Text.Encoding]::UTF8.GetBytes((@{schema='TTV-G3-TV-INSTALL-INTENT-V1';owner_nonce=$nonce;candidate=$candidate;old_sha256=$oldsha;new_sha256=$sha;utc=[DateTimeOffset]::UtcNow.ToUnixTimeSeconds()}|ConvertTo-Json -Compress))
+$fs=[IO.File]::Open($intent,[IO.FileMode]::CreateNew,[IO.FileAccess]::Write,[IO.FileShare]::None)
+try{$fs.Write($bytes,0,$bytes.Length);$fs.Flush($true)}finally{$fs.Dispose()}
+$result=@(& $adb -s $serial install -r $apk 2>&1)
+if($LASTEXITCODE -ne 0 -or ($result|Out-String) -notmatch '(?m)^\s*Success\s*$'){Write-Output 'G3_TV_INSTALL_UNCERTAIN_NO_REPLAY';return}
+$paths=@(& $adb -s $serial shell pm path $pkg 2>$null|ForEach-Object{([string]$_).Trim()})
+if($LASTEXITCODE -ne 0 -or $paths.Count -ne 1 -or $paths[0] -notmatch '^package:(/data/app/[^ \r\n]+/base\.apk)$'){throw 'G3_TV_READBACK_PACKAGE'}
+$remote=$Matches[1]
+$hash=((& $adb -s $serial shell sha256sum $remote 2>$null)|Out-String).Trim()
+if($LASTEXITCODE -ne 0 -or $hash -notmatch '^([a-fA-F0-9]{64})\s' -or $Matches[1].ToLowerInvariant() -cne $sha){throw 'G3_TV_READBACK_HASH'}
+[IO.File]::WriteAllText((Join-Path $rollback 'installed.json'),(@{schema='TTV-G3-TV-INSTALLED-V1';owner_nonce=$nonce;sha256=$sha;data_clear=$false;utc=[DateTimeOffset]::UtcNow.ToUnixTimeSeconds()}|ConvertTo-Json -Compress),[Text.UTF8Encoding]::new($false))
+Write-Output ('G3_TV_INSTALLED_SHA256='+$sha)
+Write-Output 'G3_TV_INSTALL_PASS_HASH_DATA_PRESERVED'
