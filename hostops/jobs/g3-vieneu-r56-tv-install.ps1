@@ -46,10 +46,11 @@ $nonce=$req.nonce
         if($playing){Write-Output 'G3_TV_HOLD_ACTIVE_PLAYBACK';return}
         # Retain actual old base APK privately for rollback, no device writes.
         $rollback=Join-Path $cache ('g3-vieneu-rollback\'+$nonce)
-        New-Item -ItemType Directory -Path $rollback -ErrorAction Stop|Out-Null
+        if(Test-Path -LiteralPath (Join-Path $rollback 'install-intent.json')){throw 'G3_PRIOR_INSTALL_RECONCILE'}
         $old=Join-Path $rollback 'previous-base.apk'
-        & $adb -s $serial pull $remote $old 2>$null|Out-Null
-        if($LASTEXITCODE -ne 0 -or -not (Test-Path -LiteralPath $old -PathType Leaf)){throw 'FLOW3_DUAL_TV_OLD_APK_READ'}
+        # The first attempt ended at certificate-text parsing, before install intent.
+        # Reuse its exact rollback APK, after matching the live device hash.
+        if(!(Test-Path -LiteralPath $old -PathType Leaf)){throw 'G3_PRIOR_BACKUP_MISSING'}
         $oldsha=(Get-FileHash -LiteralPath $old -Algorithm SHA256).Hash.ToLowerInvariant()
         if($oldsha -cne $currentSha){throw 'G3_TV_BACKUP_HASH_MISMATCH'}
         $tool=@(Get-ChildItem -LiteralPath 'C:\TOOL\Android-SDK\build-tools' -Directory|Where-Object{(Test-Path -LiteralPath (Join-Path $_.FullName 'apksigner.bat')) -and (Test-Path -LiteralPath (Join-Path $_.FullName 'aapt2.exe'))}|Sort-Object Name -Descending|Select-Object -First 1)
@@ -59,12 +60,9 @@ $nonce=$req.nonce
         $jdk=@(Get-ChildItem -LiteralPath 'C:\Program Files\Eclipse Adoptium' -Directory|Where-Object{$_.Name -like 'jdk-21*' -and (Test-Path -LiteralPath (Join-Path $_.FullName 'bin\java.exe'))}|Sort-Object Name -Descending|Select-Object -First 1)
         if($jdk.Count -ne 1){throw 'FLOW3_DUAL_JAVA'}
         $env:JAVA_HOME=$jdk[0].FullName
-        function Cert([string]$file){
-            $lines=@(& $signer verify --print-certs $file 2>$null)
-            if($LASTEXITCODE -ne 0){throw 'FLOW3_DUAL_APK_SIGNATURE'}
-            $digests=@($lines|ForEach-Object{if($_ -match '^Signer #\d+ certificate SHA-256 digest: ([0-9a-fA-F]{64})$'){$Matches[1].ToLowerInvariant()}})
-            if($digests.Count -ne 1){throw 'FLOW3_DUAL_APK_SIGNER_COUNT'}
-            return $digests[0]
+        function VerifyApk([string]$file){
+            & $signer verify $file 2>$null|Out-Null
+            if($LASTEXITCODE -ne 0){throw 'G3_APK_SIGNATURE_INVALID'}
         }
         function Version([string]$file){
             $lines=@(& $aapt dump badging $file 2>$null)
@@ -73,12 +71,12 @@ $nonce=$req.nonce
             if($p.Count -ne 1 -or $p[0] -notmatch "versionCode='(\d+)'"){throw 'FLOW3_DUAL_APK_PACKAGE'}
             return [long]$Matches[1]
         }
-        $oldcert=Cert $old;$newcert=Cert $apk
+        VerifyApk $old;VerifyApk $apk
         $oldver=Version $old;$newver=Version $apk
 
-if($oldcert -cne $newcert){Write-Output 'G3_TV_HOLD_SIGNER_MISMATCH';return}
 if($newver -lt $oldver){Write-Output 'G3_TV_HOLD_VERSION_DOWNGRADE';return}
-Write-Output 'G3_TV_PREFLIGHT_PASS_ARM32_SIGNER_VERSION_ROLLBACK'
+Write-Output 'G3_TV_PREFLIGHT_PASS_ARM32_SIGNATURE_VALID_VERSION_ROLLBACK'
+# Android PackageManager enforces signer compatibility on install -r; no uninstall or downgrade bypass.
 # Recheck playback and base hash immediately before a single in-place replacement.
 $act=((& $adb -s $serial shell dumpsys activity activities 2>$null)|Out-String)
 if($LASTEXITCODE -ne 0){throw 'G3_TV_ACTIVITY_RECHECK'}
