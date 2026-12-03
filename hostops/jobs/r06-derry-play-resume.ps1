@@ -20,9 +20,28 @@ $a=@(& $adb devices 2>$null|Where-Object{$_ -match '^\S+\s+device(?:\s|$)'})
 if($LASTEXITCODE -ne 0 -or $a.Count -ne 1){throw 'R06_ADB'}
 $serial=($a[0] -split '\s+')[0]
 if(((& $adb -s $serial shell getprop ro.product.model 2>$null)|Out-String).Trim() -cne 'MiTV-ASTR0'){throw 'R06_DEVICE'}
-$activity=((& $adb -s $serial shell dumpsys activity activities 2>$null)|Out-String)
-$fg=($activity -split '\r?\n'|Where-Object{$_ -match 'mResumedActivity|topResumedActivity'}) -join ' '
-if($fg -notmatch 'com\.spacesarmat\.omp\.test/[^\s}]*MainActivity' -or $fg -match 'PlayerActivity'){throw 'R06_CURRENT_SCREEN_NOT_IDLE_MAIN'}
+function ReadScreen {
+ $activity=((& $adb -s $serial shell dumpsys activity activities 2>$null)|Out-String)
+ $window=((& $adb -s $serial shell dumpsys window windows 2>$null)|Out-String)
+ $fg=($activity -split '\r?\n'|Where-Object{$_ -match 'mResumedActivity|topResumedActivity'}) -join ' '
+ $focus=($window -split '\r?\n'|Where-Object{$_ -match 'mCurrentFocus='}) -join ' '
+ if(($fg+' '+$focus) -match 'com\.spacesarmat\.omp\.test/[^\s}]*(?:PlayerActivity|NativePlayer)'){return 'PLAYER'}
+ if(($fg+' '+$focus) -match 'com\.spacesarmat\.omp\.test/[^\s}]*MainActivity'){return 'MAIN'}
+ return 'OTHER'
+}
+$screen=ReadScreen
+Write-Output ('R06_RECOVERY_BEFORE_SCREEN='+$screen)
+if($screen -eq 'PLAYER'){throw 'R06_CURRENT_PLAYER_PRESENT_NO_REPLAY'}
+if($screen -ne 'MAIN'){
+ & $adb -s $serial shell input keyevent KEYCODE_WAKEUP 2>$null|Out-Null
+ if($LASTEXITCODE -ne 0){throw 'R06_WAKE_FAILED'}
+ $opened=((& $adb -s $serial shell am start -W -n ($pkg+'/com.spacesarmat.omp.MainActivity') 2>$null)|Out-String)
+ if($LASTEXITCODE -ne 0 -or $opened -match '(Error|Exception|Status:\s*timeout)'){throw 'R06_OMP_OPEN_FAILED'}
+ Start-Sleep -Seconds 1
+ $screen=ReadScreen
+}
+Write-Output ('R06_RECOVERY_READY_SCREEN='+$screen)
+if($screen -ne 'MAIN'){throw 'R06_CURRENT_SCREEN_NOT_IDLE_MAIN'}
 $pref=((& $adb -s $serial shell run-as $pkg cat shared_prefs/ttv-flow3-vietsub-v1.xml 2>$null)|Out-String)
 if($LASTEXITCODE -ne 0){throw 'R06_PRIOR_INTENT_UNVERIFIED'}
 if($pref -match [regex]::Escape('name="'+$rid+'"')){throw 'R06_PRIOR_INTENT_CONSUMED_NO_REPLAY'}
