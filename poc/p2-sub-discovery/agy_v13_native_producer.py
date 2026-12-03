@@ -46,6 +46,10 @@ class NativeTerminalNoSource(AgyEnglishUnavailable):
     """Known finished CLI and proven absence of a download-capable action."""
 
 
+class NativeTerminalAccessBlocked(AgyEnglishUnavailable):
+    """Completed access denial with independently reconciled no-download effect."""
+
+
 def _hold(code):
     raise AgyEnglishUnavailable("AGY_EN_NATIVE_" + code)
 
@@ -388,7 +392,7 @@ def _observed_outcomes(stdout, host):
     return tuple(outcomes)
 
 
-def _terminal_no_source(stdout):
+def _terminal_no_source(stdout, *, expected="NO_PLAUSIBLE_CANDIDATE"):
     """Completed V13.1 trace without explicit download initiation.
 
     This is necessary, not sufficient: the browser/download observations
@@ -442,7 +446,7 @@ def _terminal_no_source(stdout):
         if not isinstance(payload, dict):
             response = result.get("response")
             payload = json.loads(response) if isinstance(response, str) else None
-        return seen and isinstance(payload, dict) and payload.get("status") == "NO_PLAUSIBLE_CANDIDATE"
+        return seen and isinstance(payload, dict) and payload.get("status") == expected
     except (ValueError, TypeError, AttributeError):
         return False
 
@@ -508,14 +512,15 @@ def _download_observation(profile, dest):
         return None
 
 
-def _finish_no_source(stdout, profile, dest, before, run, *, observe=None, wait=None):
+def _finish_no_source(stdout, profile, dest, before, run, *, observe=None, wait=None,
+                      expected="NO_PLAUSIBLE_CANDIDATE"):
     """Reconcile the real search path, not just the model's final message.
 
     Two unchanged post-CLI observations separated by a quiet interval are
     bounded local evidence, not a guarantee about future asynchronous JS.
     Any observed mutation/download/partial/unknown state retains the claim.
     """
-    if before is None or not _terminal_no_source(stdout):
+    if before is None or not _terminal_no_source(stdout, expected=expected):
         return False
     observe = observe or _download_observation
     wait = wait or time.sleep
@@ -526,9 +531,12 @@ def _finish_no_source(stdout, profile, dest, before, run, *, observe=None, wait=
     second = observe(profile, dest)
     if second != before:
         return False
-    _write(run / "no-source-observation.json", {"schema": "TTV-NATIVE-NO-SOURCE-V1",
+    observation = {"schema": "TTV-NATIVE-NO-SOURCE-V1",
         "basis": "CLI_TERMINAL_AND_STABLE_BROWSER_HISTORY_DIRECTORY",
-        "before": before, "after": [first, second], "quiet_seconds": 2})
+        "before": before, "after": [first, second], "quiet_seconds": 2}
+    if expected == "ACCESS_BLOCKED":
+        observation["terminal_status"] = expected
+    _write(run / "no-source-observation.json", observation)
     return True
 
 
@@ -624,7 +632,18 @@ def run_windows(request, run, profile, duration, fps):
         if not 0 < stream.stat().st_size <= MAX_JSON:
             _hold("STREAM_INVALID")
         stdout = stream.read_text(encoding="utf-8", errors="strict")
-        outcomes = _observed_outcomes(stdout, host)
+        try:
+            outcomes = _observed_outcomes(stdout, host)
+        except AgyEnglishUnavailable as exc:
+            if str(exc) != "AGY_EN_NATIVE_ACCESS_BLOCKED":
+                raise
+            # Do not continue navigating, download, or bypass an access denial.
+            # Reuse the existing no-effect reconciliation: completed CLI,
+            # complete trace/final result, and stable local download evidence.
+            if _finish_no_source(stdout, profile, dest, baseline, run,
+                                 expected="ACCESS_BLOCKED"):
+                raise NativeTerminalAccessBlocked("AGY_EN_NATIVE_ACCESS_BLOCKED") from None
+            raise
         fresh = []
         for attempt in range(12):
             fresh = _fresh_downloads(profile, dest, before, wall)
@@ -746,8 +765,10 @@ class NativeBrowserProducer:
         except Exception as exc:
             pre_provider = self.execute is run_windows and not (run / "provider.started.json").exists()
             terminal_no_source = isinstance(exc, NativeTerminalNoSource)
-            known = completed_artifact or pre_provider or terminal_no_source
+            terminal_access_blocked = isinstance(exc, NativeTerminalAccessBlocked)
+            known = completed_artifact or pre_provider or terminal_no_source or terminal_access_blocked
             status = ("PRE_PROVIDER_BLOCKED" if pre_provider else
+                      "ACCESS_BLOCKED" if terminal_access_blocked else
                       "NO_SOURCE" if terminal_no_source else
                       "SOURCE_REJECTED" if completed_artifact else "RESULT_UNKNOWN_REVIEW_REQUIRED")
             if run.is_dir():
@@ -760,7 +781,12 @@ class NativeBrowserProducer:
                     raise NativeNoCall("AGY_EN_NATIVE_PRE_PROVIDER_BLOCKED") from None
                 if terminal_no_source:
                     raise NativeTerminalNoSource("AGY_EN_NATIVE_NO_SOURCE") from None
+                if terminal_access_blocked:
+                    raise NativeTerminalAccessBlocked("AGY_EN_NATIVE_ACCESS_BLOCKED") from None
                 raise AgyEnglishUnavailable("AGY_EN_NATIVE_" + status) from None
+            if isinstance(exc, AgyEnglishUnavailable) and str(exc) == "AGY_EN_NATIVE_ACCESS_BLOCKED":
+                # Keep the unknown-effect claim, but expose the actual failed boundary.
+                raise AgyEnglishUnavailable("AGY_EN_NATIVE_ACCESS_BLOCKED_RESULT_UNKNOWN") from None
             raise AgyEnglishUnavailable("AGY_EN_NATIVE_RESULT_UNKNOWN") from None
 
 
