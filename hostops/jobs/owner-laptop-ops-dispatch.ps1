@@ -918,6 +918,15 @@ for ($i=0; $i -lt $waitSeconds; $i++) {
             Write-Output ('BREEDER_QA_'+$field.ToUpperInvariant()+'='+[long]$v.$field)
         }
     }
+    if ($receipt.operation -ceq 'owner-breeder-checkpoint-readonly' -and $v.status -clike 'BENCH_*' -and $v.PSObject.Properties['medium_ms']) {
+        foreach($tag in @('baseline','medium','neon')){
+            foreach($key in @('ms','cues','cps17','cps30','cpl42','literal','lines2','route')){
+                $field=$tag+'_'+$key
+                if($v.$field -isnot [ValueType] -or [long]$v.$field -lt 0 -or [long]$v.$field -gt 1000000){throw 'BENCH_COUNT_INVALID'}
+                Write-Output ('BREEDER_BENCH_'+$field.ToUpperInvariant()+'='+[long]$v.$field)
+            }
+        }
+    }
     if ($receipt.operation -ceq 'owner-breeder-en-resume') {
         $file=Join-Path $outbox ('breeder-en-resume-'+$nonce+'.json')
         $item=Get-Item -LiteralPath $file -ErrorAction Stop
