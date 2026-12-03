@@ -4,6 +4,6 @@
   "category": "diagnostics",
   "risk": "ROUTINE",
   "script_path": "hostops/laptop-ops/operations/owner-g1-postinstall-readonly.ps1",
-  "script_sha256": "98523d3b5032f5c043151a2c97241131ef78d505e02f43b0c4e4a87cfc7ac972",
+  "script_sha256": "07edfd2ec81f8ecf36b8c8e02865b066ab25fb1b0fc5a7ecd7618efd7c19ffb4",
   "arguments": []
 }
