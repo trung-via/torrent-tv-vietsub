@@ -9,7 +9,7 @@ $owner=Join-Path $env:LOCALAPPDATA 'TorrentTVVietsub\OwnerBridge'
 $py=@'
 import pathlib,sys,json,re,time,ast
 root=pathlib.Path(sys.argv[1])
-out={"scope":"UNAVAILABLE","event":"NONE","p3":0,"claim":0,"provider":0,"download":0,"verified":0,"cache":0,"terminal":"NONE","reason":"NONE","block":"NONE","p4_200":0,"p4_204":0}
+out={"scope":"UNAVAILABLE","event":"NONE","p3":0,"claim":0,"provider":0,"download":0,"verified":0,"cache":0,"terminal":"NONE","reason":"NONE","block":"NONE","p4_200":0,"p4_204":0,"error_type":"NONE","browser_hint":"NONE","stdout_bytes":0,"stderr_bytes":0,"tool_calls":0,"tool_errors":0,"download_actions":0,"browser_downloads":-1}
 def read(p,limit=65536):
     if p.is_symlink() or not p.is_file() or not 0<p.stat().st_size<=limit:raise ValueError()
     return json.loads(p.read_text(encoding="utf-8-sig"))
@@ -68,12 +68,56 @@ def run():
         for node in ast.walk(ast.parse(p.read_text(encoding="utf-8-sig"))):
             if isinstance(node,ast.Constant) and isinstance(node.value,str) and re.fullmatch(r"[A-Z][A-Z0-9_]{3,100}",node.value):
                 allowed.add(node.value)
+            if isinstance(node,ast.Call) and isinstance(node.func,ast.Name) and node.func.id=="_hold" and node.args and isinstance(node.args[0],ast.Constant) and isinstance(node.args[0].value,str) and re.fullmatch(r"[A-Z0-9_]{2,80}",node.args[0].value):
+                allowed.add("AGY_EN_NATIVE_"+node.args[0].value)
     if (job/"terminal.json").is_file():
         t=read(job/"terminal.json")
         status=t.get("status")
         out["terminal"]=status if status in ("SOURCE_REJECTED","RESULT_UNKNOWN_REVIEW_REQUIRED","PRE_PROVIDER_BLOCKED","NO_SOURCE") else "OTHER"
         reason=t.get("reason")
         out["reason"]=reason if reason in allowed else "OTHER" if reason else "NONE"
+        typ=t.get("error_type")
+        out["error_type"]=typ.upper() if typ in ("AgyEnglishUnavailable","TimeoutExpired","OSError","PermissionError","ValueError","UnicodeDecodeError","FileNotFoundError","RuntimeError","HTTPError","URLError") else "OTHER"
+    stdout=job/"agy-stdout.jsonl"
+    stderr=job/"agy-stderr.txt"
+    out["stdout_bytes"]=stdout.stat().st_size if stdout.is_file() else 0
+    out["stderr_bytes"]=stderr.stat().st_size if stderr.is_file() else 0
+    out["tool_calls"]=0;out["tool_errors"]=0;out["download_actions"]=0
+    out["browser_hint"]="NONE"
+    if stdout.is_file() and 0<stdout.stat().st_size<=16*1024*1024:
+        for line in stdout.read_text(encoding="utf-8",errors="replace").splitlines():
+            try:ev=json.loads(line)
+            except ValueError:continue
+            if not isinstance(ev,dict):continue
+            st=ev.get("step_update")
+            if not isinstance(st,dict) or st.get("tool_name")!="call_mcp_tool":continue
+            info=st.get("tool_info")
+            if not isinstance(info,dict):continue
+            params=info.get("parameters")
+            if isinstance(params,dict) and params.get("ToolName"):
+                out["tool_calls"]+=1
+                if params["ToolName"] in ("click","click_element","handle_dialog"):out["download_actions"]+=1
+            if info.get("error") or st.get("error"):out["tool_errors"]+=1
+            raw=str(info.get("error",""))+" "+str(info.get("output",""))
+            if re.search(r"making sure you.re not a bot|anti.bot challenge|captcha",raw,re.I):out["browser_hint"]="ACCESS_CHALLENGE"
+            elif out["browser_hint"]=="NONE" and re.search(r"permission denied|auto.denied|not allowed",raw,re.I):out["browser_hint"]="TOOL_DENIAL"
+    # Read only the local Chrome download database for completed OpenSubtitles
+    # downloads after the exact provider started marker. Do not open artifacts.
+    out["browser_downloads"]=-1
+    try:
+        import sqlite3
+        from urllib.parse import urlsplit
+        stamp=read(job/"provider.started.json")["started"]
+        history=root.parent/"NativeBrowserTest/CDP9555Profile/Default/History"
+        with sqlite3.connect(history.resolve().as_uri()+"?mode=ro",uri=True,timeout=3) as con:
+            rows=con.execute("select id,state,received_bytes from downloads where start_time>=? order by start_time desc limit 50",(int((stamp+11644473600)*1000000),)).fetchall()
+            count=0
+            for rid,state,size in rows:
+                if state!=1 or size<=0:continue
+                urls=con.execute("select url from downloads_url_chains where id=?",(rid,)).fetchall()
+                if any(urlsplit(row[0]).hostname in {"opensubtitles.org","www.opensubtitles.org","dl.opensubtitles.org"} for row in urls):count+=1
+            out["browser_downloads"]=count
+    except Exception:pass
     for l in lines:
         if "P2_EVENT_BLOCKED" in l and eid in l:
             # Trace only known literal error codes, not provider output.
