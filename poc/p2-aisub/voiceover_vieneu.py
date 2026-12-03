@@ -31,18 +31,24 @@ def _cached_profile() -> dict[str, str]:
     def local(repo: str, filename: str, revision: str) -> Path:
         return Path(hf_hub_download(repo, filename, revision=revision,
                                     local_files_only=True, token=False))
-    voices = local(MODEL_REPO, "voices_v3_turbo.json", MODEL_REVISION)
+    # SDK 3.8.5 has built-in presets; a model-local voices JSON is optional.
+    # Resolve the actual required INT8 graph set, not an optional voice file.
     graph = local(MODEL_REPO, "onnx_int8/config.json", MODEL_REVISION)
+    for filename in ("vieneu_prefill.onnx", "vieneu_decode_step.onnx",
+                     "vieneu_acoustic_cached.onnx", "vieneu_backbone_shared.data",
+                     "vieneu_v3_heads.npz", "tokenizer.json"):
+        local(MODEL_REPO, "onnx_int8/" + filename, MODEL_REVISION)
     # SDK 3.8.5 facade does not forward codec_dir/revision; its default
     # codec must resolve to the same existing snapshot, in offline mode.
     for filename in ("moss_audio_tokenizer_decode_full.onnx",
                      "moss_audio_tokenizer_decode_shared.data",
                      "moss_audio_tokenizer_decode_step.onnx",
+                     "codec_browser_onnx_meta.json",
                      "moss_audio_tokenizer_encode.onnx",
                      "moss_audio_tokenizer_encode.data"):
         if local(CODEC_REPO, filename, "main") != local(CODEC_REPO, filename, CODEC_REVISION):
             raise RuntimeError("VIENEU_CODEC_PROFILE_MISMATCH")
-    return {"backbone_repo": str(voices.parent), "onnx_dir": str(graph.parent)}
+    return {"backbone_repo": str(graph.parent.parent), "onnx_dir": str(graph.parent)}
 
 
 class VieNeuOnnxSession:

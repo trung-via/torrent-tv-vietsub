@@ -54,6 +54,31 @@ class VieNeuAdapterTests(unittest.TestCase):
                                        backbone_repo="cached-model", onnx_dir="cached-int8")
         session.close()
 
+    def test_offline_profile_uses_pinned_graphs_without_optional_voice_file(self):
+        from pathlib import Path
+        from voiceover_vieneu import (
+            _cached_profile, MODEL_REPO, MODEL_REVISION, CODEC_REPO, CODEC_REVISION,
+        )
+        def cached(repo, filename, *, revision, local_files_only, token):
+            self.assertTrue(local_files_only)
+            self.assertFalse(token)
+            self.assertNotIn("voices_v3_turbo.json", filename)
+            if repo == MODEL_REPO:
+                self.assertEqual(revision, MODEL_REVISION)
+                return str(Path("model") / filename)
+            self.assertEqual(repo, CODEC_REPO)
+            self.assertIn(revision, ("main", CODEC_REVISION))
+            return str(Path("codec") / filename)
+        download = Mock(side_effect=cached)
+        hub = SimpleNamespace(constants=SimpleNamespace(HF_HUB_OFFLINE=True),
+                              hf_hub_download=download)
+        with patch.dict("sys.modules", {"huggingface_hub": hub}):
+            self.assertEqual(_cached_profile(), {
+                "backbone_repo": str(Path("model")),
+                "onnx_dir": str(Path("model") / "onnx_int8"),
+            })
+        self.assertEqual(download.call_count, 19)
+
     def test_cache_failure_does_not_start_sdk(self):
         create = Mock()
         session = VieNeuOnnxSession()
