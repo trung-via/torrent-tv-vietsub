@@ -110,15 +110,18 @@ class AutomaticLean120Worker:
         """Keep the original profile for an existing exact-source job.
 
         No migration, copying, mixing models or replay of uncertain work.
-        The Owner opts into compatibility for the High/Low transition; other
-        callers retain deliberate isolated-profile benchmarking semantics.
+        The Owner opts into compatibility across approved translation profiles;
+        other callers retain deliberate isolated-profile benchmarking semantics.
         """
         high = ModelProfile("antigravity", "gemini-4-hydrogen-high", "high")
         low = ModelProfile("antigravity", "gemini-4-hydrogen-low", "low")
-        if not self.preserve_hydrogen_jobs or self.profile not in (high, low):
+        medium = ModelProfile("antigravity", "gemini-4-hydrogen-medium", "medium")
+        neon = ModelProfile("antigravity", "gemini-4-neon-low", "low")
+        compatible = (high, low, medium, neon)
+        if not self.preserve_hydrogen_jobs or self.profile not in compatible:
             return self.profile
         existing = []
-        for profile in (high, low):
+        for profile in compatible:
             folder = self.state_root / _job_fingerprint(source, profile, self.glossary)
             if folder.is_symlink() or (folder.exists() and not folder.is_dir()):
                 raise ValueError("AUTO_LEAN120_PROFILE_STATE_INVALID")

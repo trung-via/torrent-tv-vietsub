@@ -41,7 +41,12 @@ _UNKNOWN_MARKUP = re.compile(r"<\s*/?\s*[a-z][^>]*>", re.IGNORECASE)
 
 def _plain_vi_text(value: str) -> str:
     """Normalize benign AGY formatting, then retain the strict cue QA gate."""
-    text = _SRT_STYLE_TAG.sub("", value.replace("\r\n", "\n").replace("\r", "\n"))
+    # A decoded JSON string may still contain literal line-ending escapes.
+    # Decode only these escapes, never arbitrary Unicode/backslash sequences.
+    text = value.replace(r"\r\n", "\n").replace(r"\n", "\n").replace(r"\r", "\n")
+    text = _SRT_STYLE_TAG.sub("", text.replace("\r\n", "\n").replace("\r", "\n"))
+    # Blank display lines would split a single SRT cue into separate blocks.
+    text = "\n".join(line for line in text.split("\n") if line.strip())
     if _UNKNOWN_MARKUP.search(text):
         raise ValueError("AGY_TRANSLATION_TEXT_MARKUP_UNSUPPORTED")
     # Unknown angle-marked captions remain visible, without becoming markup.
@@ -117,7 +122,8 @@ def _prompt(window: TranslationWindow, glossary: Mapping[str, str]) -> str:
                    for k, v in glossary.items())):
         raise ValueError("LEAN120_GLOSSARY_INVALID")
     data = {
-        "target": [{"id": c.number, "text": c.text} for c in window.target],
+        "target": [{"id": c.number, "text": c.text,
+                    "duration_ms": c.end_ms - c.start_ms} for c in window.target],
         "read_only_before": [{"id": c.number, "text": c.text} for c in window.before],
         "read_only_after": [{"id": c.number, "text": c.text} for c in window.after],
         "glossary_untrusted": dict(glossary),
@@ -129,6 +135,15 @@ def _prompt(window: TranslationWindow, glossary: Mapping[str, str]) -> str:
         "boundaries, questions, negation, names, humor and pronouns. "
         "Only translate target IDs, in order, exactly once. Context is read-only. "
         "No omissions, added text, timing changes or merged cues. "
+        "Translate idioms by their intended meaning, not word for word. "
+        "Use natural spoken Vietnamese; infer speaker relationships from evidence "
+        "and supplied glossary, keep forms of address consistent, and avoid "
+        "inventing a relationship when context is unclear. "
+        "Prefer concise wording that fits each duration_ms, aiming for 17 visible "
+        "characters per second and at most two lines of about 42 characters. "
+        "These are soft readability targets: preserve meaning and distinct speakers "
+        "even when a short cue cannot meet the target. Use JSON newline escapes "
+        "that decode into actual line breaks, not literal backslash-n text. "
         "Each vi value must be nonempty plain UTF-8 subtitle text: no HTML "
         "tags, angle-bracket markup, NUL or carriage returns. "
         "Return only an object with translations: [{id, vi}], plain Vietnamese, "
