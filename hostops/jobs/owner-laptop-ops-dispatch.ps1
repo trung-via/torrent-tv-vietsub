@@ -1128,12 +1128,12 @@ for ($i=0; $i -lt $waitSeconds; $i++) {
         $f=Join-Path $outbox ('g1-postinstall-'+$nonce+'.json')
         $v=Get-Content -LiteralPath $f -Raw|ConvertFrom-Json
         if($v.schema -cne 'TTV-G1-POSTINSTALL-READ-V1' -or $v.nonce -cne $nonce){throw 'G1_POSTINSTALL_RECEIPT_INVALID'}
-        foreach($key in @('health','tab','pending','archive','log_scope')){
+        foreach($key in @('health','tab','pending','archive','log_scope','browser_state','exit_marker')){
             $value=[string]$v.data.$key
             if($value -cnotmatch '^[A-Z0-9_]{1,100}$'){throw 'G1_POSTINSTALL_VALUE_INVALID'}
             Write-Output ('G1_POSTINSTALL_'+$key.ToUpperInvariant()+'='+$value)
         }
-        foreach($key in @('modules','claimed','finished','blocked','preprovider','access_blocked','unknown_access','p4_200','p4_204','new_events')){
+        foreach($key in @('modules','claimed','finished','blocked','preprovider','access_blocked','unknown_access','p4_200','p4_204','new_events','profile_processes','listeners','listener_profile','profile_dir','chrome_exe','pwsh_present','crash_events')){
             $value=[int]$v.data.$key
             if($value -lt -1 -or $value -gt 1073741824){throw 'G1_POSTINSTALL_COUNT_INVALID'}
             Write-Output ('G1_POSTINSTALL_'+$key.ToUpperInvariant()+'='+$value)
