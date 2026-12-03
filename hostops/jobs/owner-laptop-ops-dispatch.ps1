@@ -912,6 +912,12 @@ for ($i=0; $i -lt $waitSeconds; $i++) {
             Write-Output ('BREEDER_CHECKPOINT_'+$field.ToUpperInvariant()+'='+[long]$v.$field)
         }
     }
+    if ($receipt.operation -ceq 'owner-breeder-checkpoint-readonly' -and $v.status -cin @('QA_STRUCTURE_VERIFIED','QA_EXPORT_READY')) {
+        foreach($field in @('question','negation','numeric','compression','expansion','cpl42','cps17','cps30','lines2','unchanged','risk_cues')){
+            if($v.$field -isnot [ValueType] -or [long]$v.$field -lt 0 -or [long]$v.$field -gt 1240){throw 'BREEDER_QA_COUNT_INVALID'}
+            Write-Output ('BREEDER_QA_'+$field.ToUpperInvariant()+'='+[long]$v.$field)
+        }
+    }
     if ($receipt.operation -ceq 'owner-breeder-en-resume') {
         $file=Join-Path $outbox ('breeder-en-resume-'+$nonce+'.json')
         $item=Get-Item -LiteralPath $file -ErrorAction Stop

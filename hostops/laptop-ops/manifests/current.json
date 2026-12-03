@@ -1,9 +1,9 @@
 {
   "schema": "TTV-LAPTOP-HOSTOPS-OPERATION-V1",
-  "operation": "owner-r05-handoff-delta-resume",
-  "category": "owner-maintenance",
+  "operation": "owner-breeder-checkpoint-readonly",
+  "category": "diagnostics",
   "risk": "ROUTINE",
-  "script_path": "hostops/laptop-ops/operations/r05-handoff-delta-resume.ps1",
-  "script_sha256": "72276c91c914ac833cae9d2f1deb68e01fc90a70f31cbcd33dacaddc1a8aafd1",
+  "script_path": "hostops/laptop-ops/operations/owner-breeder-checkpoint-readonly.ps1",
+  "script_sha256": "95b182e9582cb13a4ccf6b8b9ca1ca0501f07ad3ec8846c2e362aa0b52be1c6a",
   "arguments": []
 }

@@ -70,32 +70,55 @@ def main():
             out["final"]="VERIFIED" if latest.version==out["windows"] and hashlib.sha256(final.read_bytes()).hexdigest()==latest.sha256 else "NOT_VERIFIED"
         else:out["final"]="PENDING"
     out["status"]="CHECKPOINT_VERIFIED" if latest is not None else "EN_VERIFIED_P2_PENDING"
-    activation=app/"p2-aisub"/"paired_activation.py"
-    feed=app/"p2-aisub"/"lan_revision_feed.py"
-    out["p4_cursor_source"]="PRESENT" if "X-P4-Applied-Revision" in activation.read_text(encoding="utf-8") and "applied_revision" in feed.read_text(encoding="utf-8") else "NOT_PROVEN"
-    begin=datetime.datetime(2026,12,2,14,39,37,tzinfo=datetime.timezone.utc).timestamp()
-    events=[]
-    for p in (root/"inbox").glob("event-*"):
-        if p.suffix not in (".done",".json",".blocked",".review"):continue
-        try:
-            e=read(p)
-            if e.get("source_fingerprint")==fp:events.append((p,e,birth(p)))
-        except Exception:continue
-    orig=[e for p,e,t in events if begin-2<=t<=begin+280]
-    out["new_session_events"]=sum(t>begin+280 for p,e,t in events)
-    if len(orig)==1:
-        eid=orig[0]["event_id"].encode()
-        log=root/"diagnostics"/"owner-full.log"
-        with log.open("rb") as f:
-            f.seek(max(0,log.stat().st_size-16777216));lines=f.read(16777216).splitlines()
-        claims=[i for i,l in enumerate(lines) if b"OWNER_FULL_TRACE 'P2_EVENT_CLAIMED'" in l and eid in l]
-        out["original_claims"]=len(claims)
-        out["original_done"]=sum(b"OWNER_FULL_TRACE 'P2_EVENT_FINISHED'" in l and eid in l for l in lines)
-        out["original_blocked"]=sum(b"OWNER_FULL_TRACE 'P2_EVENT_BLOCKED'" in l and eid in l for l in lines)
-        if len(claims)==2:
-            tail=lines[claims[-1]:]
-            out["post_resume_revision_200"]=sum(b"P4_REVISION_HTTP_200" in l for l in tail)
-            out["post_resume_revision_204"]=sum(b"P4_REVISION_HTTP_204" in l for l in tail)
+    if out["final"]!="VERIFIED":raise ValueError("QA_FINAL_NOT_VERIFIED")
+    from cue_pipeline import parse_cues
+    en=receipt.file.read_bytes()
+    vi=final.read_bytes()
+    if hashlib.sha256(en).hexdigest()!=receipt.sha256:raise ValueError("QA_EN_HASH_MISMATCH")
+    a,b=parse_cues(en,"srt"),parse_cues(vi,"srt")
+    if len(a)!=len(b) or len(a)!=1240:raise ValueError("QA_COUNT_MISMATCH")
+    if any((x.start_ms,x.end_ms)!=(y.start_ms,y.end_ms) for x,y in zip(a,b)):raise ValueError("QA_TIMECODE_MISMATCH")
+    neg_en=re.compile(r"\b(?:not|never|no|none|nobody|nothing|without|cannot|can't|won't|don't|didn't|isn't|wasn't|wouldn't|couldn't|shouldn't)\b",re.I)
+    neg_vi=re.compile(r"\b(?:kh\u00f4ng|ch\u1eb3ng|ch\u1ea3|\u0111\u1eebng|ch\u01b0a|\u0111\u00e2u|mi\u1ec5n|kh\u1ecfi|v\u00f4|thi\u1ebfu|ch\u1ed1i)\b",re.I)
+    nums=re.compile(r"(?<!\w)\d+(?:[.,]\d+)?(?!\w)")
+    def plain(t):return re.sub(r"<[^>]+>|\{\\[^}]+\}","",t)
+    counts=dict(question=0,negation=0,numeric=0,compression=0,expansion=0,cpl42=0,cps17=0,cps30=0,lines2=0,unchanged=0,risk_cues=0)
+    risks=[]
+    for x,y in zip(a,b):
+        e,v=plain(x.text),plain(y.text)
+        flags=[]
+        def flag(k,cond):
+            if cond:counts[k]+=1;flags.append(k)
+        flag("question",("?" in e)!=("?" in v))
+        flag("negation",bool(neg_en.search(e)) and not neg_vi.search(v))
+        flag("numeric",nums.findall(e)!=nums.findall(v))
+        flag("compression",len(e.strip())>=35 and len(v.strip())<.27*len(e.strip()))
+        flag("expansion",len(e.strip())>=14 and len(v.strip())>3*len(e.strip()))
+        flag("cpl42",any(len(line)>42 for line in v.splitlines()))
+        cps=len(v.replace("\n",""))/((y.end_ms-y.start_ms)/1000)
+        flag("cps17",cps>17)
+        flag("cps30",cps>30)
+        flag("lines2",len(v.splitlines())>2)
+        flag("unchanged",e.strip().casefold()==v.strip().casefold() and bool(re.search(r"[a-z]{3,}",e,re.I)))
+        if flags:
+            counts["risk_cues"]+=1
+            risks.append({"id":x.number,"flags":flags})
+    out.update(counts)
+    out["status"]="QA_STRUCTURE_VERIFIED"
+    # Private user-local export only. No dialogue or filenames containing media locators in CI logs.
+    download=pathlib.Path.home()/"Downloads"
+    if not download.is_dir() or download.is_symlink():raise ValueError("QA_DOWNLOADS_UNAVAILABLE")
+    dest=download/"Breeder-QA-20261203"
+    dest.mkdir(exist_ok=True)
+    if dest.is_symlink() or getattr(dest.stat(),"st_file_attributes",0)&1024:raise ValueError("QA_EXPORT_PATH_INVALID")
+    report=json.dumps({"schema":"BREEDER-QA-TRIAGE-V1","source_sha256":hashlib.sha256(en).hexdigest(),"target_sha256":hashlib.sha256(vi).hexdigest(),"cue_count":len(a),"timecodes_aligned":True,"warnings":counts,"flagged_cues":risks,"semantic_verdict":"NOT_RUN"},ensure_ascii=True,indent=2).encode()
+    for name,data in (("Breeder.en.srt",en),("Breeder.vi.srt",vi),("Breeder.qa.json",report)):
+        p=dest/name
+        if p.exists():
+            if p.is_symlink() or p.read_bytes()!=data:raise ValueError("QA_EXPORT_CONFLICT")
+        else:
+            with p.open("xb") as f:f.write(data)
+    out["status"]="QA_EXPORT_READY"
 try:main()
 except Exception as exc:
     code=str(exc)
