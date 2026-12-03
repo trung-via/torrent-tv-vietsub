@@ -1,9 +1,9 @@
 {
   "schema": "TTV-LAPTOP-HOSTOPS-OPERATION-V1",
-  "operation": "owner-vieneu-readiness",
-  "category": "diagnostics",
+  "operation": "owner-g3-vieneu-install",
+  "category": "owner-maintenance",
   "risk": "ROUTINE",
-  "script_path": "hostops/laptop-ops/operations/owner-vieneu-readiness.ps1",
-  "script_sha256": "d2bb62af9dff30be16f3ba3f37dc90f4d892e10fecae4db8acbbdb97800c1b0c",
+  "script_path": "hostops/laptop-ops/operations/owner-g3-vieneu-install.ps1",
+  "script_sha256": "ad40e8406bd149a0ffa03367e2b2ea44f3b9a313cebac1a2c44eff23ea3e6326",
   "arguments": []
 }

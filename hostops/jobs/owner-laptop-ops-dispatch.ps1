@@ -1115,6 +1115,15 @@ for ($i=0; $i -lt $waitSeconds; $i++) {
         }
         foreach ($name in @('status','python','sdk','onnx','elapsed_s','model_load')) { Write-Output ('HOSTOPS_VIENEU_PROVISION_' + $name.ToUpperInvariant() + '=' + $v.$name) }
     }
+    if ($receipt.operation -ceq 'owner-g3-vieneu-install') {
+        $f=Join-Path $outbox ('g3-install-'+$nonce+'.json')
+        $v=Get-Content -LiteralPath $f -Raw|ConvertFrom-Json
+        if($v.schema -cne 'TTV-G3-OWNER-INSTALL-V1' -or $v.nonce -cne $nonce -or $v.source -cne '2f88208ba40ec061fc69a5e28b3bb6c0a97aa6aa' -or $v.result -cnotmatch '^[A-Z0-9_]{1,100}$' -or $v.phase -cnotmatch '^[A-Z]+$' -or [int]$v.count -notin @(0,12)){throw 'G3_INSTALL_RECEIPT_INVALID'}
+        Write-Output ('HOSTOPS_G3_OWNER_INSTALL='+$v.result)
+        Write-Output ('HOSTOPS_G3_MODULES='+$v.count+'/12')
+        Write-Output ('HOSTOPS_G3_PHASE='+$v.phase)
+        Write-Output ('HOSTOPS_G3_PID_CHANGED='+([long]$v.new_pid -gt 0 -and [long]$v.new_pid -ne [long]$v.old_pid))
+    }
     if ($receipt.operation -ceq 'owner-vieneu-readiness') {
         $file = Join-Path $outbox ('vieneu-readiness-' + $nonce + '.json')
         $item = Get-Item -LiteralPath $file -Force
