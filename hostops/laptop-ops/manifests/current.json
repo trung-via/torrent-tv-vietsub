@@ -1,9 +1,9 @@
 {
   "schema": "TTV-LAPTOP-HOSTOPS-OPERATION-V1",
-  "operation": "owner-neon-low-install",
+  "operation": "owner-g2-st01-retrospective",
   "category": "owner-maintenance",
   "risk": "ROUTINE",
-  "script_path": "hostops/laptop-ops/operations/owner-neon-low-install.ps1",
-  "script_sha256": "072cce70925c37276f055b12a8d6aa37639d9b80bc86fcf1347e1db6ea03fe20",
+  "script_path": "hostops/laptop-ops/operations/owner-g2-st01-retrospective.ps1",
+  "script_sha256": "0d93b23c3f477f2958a65f7fdcc2eb27f09850046ddc1096aed4cf72b1df0096",
   "arguments": []
 }
