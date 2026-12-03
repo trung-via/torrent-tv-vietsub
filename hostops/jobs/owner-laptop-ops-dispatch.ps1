@@ -1903,7 +1903,7 @@ for ($i=0; $i -lt $waitSeconds; $i++) {
                 -not ($item.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
                 $summary = Get-Content -LiteralPath $summaryFile -Raw | ConvertFrom-Json
                 $expected = @('schema','nonce','result','installed_modules','owner')
-                $moduleCount = if ($receipt.operation -cin @('owner-g1-year-fix-install','owner-p2-coverage-178-install')) { 1 } else { 2 }
+                $moduleCount = if ($receipt.operation -ceq 'owner-u5-p4-cursor-install' -and $manifest.script_sha256 -ceq '22281c17d5009a38ea27df742afdaa88e5f3d77340bcbdd62c2fd1e28da9943b') { 3 } elseif ($receipt.operation -cin @('owner-g1-year-fix-install','owner-p2-coverage-178-install')) { 1 } else { 2 }
                 $codes = @('PREFLIGHT_PASS_NO_STOP','ALREADY_INSTALLED',
                     'INSTALLED_OWNER_READY','ROLLED_BACK_OWNER_READY',
                     'SELECTOR_PENDING_OWNER_EVENT','SELECTOR_P2_ACTIVE_OR_UNCERTAIN',
