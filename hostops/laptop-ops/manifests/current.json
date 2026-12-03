@@ -4,6 +4,6 @@
   "category": "diagnostics",
   "risk": "ROUTINE",
   "script_path": "hostops/laptop-ops/operations/owner-vieneu-readiness.ps1",
-  "script_sha256": "016d943d321cc2697de106fd7070c81e264242437d2c30eb6043a8d7d38b36c2",
+  "script_sha256": "1e863d3ba13495570206b263094d6de5db6f9f511d698ec9e3acffa2bc9a6201",
   "arguments": []
 }

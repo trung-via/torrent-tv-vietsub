@@ -89,14 +89,7 @@ if (Test-Path -LiteralPath $pointer -PathType Leaf) {
     $prefix = [IO.Path]::GetFullPath($base).TrimEnd('\') + '\'
     if ($exe.StartsWith($prefix,[StringComparison]::OrdinalIgnoreCase) -and (Test-Path -LiteralPath $exe -PathType Leaf)) {
         $v = (& $exe -B -I -c 'from importlib.metadata import version; print(version("vieneu"))' 2>$null | Select-Object -Last 1)
-        if ($LASTEXITCODE -eq 0 -and $v -cmatch '^[0-9]+\.[0-9]+\.[0-9]+[int][Math]::Floor((Get-CimInstance Win32_OperatingSystem).FreePhysicalMemory / 1024)
-$out = Join-Path $spool ('Receipts\vieneu-readiness-' + $request.nonce + '.json')
-if (Test-Path -LiteralPath $out) { throw 'VIENEU_RECEIPT_EXISTS' }
-$bytes = [Text.UTF8Encoding]::new($false).GetBytes(($record | ConvertTo-Json -Compress))
-[IO.File]::WriteAllBytes($out + '.tmp',$bytes)
-[IO.File]::Move($out + '.tmp',$out)
-Write-Output 'VIENEU_OWNER_READINESS_RECORDED_NO_MODEL_LOAD'
-) { $record.benchmark_sdk = [string]$v }
+        if ($LASTEXITCODE -eq 0 -and $v -cmatch '^[0-9]+\.[0-9]+\.[0-9]+$') { $record.benchmark_sdk = [string]$v }
     }
 }
 $hub = Join-Path $base 'hf\hub'
