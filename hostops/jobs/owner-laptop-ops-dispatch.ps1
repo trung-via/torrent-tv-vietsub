@@ -1148,6 +1148,21 @@ for ($i=0; $i -lt $waitSeconds; $i++) {
         Write-Output ('HOSTOPS_G1_RCA_PHASE='+$v.phase)
         Write-Output ('HOSTOPS_G1_RCA_PID_CHANGED='+([long]$v.new_pid -gt 0 -and [long]$v.new_pid -ne [long]$v.old_pid))
     }
+    if ($receipt.operation -ceq 'owner-g2-st03-readonly') {
+        $f=Join-Path $outbox ('g2-st03-'+$nonce+'.json')
+        $v=Get-Content -LiteralPath $f -Raw|ConvertFrom-Json
+        if($v.schema -cne 'TTV-G2-ST03-READ-V1' -or $v.nonce -cne $nonce){throw 'ST03_RECEIPT_INVALID'}
+        foreach($key in @('state','stage','selection','site','memory_input','memory_update','memory_binding','prompt_binding','model')){
+            $value=[string]$v.data.$key
+            if($value -cnotmatch '^[A-Z0-9_]{1,100}$'){throw 'ST03_RECEIPT_INVALID'}
+            Write-Output ('G2_ST03_'+$key.ToUpperInvariant()+'='+$value)
+        }
+        foreach($key in @('trace_records','tool_records','tool_calls','eval_calls','elapsed_ms','input_revision','current_revision','output_revision','resolution','size_mb','seeds','matrix_entries','matrix_changed')){
+            $value=[int]$v.data.$key
+            if($value -lt -1 -or $value -gt 1073741824){throw 'ST03_COUNT_INVALID'}
+            Write-Output ('G2_ST03_'+$key.ToUpperInvariant()+'='+$value)
+        }
+    }
     if ($receipt.operation -ceq 'owner-g2-st01-retrospective') {
         $f=Join-Path $outbox ('g2-st01-'+$nonce+'.json')
         $v=Get-Content -LiteralPath $f -Raw|ConvertFrom-Json
