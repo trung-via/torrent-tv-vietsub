@@ -15,7 +15,7 @@ def read(p,limit=65536):
     return json.loads(p.read_text(encoding="utf-8-sig"))
 
 # Observe the existing browser locally only, without navigating or executing JS.
-out.update(pending_state="UNREAD",tab_state="UNREAD",agy_processes=-1,job_processes=-1,partial_downloads=-1)
+out.update(pending_state="UNREAD",tab_state="UNREAD",agy_processes=-1,job_processes=-1,partial_downloads=-1,chrome_profile_processes=-1,active_downloads=-1)
 def inspect_browser():
     from urllib.request import build_opener,ProxyHandler
     from urllib.parse import urlsplit
@@ -31,9 +31,12 @@ def inspect_browser():
             else:out["tab_state"]="OTHER_TAB"
     except Exception:out["tab_state"]="CDP_UNAVAILABLE"
     try:
-        prefs=read(root.parent/"NativeBrowserTest/CDP9555Profile/Default/Preferences",16*1024*1024)
-        dest=pathlib.Path(prefs["download"]["default_directory"])
-        out["partial_downloads"]=sum(1 for f in dest.iterdir() if f.name.lower().endswith(".crdownload"))
+        # Use the installed production destination resolver, including its default.
+        sys.path[:0]=[str(root/"app/poc"/x) for x in ("p2-sub-discovery","p2-aisub","p3-vietsub-trigger")]
+        from agy_v13_native_producer import _download_destination
+        profile=root.parent/"NativeBrowserTest/CDP9555Profile"
+        dest=_download_destination(profile)
+        out["partial_downloads"]=sum(1 for f in dest.iterdir() if f.suffix.lower() in (".crdownload",".part",".tmp",".download"))
     except Exception:pass
 
 def run():
@@ -85,12 +88,13 @@ def run():
     try:
         import subprocess
         # Local process inventory only. Never export command lines.
-        cmd="$ErrorActionPreference='Stop'; @(Get-CimInstance Win32_Process | Where-Object {$_.Name -match 'agy|antigravity|pwsh|powershell|node'}) | Select-Object Name,CommandLine | ConvertTo-Json -Compress"
+        cmd="$ErrorActionPreference='Stop'; @(Get-CimInstance Win32_Process | Where-Object {$_.Name -match 'agy|antigravity|pwsh|powershell|node|chrome'}) | Select-Object Name,CommandLine | ConvertTo-Json -Compress"
         proc=subprocess.run(["pwsh","-NoProfile","-NonInteractive","-Command",cmd],capture_output=True,timeout=12,check=True)
         records=json.loads(proc.stdout or b"[]")
         if isinstance(records,dict):records=[records]
         out["agy_processes"]=sum(1 for v in records if re.search(r"agy|antigravity",str(v.get("Name","")),re.I))
         out["job_processes"]=sum(1 for v in records if job.name.lower() in str(v.get("CommandLine","")).lower())
+        out["chrome_profile_processes"]=sum(1 for v in records if str(v.get("Name","")).lower()=="chrome.exe" and "cdp9555profile" in str(v.get("CommandLine","")).lower())
     except Exception:pass
     out["event"]={".json":"PENDING",".done":"DONE",".blocked":"BLOCKED",".review":"REVIEW"}[f.suffix]
     out["claim"]=int(any("P2_EVENT_CLAIMED" in l and eid in l for l in lines))
@@ -173,6 +177,7 @@ def run():
         history=root.parent/"NativeBrowserTest/CDP9555Profile/Default/History"
         with sqlite3.connect(history.resolve().as_uri()+"?mode=ro",uri=True,timeout=3) as con:
             rows=con.execute("select id,state,received_bytes from downloads where start_time>=? order by start_time desc limit 50",(int((stamp+11644473600)*1000000),)).fetchall()
+            out["active_downloads"]=con.execute("select count(*) from downloads where state not in (1,2,3) or state is null").fetchone()[0]
             count=0
             for rid,state,size in rows:
                 if state!=1 or size<=0:continue
