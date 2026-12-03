@@ -77,6 +77,37 @@ print(json.dumps(dict(python=".".join(map(str, sys.version_info[:3])),
         $record[$name] = $value
     }
 }
+# Read metadata and snapshot presence, without importing SDK/model or printing paths.
+$base = Join-Path $env:LOCALAPPDATA 'TorrentTVVietsub\VieNeuBenchmark'
+$pointer = Join-Path $base 'sdk385-ready.txt'
+$record.benchmark_sdk = 'MISSING'
+$record.model_pin = 'MISSING'
+$record.codec_pin = 'MISSING'
+$record.codec_main = 'MISSING'
+if (Test-Path -LiteralPath $pointer -PathType Leaf) {
+    $exe = [IO.Path]::GetFullPath([IO.File]::ReadAllText($pointer).Trim())
+    $prefix = [IO.Path]::GetFullPath($base).TrimEnd('\') + '\'
+    if ($exe.StartsWith($prefix,[StringComparison]::OrdinalIgnoreCase) -and (Test-Path -LiteralPath $exe -PathType Leaf)) {
+        $v = (& $exe -B -I -c 'from importlib.metadata import version; print(version("vieneu"))' 2>$null | Select-Object -Last 1)
+        if ($LASTEXITCODE -eq 0 -and $v -cmatch '^[0-9]+\.[0-9]+\.[0-9]+[int][Math]::Floor((Get-CimInstance Win32_OperatingSystem).FreePhysicalMemory / 1024)
+$out = Join-Path $spool ('Receipts\vieneu-readiness-' + $request.nonce + '.json')
+if (Test-Path -LiteralPath $out) { throw 'VIENEU_RECEIPT_EXISTS' }
+$bytes = [Text.UTF8Encoding]::new($false).GetBytes(($record | ConvertTo-Json -Compress))
+[IO.File]::WriteAllBytes($out + '.tmp',$bytes)
+[IO.File]::Move($out + '.tmp',$out)
+Write-Output 'VIENEU_OWNER_READINESS_RECORDED_NO_MODEL_LOAD'
+) { $record.benchmark_sdk = [string]$v }
+    }
+}
+$hub = Join-Path $base 'hf\hub'
+$model = Join-Path $hub 'models--pnnbao-ump--VieNeu-TTS-v3-Turbo\snapshots\61b85e3d937fbbacb387714180e8182823512523'
+$codecRoot = Join-Path $hub 'models--OpenMOSS-Team--MOSS-Audio-Tokenizer-Nano-ONNX'
+$codec = Join-Path $codecRoot 'snapshots\ceff0d0749bfb3fa2d61149794ec6feef0d1e1ae'
+if ((Test-Path -LiteralPath (Join-Path $model 'voices_v3_turbo.json') -PathType Leaf) -and (Test-Path -LiteralPath (Join-Path $model 'onnx_int8\config.json') -PathType Leaf)) { $record.model_pin='PRESENT' }
+$files=@('moss_audio_tokenizer_decode_full.onnx','moss_audio_tokenizer_decode_shared.data','moss_audio_tokenizer_decode_step.onnx','moss_audio_tokenizer_encode.onnx','moss_audio_tokenizer_encode.data')
+if (@($files | Where-Object { !(Test-Path -LiteralPath (Join-Path $codec $_) -PathType Leaf) }).Count -eq 0) { $record.codec_pin='PRESENT' }
+$ref=Join-Path $codecRoot 'refs\main'
+if (Test-Path -LiteralPath $ref -PathType Leaf) { $record.codec_main=if([IO.File]::ReadAllText($ref).Trim() -ceq 'ceff0d0749bfb3fa2d61149794ec6feef0d1e1ae'){'MATCH'}else{'DIFFERENT'} }
 $record.free_ram_mib = [int][Math]::Floor((Get-CimInstance Win32_OperatingSystem).FreePhysicalMemory / 1024)
 $out = Join-Path $spool ('Receipts\vieneu-readiness-' + $request.nonce + '.json')
 if (Test-Path -LiteralPath $out) { throw 'VIENEU_RECEIPT_EXISTS' }
