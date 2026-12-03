@@ -12,7 +12,7 @@ root,spool=map(pathlib.Path,sys.argv[1:3])
 request_id="000000000000000000000001b832546b"
 base=root/"LaptopHostOps"
 run=base/("agy-movie-"+request_id)
-out=dict(state="UNVERIFIED",stage="UNVERIFIED",selection="UNVERIFIED",site="UNVERIFIED",memory_input="UNVERIFIED",memory_update="UNVERIFIED",memory_binding="UNVERIFIED",prompt_binding="UNVERIFIED",model="UNVERIFIED",trace_records=-1,tool_records=-1,tool_calls=-1,eval_calls=-1,elapsed_ms=-1,input_revision=-1,current_revision=-1,output_revision=-1,resolution=-1,size_mb=-1,seeds=-1,matrix_entries=-1,matrix_changed=-1,terminal_records=-1,errors=-1,non_tool_records=-1,last_tool_record=-1,last_output_record=-1,stdout_bytes=-1,stderr_bytes=-1,challenge="UNVERIFIED",last_tool="UNVERIFIED",last_event="UNVERIFIED",last_step="UNVERIFIED",tool_sequence="UNVERIFIED",stderr_class="UNVERIFIED")
+out=dict(state="UNVERIFIED",stage="UNVERIFIED",selection="UNVERIFIED",site="UNVERIFIED",memory_input="UNVERIFIED",memory_update="UNVERIFIED",memory_binding="UNVERIFIED",prompt_binding="UNVERIFIED",model="UNVERIFIED",trace_records=-1,tool_records=-1,tool_calls=-1,eval_calls=-1,elapsed_ms=-1,input_revision=-1,current_revision=-1,output_revision=-1,resolution=-1,size_mb=-1,seeds=-1,matrix_entries=-1,matrix_changed=-1,terminal_records=-1,errors=-1,non_tool_records=-1,last_tool_record=-1,last_output_record=-1,stdout_bytes=-1,stderr_bytes=-1,challenge="UNVERIFIED",last_tool="UNVERIFIED",last_event="UNVERIFIED",last_step="UNVERIFIED",tool_sequence="UNVERIFIED",stderr_class="UNVERIFIED",last_tool_state="UNVERIFIED",tool_phases="UNVERIFIED",output_records=-1,eval_output_records=-1,request_only_records=-1,last_output_chars=-1,title_outputs=-1,metadata_outputs=-1,empty_outputs=-1,prompt_chars=-1,prior_prompt_chars=-1,time_fields=-1)
 def read(p):
     if p.is_symlink() or not p.is_file() or p.stat().st_size>8_000_000:raise ValueError("file")
     return json.loads(p.read_text(encoding="utf-8-sig"))
@@ -64,6 +64,32 @@ def main():
     out["non_tool_records"]=0
     calls=[]
     tool_records=0
+    phases=[]
+    out.update(output_records=0,eval_output_records=0,request_only_records=0,title_outputs=0,metadata_outputs=0,empty_outputs=0,time_fields=0)
+    known={"list_pages":"L","select_page":"S","evaluate_script":"E","take_snapshot":"T","navigate_page":"N","click":"C","fill":"F","press_key":"K","wait_for":"W","handle_dialog":"D"}
+    for idx,e in enumerate(rows,1):
+        st=e.get("step_update")
+        if not isinstance(st,dict):continue
+        if any(k in e or k in st for k in ("timestamp","time","elapsed_ms","duration_ms","created_at")):out["time_fields"]+=1
+        info=st.get("tool_info")
+        if not isinstance(info,dict):continue
+        params=info.get("parameters")
+        name=params.get("ToolName") if isinstance(params,dict) else None
+        state=token(str(st.get("state","")).upper())
+        out["last_tool_state"]=state
+        has="output" in info
+        if name and not has:out["request_only_records"]+=1
+        if has:
+            value=info.get("output")
+            v=value if isinstance(value,str) else json.dumps(value,ensure_ascii=False) if value is not None else ""
+            out["last_output_chars"]=len(v)
+            out["output_records"]+=1
+            out["eval_output_records"]+=int(name=="evaluate_script")
+            out["title_outputs"]+=int(bool(re.search(r"big.buck.bunny",v,re.I)))
+            out["metadata_outputs"]+=int(bool(re.search(r"\b(?:seeds?|seeders?|resolution|size|1080p|2160p)\b|\b\d+(?:\.\d+)?\s*(?:GB|MB)\b",v,re.I)))
+            out["empty_outputs"]+=int(not v.strip())
+        phases.append(str(idx)+known.get(name,"X")+("O" if has else "R")+("D" if state=="DONE" else "X"))
+    out["tool_phases"]="_".join(phases)[:240] or "NONE"
     for idx,e in enumerate(rows,1):
         st=e.get("step_update")
         if not isinstance(st,dict):continue
@@ -95,6 +121,9 @@ def main():
     if out["input_revision"]<0:out["input_revision"]=integer(inp.get("revision"))
     if out["memory_input"]=="UNVERIFIED":out["memory_input"]="INPUT_FILE_PRESENT"
     prompt=(run/"prompt.txt").read_text(encoding="utf-8-sig")
+    out["prompt_chars"]=len(prompt)
+    try:out["prior_prompt_chars"]=len((base/"agy-movie-000000000000000000000001b7e71665/prompt.txt").read_text(encoding="utf-8-sig"))
+    except OSError:pass
     if (inp.get("schema")=="TTV-G2-LEARNING-V1" and inp.get("revision")==out["input_revision"]
             and json.dumps(inp.get("report"),ensure_ascii=False,separators=(",",":")) in prompt):
         out["prompt_binding"]="CONFIRMED"
