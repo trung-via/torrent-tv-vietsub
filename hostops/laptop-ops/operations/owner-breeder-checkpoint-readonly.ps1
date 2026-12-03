@@ -31,11 +31,11 @@ def main():
     a,b=parse_cues(en,"srt"),parse_cues(vi,"srt")
     if len(a)!=len(b) or len(a)!=1240:raise ValueError("BENCH_SOURCE_COUNT")
     from progressive_handoff import TranslationWindow
-    lo,hi=291,410
+    lo,hi=651,770
     target=tuple(a[lo-1:hi])
     window=TranslationWindow(1,digest(en),"media."+digest(en),tuple(c.number for c in target),target,tuple(a[lo-5:lo-1]),tuple(a[hi:hi+4]))
     if window.ids!=tuple(range(lo,hi+1)) or sum(len(c.text) for c in target)>6500:raise ValueError("BENCH_SAMPLE_INVALID")
-    dest=folder/"Model-Benchmark-R1-291-410"
+    dest=folder/"Model-Benchmark-R1-651-770"
     dest.mkdir(exist_ok=True)
     if dest.is_symlink() or getattr(dest.stat(),"st_file_attributes",0)&1024:raise ValueError("BENCH_PATH")
     def once(name,data):
@@ -50,8 +50,8 @@ def main():
             for k,cond in (("cps17",cps>17),("cps30",cps>30),("cpl42",any(len(line)>42 for line in v.splitlines())),("literal",r"\n" in v),("lines2",len(v.splitlines())>2)):
                 out[tag+"_"+k]+=int(cond)
     metrics("baseline",b[lo-1:hi])
-    once("source-291-410.srt",render(target,"srt"))
-    once("baseline-291-410.srt",render(b[lo-1:hi],"srt"))
+    once("source-651-770.srt",render(target,"srt"))
+    once("baseline-651-770.srt",render(b[lo-1:hi],"srt"))
     for tag,model,level in (("medium","gemini-4-hydrogen-medium","medium"),("neon","gemini-4-neon-low","low")):
         once(tag+".attempt.json",json.dumps({"model_requested":model,"source_sha256":digest(en),"candidate":"ba8614a0bf7ad6dc862f1ae825f45aa34c5ff8b1","ids":list(window.ids)}).encode())
         route=set()
@@ -78,7 +78,7 @@ def main():
             if len(check)!=len(target) or any((x.start_ms,x.end_ms)!=(y.start_ms,y.end_ms) for x,y in zip(window.target,check)):raise ValueError("BENCH_TIMING_MISMATCH")
             metrics(tag,check)
             out[tag+"_route"]=1 if route=={model} else 2 if route else 0
-            once(tag+"-291-410.srt",data)
+            once(tag+"-651-770.srt",data)
             once(tag+".result.json",json.dumps({"elapsed_ms":out[tag+"_ms"],"model_requested":model,"reported_model_metadata":sorted(route),"sha256":digest(data),"cues":len(target)}).encode())
         except Exception as e:
             out[tag+"_ms"]=round((time.monotonic()-started)*1000)
@@ -87,7 +87,7 @@ def main():
             out["status"]="BENCH_"+tag.upper()+"_"+status
             once(tag+".failure.json",json.dumps({"reason":status}).encode())
             return
-    out["status"]="BENCH_291_410_COMPLETED"
+    out["status"]="BENCH_651_770_COMPLETED"
     once("summary.json",json.dumps(out,indent=2).encode())
 try:main()
 except Exception as e:
