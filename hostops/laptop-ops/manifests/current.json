@@ -1,9 +1,9 @@
 {
   "schema": "TTV-LAPTOP-HOSTOPS-OPERATION-V1",
-  "operation": "owner-r04-tv-pair-resume",
+  "operation": "owner-r05-handoff-delta-resume",
   "category": "owner-maintenance",
   "risk": "ROUTINE",
-  "script_path": "hostops/laptop-ops/operations/r04-tv-pair-resume.ps1",
-  "script_sha256": "d18aa481b9db3007337338c9115f03db2bd7203f87e7f4eda1ba47e440da6741",
+  "script_path": "hostops/laptop-ops/operations/r05-handoff-delta-resume.ps1",
+  "script_sha256": "72276c91c914ac833cae9d2f1deb68e01fc90a70f31cbcd33dacaddc1a8aafd1",
   "arguments": []
 }
