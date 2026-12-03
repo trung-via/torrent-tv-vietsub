@@ -131,38 +131,21 @@ def main():
     from google.oauth2.credentials import Credentials
     state=da.load(api/"folder.json")
     if state.get("folder")!="1Yg7kRqVyz84XKML3eactw4ySR-RIqFML":raise ValueError("QA_DRIVE_FOLDER_MISMATCH")
-    # Read-only reconciliation of the previous attempt. Never create or upload.
-    journal=api/"upload-breeder-qa-20261203.json"
-    suffix="_JOURNAL_PRESENT" if journal.exists() else "_NO_JOURNAL"
-    from google.auth.transport.requests import Request
-    from google.auth.exceptions import RefreshError,TransportError
-    cred=Credentials.from_authorized_user_info(da.load(api/"oauth.json"),scopes=[da.SCOPE])
-    try:
-        cred.refresh(Request())
-    except RefreshError as e:
-        t=str(e).lower()
-        out["status"]=("DRIVE_OAUTH_INVALID_GRANT" if "invalid_grant" in t else "DRIVE_OAUTH_REFRESH_ERROR")+suffix
-        return
-    except TransportError:
-        out["status"]="DRIVE_OAUTH_TRANSPORT_ERROR"+suffix
-        return
-    except Exception as e:
-        out["status"]="DRIVE_OAUTH_"+type(e).__name__.upper()+suffix
-        return
-    drive=da.session_from_credentials(cred)
-    try:
-        da.ensure(drive.account()==state["account"],"OAUTH_WRONG_ACCOUNT")
-        drive.check_folder(state["folder"])
-        if journal.exists():
-            data=da.load(journal)
-            ids=data.get("ids",[])
-            if len(ids)!=3:raise ValueError("QA_DRIVE_JOURNAL_INVALID")
-            count=sum(drive.metadata(fid) is not None for fid in ids)
-            out["status"]="DRIVE_RECONCILED_"+str(count)+"_OF_3"
+    # Stage only an interactive reauthorization helper. No OAuth or upload in the Owner job.
+    from google_auth_oauthlib.flow import InstalledAppFlow
+    old=json.loads((api/"oauth.json").read_text(encoding="utf-8-sig"))
+    if not old.get("client_id") or not old.get("client_secret"):raise ValueError("QA_DRIVE_CLIENT_CONFIG_MISSING")
+    dest=pathlib.Path.home()/"Downloads"/"Breeder-QA-20261203"
+    launcher=dest/"RB02-Reauthorize.cmd"
+    worker=dest/"RB02-Reauthorize.py"
+    payload="# Run interactively by the Windows Owner after checking Google Auth Platform Audience.\nimport hashlib,json,os,pathlib,sys,datetime\napi=pathlib.Path(os.environ[\"LOCALAPPDATA\"])/\"TorrentTVVietsub\"/\"ReportBridgeApi\"\ncode=api/\"source-ccb686eccac4b07bb527e9235e5b84247c21e5bc\"\nfor name,wanted in ((\"drive_api.py\",\"fca9a07e9f7b604fab5337577e99d78835ab67fc\"),(\"report_bridge.py\",\"b1e32d16339103f8bbca7fcf1b0fd36e40052754\")):\n    data=(code/name).read_bytes()\n    if hashlib.sha1((\"blob \"+str(len(data))+\"\\0\").encode()+data).hexdigest()!=wanted:raise SystemExit(\"SOURCE_DRIFT\")\nsys.path.insert(0,str(code))\nimport drive_api as da\nfrom google_auth_oauthlib.flow import InstalledAppFlow\nfrom google.auth.transport.requests import Request\nold=da.load(api/\"oauth.json\")\nstate=da.load(api/\"folder.json\")\nif state.get(\"folder\")!=\"1Yg7kRqVyz84XKML3eactw4ySR-RIqFML\":raise SystemExit(\"FOLDER_MISMATCH\")\nconfig={\"installed\":{\"client_id\":old[\"client_id\"],\"client_secret\":old[\"client_secret\"],\"auth_uri\":\"https://accounts.google.com/o/oauth2/auth\",\"token_uri\":\"https://oauth2.googleapis.com/token\",\"redirect_uris\":[\"http://localhost\"]}}\ntry:\n    flow=InstalledAppFlow.from_client_config(config,[da.SCOPE],autogenerate_code_verifier=True)\n    cred=flow.run_local_server(host=\"127.0.0.1\",port=0,access_type=\"offline\",prompt=\"consent\",login_hint=state[\"account\"],authorization_prompt_message=\"\",timeout_seconds=300)\n    da.ensure(cred.refresh_token and cred.has_scopes([da.SCOPE]),\"OAUTH_REFRESH_OR_SCOPE_MISSING\")\n    cred.refresh(Request())\n    drive=da.session_from_credentials(cred)\n    da.ensure(drive.account()==state[\"account\"],\"OAUTH_WRONG_ACCOUNT\")\n    drive.check_folder(state[\"folder\"])\n    da.atomic(api/(\"oauth.backup-\"+datetime.datetime.now(datetime.timezone.utc).strftime(\"%Y%m%dT%H%M%SZ\")+\".json\"),old)\n    da.atomic(api/\"oauth.json\",json.loads(cred.to_json()))\n    print(\"RB02_REAUTH_VERIFIED\")\nexcept da.Hold as e:\n    print(\"RB02_REAUTH_HOLD:\"+str(e))\n    sys.exit(2)\nexcept Exception as e:\n    print(\"RB02_REAUTH_HOLD:\"+type(e).__name__)\n    sys.exit(2)\n".encode("utf-8")
+    cmd=b'@echo off\r\n"%LOCALAPPDATA%\\TorrentTVVietsub\\ReportBridgeApi\\venv\\Scripts\\python.exe" -I -B "%~dp0RB02-Reauthorize.py"\r\npause\r\n'
+    for p,data in ((worker,payload),(launcher,cmd)):
+        if p.exists():
+            if p.is_symlink() or p.read_bytes()!=data:raise ValueError("QA_REAUTH_HELPER_CONFLICT")
         else:
-            out["status"]="DRIVE_READY_NO_JOURNAL"
-    except Exception as e:
-        out["status"]="DRIVE_READ_"+type(e).__name__.upper()+suffix
+            with p.open("xb") as f:f.write(data)
+    out["status"]="QA_DRIVE_REAUTH_HELPER_READY"
 try:main()
 except Exception as exc:
     code=str(exc)
