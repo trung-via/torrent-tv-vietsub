@@ -118,7 +118,36 @@ def main():
             if p.is_symlink() or p.read_bytes()!=data:raise ValueError("QA_EXPORT_CONFLICT")
         else:
             with p.open("xb") as f:f.write(data)
-    out["status"]="QA_EXPORT_READY"
+    # Use the previously enrolled RB02 API client, never expose OAuth material.
+    api=root.parent/"ReportBridgeApi"
+    code=api/"source-ccb686eccac4b07bb527e9235e5b84247c21e5bc"
+    for name,wanted in (("drive_api.py","fca9a07e9f7b604fab5337577e99d78835ab67fc"),("report_bridge.py","b1e32d16339103f8bbca7fcf1b0fd36e40052754")):
+        f=code/name
+        if not f.is_file() or f.is_symlink():raise ValueError("QA_DRIVE_SOURCE_MISSING")
+        data=f.read_bytes()
+        if hashlib.sha1(("blob "+str(len(data))+"\0").encode()+data).hexdigest()!=wanted:raise ValueError("QA_DRIVE_SOURCE_DRIFT")
+    sys.path.insert(0,str(code))
+    import drive_api as da
+    from google.oauth2.credentials import Credentials
+    state=da.load(api/"folder.json")
+    if state.get("folder")!="1Yg7kRqVyz84XKML3eactw4ySR-RIqFML":raise ValueError("QA_DRIVE_FOLDER_MISMATCH")
+    drive=da.session_from_credentials(Credentials.from_authorized_user_info(da.load(api/"oauth.json"),scopes=[da.SCOPE]))
+    da.ensure(drive.account()==state["account"],"OAUTH_WRONG_ACCOUNT")
+    drive.check_folder(state["folder"])
+    payloads=[("Breeder.en.srt","text/plain",en),("Breeder.vi.srt","text/plain",vi),("Breeder.qa.json","application/json",report)]
+    identity={"folder":state["folder"],"files":{name:hashlib.sha256(data).hexdigest() for name,mime,data in payloads}}
+    journal=api/"upload-breeder-qa-20261203.json"
+    if journal.exists():
+        j=da.load(journal)
+        da.ensure(j["identity"]==identity,"QA_DRIVE_JOURNAL_CONFLICT")
+    else:
+        j={"identity":identity,"ids":drive.ids(3)}
+        da.atomic(journal,j)
+    da.ensure(len(j["ids"])==len(set(j["ids"]))==3,"QA_DRIVE_ID_CONFLICT")
+    for fid,(name,mime,data) in zip(j["ids"],payloads):
+        da.ensure(len(data)<=da.MAX_UPLOAD,"QA_DRIVE_LIMIT")
+        drive.checked_bytes(fid,state["folder"],name,mime,data)
+    out["status"]="QA_DRIVE_VERIFIED"
 try:main()
 except Exception as exc:
     code=str(exc)
@@ -128,7 +157,9 @@ print(json.dumps(out,separators=(",",":")))
 $pyFile=Join-Path ([IO.Path]::GetTempPath()) ('ttv-breeder-read-'+[Guid]::NewGuid().ToString('N')+'.py')
 try {
     [IO.File]::WriteAllText($pyFile,$py,[Text.UTF8Encoding]::new($false))
-    $raw=& py -3 -I -B $pyFile $rq.nonce 2>$null
+    $python=Join-Path $env:LOCALAPPDATA 'TorrentTVVietsub\ReportBridgeApi\venv\Scripts\python.exe'
+    if(-not (Test-Path -LiteralPath $python -PathType Leaf)){throw 'QA_DRIVE_VENV_MISSING'}
+    $raw=& $python -I -B $pyFile $rq.nonce 2>$null
     if($LASTEXITCODE -ne 0){throw 'BREEDER_READ_FAILED'}
 }finally{Remove-Item -LiteralPath $pyFile -Force -ErrorAction SilentlyContinue}
 $v=($raw|Out-String).Trim()|ConvertFrom-Json
