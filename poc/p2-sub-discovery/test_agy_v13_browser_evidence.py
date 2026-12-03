@@ -55,6 +55,8 @@ class V13EvidenceTests(unittest.TestCase):
         return verify_evidence(BrowserRequest(MEDIA), evidence)
 
     def test_exact_verified_artifact_and_recipe(self):
+        request = BrowserRequest(MEDIA)
+        self.assertEqual((request.model, request.thinking_level), ("gemini-4-neon-low", "low"))
         self.assertEqual(self.verify(proof()).cues, 125)
         prompt = BrowserRequest(MEDIA).prompt(duration_seconds=7200, fps=29.97)
         for value in ("RIFE interpolated", "next_href", "OpenSubtitles.org", "7200"):

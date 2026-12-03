@@ -25,7 +25,7 @@ from opensubtitles import Asset, MAX_SUBTITLE_BYTES, SubtitleApiError, validate_
 RECIPE_VERSION = "V13.5"
 # Bump whenever local acquisition acceptance semantics change.
 VERIFICATION_REVISION = "V13.5-FLAT-DETAIL-1"
-MODEL = "gemini-4-hydrogen-low"
+MODEL = "gemini-4-neon-low"
 THINKING_LEVEL = "low"
 MAX_DOWNLOAD_BYTES = 6 * 1024 * 1024
 os_hosts = {"www.opensubtitles.org", "opensubtitles.org"}
