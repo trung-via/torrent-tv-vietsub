@@ -57,7 +57,7 @@ try{
   if($uri.Scheme -ne 'ws' -or $uri.Host -notin @('127.0.0.1','localhost') -or $uri.Port -ne [int]$port){throw 'R06_CDP_TARGET_INVALID'}
   $ws=[Net.WebSockets.ClientWebSocket]::new()
   $cts=[Threading.CancellationTokenSource]::new(10000)
-  $ws.ConnectAsync($uri,$cts.Token).GetAwaiter().GetResult()
+  [void]$ws.ConnectAsync($uri,$cts.Token).GetAwaiter().GetResult()
   $ips=ConvertTo-Json -InputObject @($local) -Compress
   if($local.Count -ne 1 -or $local[0] -notmatch '^(10\.|192\.168\.|172\.(1[6-9]|2[0-9]|3[01])\.)'){throw 'R06_LAN_ROUTE_AMBIGUOUS'}
   if($screen -eq 'PLAYER'){throw 'R06_PLAYER_ACTIVE'}
@@ -69,7 +69,7 @@ try{
   function Read-Active([int]$id){
     $msg=@{id=$id;method='Runtime.evaluate';params=@{expression=$readExpr;returnByValue=$true}}|ConvertTo-Json -Depth 6 -Compress
     $bytes=[Text.Encoding]::UTF8.GetBytes($msg)
-    $ws.SendAsync([ArraySegment[byte]]::new($bytes),[Net.WebSockets.WebSocketMessageType]::Text,$true,$cts.Token).GetAwaiter().GetResult()
+    [void]$ws.SendAsync([ArraySegment[byte]]::new($bytes),[Net.WebSockets.WebSocketMessageType]::Text,$true,$cts.Token).GetAwaiter().GetResult()
     $buf=[byte[]]::new(16384);$mem=[IO.MemoryStream]::new()
     do{$part=$ws.ReceiveAsync([ArraySegment[byte]]::new($buf),$cts.Token).GetAwaiter().GetResult();$mem.Write($buf,0,$part.Count);if($mem.Length -gt 65536){throw 'R06_CDP_RESPONSE_SIZE'}}while(!$part.EndOfMessage)
     $obj=[Text.Encoding]::UTF8.GetString($mem.ToArray())|ConvertFrom-Json -Depth 12
