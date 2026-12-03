@@ -326,6 +326,52 @@ if ($manifest.script_path -ceq 'hostops/laptop-ops/operations/g21-skill-workspac
     }
 }
 
+# One R04 recovery: preserve exact request and completed LAN stage; do not replay.
+# The old effect is UNKNOWN, not success. Never replay it or modify its receipt.
+if ($manifest.script_path -ceq 'hostops/laptop-ops/operations/r04-tv-pair-resume.ps1' -and
+    (Test-Path -LiteralPath $requestFile -PathType Leaf)) {
+    $old = Get-Content -LiteralPath $requestFile -Raw | ConvertFrom-Json
+    if ($old.source_commit -ceq 'a2ec3a7aecea1c7525d18a71c8c4d2a490378013') {
+        if ($old.schema -cne 'TTV-LAPTOP-HOSTOPS-REQUEST-V1' -or $old.nonce -cnotmatch '^[a-f0-9]{32}$') {throw 'R04_RECONCILE_REQUEST_INVALID'}
+        if ([string](Get-ScheduledTask -TaskName $name -TaskPath '\').State -cne 'Ready') {throw 'R04_RECONCILE_OWNER_NOT_IDLE'}
+        $last = Get-ScheduledTaskInfo -TaskName $name -TaskPath '\'
+        if ($last.LastRunTime.ToUniversalTime() -lt [DateTimeOffset]::FromUnixTimeSeconds([long]$old.requested_utc_epoch).UtcDateTime.AddSeconds(-2) -or $last.LastTaskResult -eq 267009) {throw 'R04_RECONCILE_LAST_RUN_UNVERIFIED'}
+        $expected=[DateTimeOffset]::Parse('2026-12-02T23:40:56Z').ToUnixTimeSeconds()
+        if ([Math]::Abs([long]$old.requested_utc_epoch-$expected) -gt 120) {throw 'R04_RECONCILE_WRONG_TIME'}
+        $stageFile=Join-Path $outbox ('odyssey-stage-'+$old.nonce+'.json')
+        if (!(Test-Path -LiteralPath $stageFile -PathType Leaf)) {throw 'R04_RECONCILE_STAGE_MISSING'}
+        $v=Get-Content -LiteralPath $stageFile -Raw|ConvertFrom-Json
+        if ($v.schema -cne 'TTV-ODYSSEY-STAGE-V1' -or $v.nonce -cne $old.nonce -or $v.reason -cne 'LAN_REBIND_OWNER_READY_TV_ADB_NOT_READY') {throw 'R04_RECONCILE_STAGE_MISMATCH'}
+        $active = @(Get-CimInstance Win32_Process -ErrorAction Stop | Where-Object { $_.CommandLine -and ([string]$_.CommandLine).IndexOf([string]$old.nonce,[StringComparison]::OrdinalIgnoreCase) -ge 0 })
+        if ($active.Count) {throw 'R04_RECONCILE_OLD_PROCESS_STILL_ACTIVE'}
+        Write-Output 'R04_RECONCILE_TASK_READY_NO_NONCE_PROCESS_OBSERVED'
+        $matching = $false
+        if (Test-Path -LiteralPath $receiptFile -PathType Leaf) {
+            $rr = Get-Content -LiteralPath $receiptFile -Raw | ConvertFrom-Json
+            if ($rr.schema -cne 'TTV-LAPTOP-HOSTOPS-RECEIPT-V1' -or $rr.nonce -cnotmatch '^[a-f0-9]{32}$' -or $rr.result -cnotin @('SUCCESS','FAILED_NO_RETRY')) {throw 'R04_RECONCILE_RECEIPT_INVALID'}
+            $matching = $rr.nonce -ceq $old.nonce -and $rr.source_commit -ceq $old.source_commit
+            if (-not $matching) {
+                if ($rr.nonce -ceq $old.nonce) {throw 'R04_RECONCILE_RECEIPT_CONFLICT'}
+                $prior = Join-Path $history ('request-' + $rr.nonce + '.json')
+                if (-not (Test-Path -LiteralPath $prior -PathType Leaf)) {throw 'R04_RECONCILE_STALE_RECEIPT_UNBOUND'}
+                $p = Get-Content -LiteralPath $prior -Raw | ConvertFrom-Json
+                if ($p.nonce -cne $rr.nonce -or $p.source_commit -cne $rr.source_commit) {throw 'R04_RECONCILE_STALE_RECEIPT_CONFLICT'}
+            }
+        }
+        if (-not $matching) {
+            if (-not (Test-Path -LiteralPath $history -PathType Container)) {New-Item -ItemType Directory -Path $history | Out-Null}
+            $archive = Join-Path $history ('request-' + $old.nonce + '.json')
+            $record = Join-Path $history ('unknown-effect-' + $old.nonce + '.json')
+            if ((Test-Path -LiteralPath $archive) -or (Test-Path -LiteralPath $record)) {throw 'R04_RECONCILE_ARCHIVE_CONFLICT'}
+            $priorHash = (Get-FileHash -LiteralPath $requestFile -Algorithm SHA256).Hash
+            [IO.File]::WriteAllText($record,(@{schema='TTV-HOSTOPS-UNKNOWN-EFFECT-V1';nonce=$old.nonce;source_commit=$old.source_commit;state='ARCHIVED_NO_REPLAY';reconciliation_source=$commit}|ConvertTo-Json -Compress))
+            Move-Item -LiteralPath $requestFile -Destination $archive -ErrorAction Stop
+            if ((Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash -cne $priorHash) {throw 'R04_RECONCILE_ARCHIVE_HASH'}
+            Write-Output 'R04_RECONCILE_ARCHIVED_UNKNOWN_NO_REPLAY'
+        }
+    }
+}
+
 # Verify both exact prior receipts before sending the Owner request.
 function Flow3DualTvRead([string]$requiredHash) {
     $devices=@(& $adb devices 2>$null)
@@ -527,7 +573,7 @@ for ($i=0; $i -lt $waitSeconds; $i++) {
             }
         }
     }
-    if ($receipt.operation -cin @('owner-breeder-handoff-resume','owner-breeder-handoff-audit','owner-e2-existing-receipt','owner-e2-metadata-sync','report-bridge-clayface','clayface-handoff-audit','owner-agy-movie','owner-odyssey-en-stage-1124','owner-p3-gate-readonly-1124','agy-odyssey-trained-search-1124','agy-trained-search-readout-1124','agy-odyssey-direct-test-c-1124','agy-neon-indexed-search-1124','agy-neon-indexed-readout-1124','agy-spiderman-model-compare-1124','agy-spiderman-browser-readout-1124','agy-hydrogen-tooltrace-1124','opensubtitles-spiderman-http-control-1124','agy-browser-native-preflight-1124','agy-native-browser-interactive-1124','agy-native-browser-readout-1124','owner-g21-r4-reconcile','owner-g21-r4-acceptance','owner-g21-r5-acceptance','owner-g2-sintel-library-once','owner-g2-speed-first-bunny','owner-g2-deploy-readout','owner-g2-deploy-delta','owner-g2-start-applied','owner-g2-production-once','owner-g2-production-readout','owner-g2-production-resume','owner-g2-finalize','owner-g2-finalize-reconcile','owner-g2-finalize-chain','owner-flow3-overlay-readout','owner-flow3-overlay-apply','owner-flow3-overlay-resume','owner-flow3-dual-preflight','owner-flow3-dual-apply','owner-flow3-agy-metadata-once','owner-flow3-agy-denial-readout','owner-flow3-agy-r2-replay','owner-flow3-agy-context','owner-flow3-denial-marker-reconcile','owner-flow3-post-human-verification','owner-flow3-g2-marker-repair','owner-flow3-training-audit','owner-g21-r4-readout','agy-native-browser-srt-qa-1124','agy-browser-headless-control-1124','agy-browser-headless-restore-1124')) {
+    if ($receipt.operation -cin @('owner-r04-tv-pair-resume','owner-breeder-handoff-resume','owner-breeder-handoff-audit','owner-e2-existing-receipt','owner-e2-metadata-sync','report-bridge-clayface','clayface-handoff-audit','owner-agy-movie','owner-odyssey-en-stage-1124','owner-p3-gate-readonly-1124','agy-odyssey-trained-search-1124','agy-trained-search-readout-1124','agy-odyssey-direct-test-c-1124','agy-neon-indexed-search-1124','agy-neon-indexed-readout-1124','agy-spiderman-model-compare-1124','agy-spiderman-browser-readout-1124','agy-hydrogen-tooltrace-1124','opensubtitles-spiderman-http-control-1124','agy-browser-native-preflight-1124','agy-native-browser-interactive-1124','agy-native-browser-readout-1124','owner-g21-r4-reconcile','owner-g21-r4-acceptance','owner-g21-r5-acceptance','owner-g2-sintel-library-once','owner-g2-speed-first-bunny','owner-g2-deploy-readout','owner-g2-deploy-delta','owner-g2-start-applied','owner-g2-production-once','owner-g2-production-readout','owner-g2-production-resume','owner-g2-finalize','owner-g2-finalize-reconcile','owner-g2-finalize-chain','owner-flow3-overlay-readout','owner-flow3-overlay-apply','owner-flow3-overlay-resume','owner-flow3-dual-preflight','owner-flow3-dual-apply','owner-flow3-agy-metadata-once','owner-flow3-agy-denial-readout','owner-flow3-agy-r2-replay','owner-flow3-agy-context','owner-flow3-denial-marker-reconcile','owner-flow3-post-human-verification','owner-flow3-g2-marker-repair','owner-flow3-training-audit','owner-g21-r4-readout','agy-native-browser-srt-qa-1124','agy-browser-headless-control-1124','agy-browser-headless-restore-1124')) {
         $file = Join-Path $outbox ('odyssey-stage-' + $nonce + '.json')
         if (Test-Path -LiteralPath $file -PathType Leaf) {
             $item = Get-Item -LiteralPath $file -Force
