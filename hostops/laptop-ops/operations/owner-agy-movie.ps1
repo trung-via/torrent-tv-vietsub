@@ -126,19 +126,28 @@ def save_learning(path, expected, value):
     finally:
         if temp.exists():temp.unlink()
 
+LEARNING_MISSING=object()
+ST04_TRACE="51e8b19734ddf8bfd0f6ec2013f77aff875eefc81e3da049a262e4b0f39569d1"
+ST04_REPORT="e49fa838a0ef1d93720f297d5929ea1ccaa376c91b4429868f1b958d3047aa4d"
+
 def split_learning(final):
     if not isinstance(final,dict):return final,None
     result=dict(final)
-    return result,result.pop("learning",None)
+    return result,result.pop("learning",LEARNING_MISSING)
 
 def update_learning(base, run, memory, expected, state, proposal, nonce, eligible):
     if not eligible:return "NOT_ELIGIBLE"
+    if proposal is LEARNING_MISSING:return "LEARNING_ABSENT"
+    if proposal=={"status":"NO_CHANGE"}:return "NO_CHANGE"
+    if not isinstance(proposal,dict) or set(proposal)!={"status","delta"} or proposal["status"]!="LEARNING_DELTA":
+        return "LEARNING_INVALID"
+    proposal=proposal["delta"]
     if not isinstance(proposal,dict) or not proposal or not set(proposal)<=set(LEARNING_KEYS):
-        return "NO_VALID_UPDATE"
+        return "LEARNING_INVALID"
     # Optional delta: omitted sections remain exactly as stored.
     previous=memory["report"] if memory is not None else {}
     merged={**previous,**proposal}
-    if not valid_learning(merged):return "NO_VALID_UPDATE"
+    if not valid_learning(merged):return "LEARNING_INVALID"
     if merged==previous:return "NO_CHANGE"
     proposal=merged
     if state=="MEMORY_INVALID":return "MEMORY_PRESERVED"
@@ -150,6 +159,61 @@ def update_learning(base, run, memory, expected, state, proposal, nonce, eligibl
         write(run/"learning-candidate.json",value)
         return "UPDATED" if save_learning(base/"movie-learning.json",expected,value) else "MEMORY_PRESERVED"
     except (OSError,ValueError,TypeError):return "MEMORY_PRESERVED"
+
+def activate_st04(base, previous, digest):
+    # Explicit LearningCheck only: consume the actual accepted report, never re-invoke AGY.
+    matches=[]
+    for folder in base.glob("g2-st04-*"):
+        match=re.fullmatch(r"g2-st04-([a-f0-9]{32})",folder.name)
+        if match is None or folder.is_symlink():continue
+        request_id=match.group(1)
+        candidate=folder/"learning-candidate.json"
+        receipt=spool/"Receipts"/("g2-st04-"+request_id+".json")
+        try:
+            if any(f.is_symlink() or not f.is_file() or f.stat().st_size>32000 for f in (candidate,receipt)):continue
+            value=json.loads(candidate.read_bytes())
+            record=json.loads(receipt.read_text(encoding="utf-8-sig"))
+            report=value.get("report")
+            data=record.get("data",{})
+            if (value.get("model")!=MODEL or value.get("trace_sha256")!=ST04_TRACE
+                    or hashlib.sha256(canonical(report)).hexdigest()!=ST04_REPORT
+                    or record.get("schema")!="TTV-G2-ST04-V1" or record.get("nonce")!=request_id
+                    or data.get("status")!="ST04_LEARNING_CANDIDATE" or data.get("model")!=MODEL
+                    or data.get("trace_hash")!=ST04_TRACE
+                    or hashlib.sha256(canonical(data.get("report"))).hexdigest()!=ST04_REPORT):
+                continue
+            lessons={k:report[k] for k in LEARNING_KEYS}
+            if valid_learning(lessons):matches.append((request_id,value,lessons))
+        except (OSError,ValueError,TypeError,KeyError,AttributeError):continue
+    if len(matches)!=1:return "ST04_CANDIDATE_UNVERIFIED"
+    request_id,value,lessons=matches[0]
+    path=base/"movie-learning.json"
+    if previous["source_request"]==request_id and previous["report"]==lessons and previous["revision"]==2:
+        return "ST04_ST05_ALREADY_READY"
+    if previous["revision"]!=1 or value.get("base_revision")!=1 or value.get("base_memory_sha256")!=digest:
+        return "ST04_BASE_MEMORY_DRIFT"
+    next_memory={"schema":"TTV-G2-LEARNING-V1","model":MODEL,"revision":2,"source_request":request_id,"report":lessons}
+    projection=compact_experience(next_memory)
+    prompt=selection_prompt({"title":"Offline fixture","year":None,"play":False},nonce,next_memory)
+    if projection["matrix"]!=lessons["matrix"] or json.dumps(projection,ensure_ascii=False,separators=(",",":")) not in prompt:
+        return "ST04_NEW_PROMPT_UNVERIFIED"
+    # Retain exact prior bytes before replacing active experience with the reviewed model output.
+    raw=path.read_bytes()
+    if hashlib.sha256(raw).hexdigest()!=digest:return "ST04_BASE_MEMORY_DRIFT"
+    backup=run/"learning-prior.json"
+    with backup.open("xb") as f:
+        f.write(raw)
+        f.flush()
+        os.fsync(f.fileno())
+    if hashlib.sha256(backup.read_bytes()).hexdigest()!=digest:return "ST04_BACKUP_UNVERIFIED"
+    write(run/"learning-candidate.json",next_memory)
+    if not save_learning(path,digest,next_memory):return "ST04_ACTIVATION_UNVERIFIED"
+    current,current_hash=read_memory(path)
+    if current!=next_memory:return "ST04_READBACK_UNVERIFIED"
+    write(run/"learning-activation.json",{"state":"ST04_ST05_READY","revision":current["revision"],
+          "prior_sha256":digest,"memory_sha256":current_hash,"report_sha256":ST04_REPORT,
+          "matrix_entries":len(projection["matrix"]),"prompt_chars":len(prompt)})
+    return "ST04_ST05_READY"
 
 def learning_check():
     # Uses exact same functions as production, but never starts Chrome or AGY.
@@ -166,7 +230,7 @@ def learning_check():
         return "ST03_MATRIX_PROJECTION_DRIFT"
     if json.dumps(value["report"],ensure_ascii=False,separators=(",",":")) in prompt:
         return "ST03_FULL_MEMORY_IN_PROMPT"
-    if "Ưu tiên hoàn thành nhiệm vụ" not in prompt or "Không chắc thì bỏ learning" not in prompt:
+    if "Ưu tiên hoàn thành nhiệm vụ" not in prompt or "NO_CHANGE" not in prompt or "LEARNING_DELTA" not in prompt:
         return "ST03_RESULT_PRIORITY_MISSING"
     before=read_memory(base/"movie-learning.json") if state=="MEMORY_LOADED" else None
     # Compare same fixture's compact projection against full experience payload.
@@ -180,16 +244,21 @@ def learning_check():
         path=work/"movie-learning.json"
         if not save_learning(path,None,seed):return "ST02_FIXTURE_SEED_FAILED"
         old,digest=read_memory(path)
-        final={"status":"CANDIDATE_SELECTED","candidate":{},"learning":seed["report"]}
+        final={"status":"CANDIDATE_SELECTED","candidate":{},"learning":{"status":"LEARNING_DELTA","delta":seed["report"]}}
         stripped,proposal=split_learning(final)
         if "learning" in stripped or stripped["candidate"]!={}:return "ST02_CONSUMER_DRIFT"
         if update_learning(work,work,old,digest,"MEMORY_LOADED",proposal,nonce,False)!="NOT_ELIGIBLE" or read_memory(path)[0]!=old:
             return "ST02_FAILURE_PRESERVATION_FAILED"
-        if update_learning(work,work,old,digest,"MEMORY_LOADED",{},nonce,True)!="NO_VALID_UPDATE" or read_memory(path)[0]!=old:
+        if update_learning(work,work,old,digest,"MEMORY_LOADED",{},nonce,True)!="LEARNING_INVALID" or read_memory(path)[0]!=old:
             return "ST02_INVALID_UPDATE_FAILED"
+        _,missing=split_learning({"status":"CANDIDATE_SELECTED","candidate":{}})
+        if update_learning(work,work,old,digest,"MEMORY_LOADED",missing,nonce,True)!="LEARNING_ABSENT" or read_memory(path)[0]!=old:
+            return "ST05_ABSENT_FAILED"
+        if update_learning(work,work,old,digest,"MEMORY_LOADED",{"status":"NO_CHANGE"},nonce,True)!="NO_CHANGE" or read_memory(path)[0]!=old:
+            return "ST05_EXPLICIT_NO_CHANGE_FAILED"
         if update_learning(work,work,old,digest,"MEMORY_LOADED",proposal,nonce,True)!="NO_CHANGE":
             return "ST03_UNCHANGED_UPDATE_FAILED"
-        delta={"uncertainties":["Offline fixture: new observation not yet verified."]}
+        delta={"status":"LEARNING_DELTA","delta":{"uncertainties":["Offline fixture: new observation not yet verified."]}}
         if update_learning(work,work,old,digest,"MEMORY_LOADED",delta,nonce,True)!="UPDATED":
             return "ST02_UPDATE_FAILED"
         newer,new_digest=read_memory(path)
@@ -203,7 +272,7 @@ def learning_check():
     if before is not None and (installed,hash_value)!=before:return "ST03_REAL_MEMORY_CHANGED"
     write(run/"learning-check.json",{"state":"READY","revision":installed["revision"],"seed_report_sha256":SEED_REPORT,"memory_sha256":hash_value,
            "prompt_chars":len(prompt),"full_experience_chars":full_chars,"compact_experience_chars":compact_chars,"matrix_entries":len(projection["matrix"])})
-    return "ST03_COMPACT_READY"
+    return activate_st04(base,installed,hash_value)
 
 def final_result(records, nonce):
     results = [e["result"]["response"] for e in records
@@ -332,6 +401,7 @@ def selection_prompt(request, nonce, memory=None):
                              "seeds": None, "size_mb": None, "codec": None}}
     if play:
         example["candidate"]["magnet"] = None
+    example["learning"]={"status":"NO_CHANGE"}
     task = json.dumps({"title":request["title"],"year":request["year"]},ensure_ascii=False,separators=(",",":"))
     step7 = ("7. Trên trang chi tiết của ứng viên đã chọn, ưu tiên nút Copy magnet link to clipboard thay cho Get magnet link. Lưu magnet của ứng viên vào kết quả riêng tư để chuyển giao TorrServer. Owner thực hiện chuyển giao"
              if play else
@@ -349,9 +419,9 @@ def selection_prompt(request, nonce, memory=None):
         "Ưu tiên hoàn thành nhiệm vụ. Trả một JSON: "+json.dumps(example,ensure_ascii=False,separators=(",",":"))+". "
         "Chọn đúng một status; ngoài CANDIDATE_SELECTED thì candidate=null. "
         "Nếu bị chặn: ACCESS_BLOCKED và dừng. "
-        "Chỉ khi đã có kết quả, tùy chọn learning chứa phần thay đổi thật sự của reuse, omit_or_merge, matrix, uncertainties; "
-        "mỗi phần là danh sách thay thế đầy đủ 1–6 câu ngắn. Bỏ phần không đổi; không gọi tool để học thêm. "
-        "Không URL, định danh phim, code, lệnh, dữ liệu riêng. Không chắc thì bỏ learning. Kết thúc ngay."
+        "Sau kết quả, luôn kết luận ngắn learning={\"status\":\"NO_CHANGE\"} nếu không có bài học mới chắc chắn; "
+        "hoặc {\"status\":\"LEARNING_DELTA\",\"delta\":{...}} chỉ gồm phần thay đổi của reuse, omit_or_merge, matrix, uncertainties "
+        "(mỗi phần thay thế bằng 1–6 câu ngắn). Không gọi tool để học, không URL, định danh phim, code, lệnh, dữ liệu riêng. Kết thúc ngay."
     )
 
 
