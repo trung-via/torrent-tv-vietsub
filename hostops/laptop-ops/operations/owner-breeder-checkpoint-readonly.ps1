@@ -131,23 +131,38 @@ def main():
     from google.oauth2.credentials import Credentials
     state=da.load(api/"folder.json")
     if state.get("folder")!="1Yg7kRqVyz84XKML3eactw4ySR-RIqFML":raise ValueError("QA_DRIVE_FOLDER_MISMATCH")
-    drive=da.session_from_credentials(Credentials.from_authorized_user_info(da.load(api/"oauth.json"),scopes=[da.SCOPE]))
-    da.ensure(drive.account()==state["account"],"OAUTH_WRONG_ACCOUNT")
-    drive.check_folder(state["folder"])
-    payloads=[("Breeder.en.srt","text/plain",en),("Breeder.vi.srt","text/plain",vi),("Breeder.qa.json","application/json",report)]
-    identity={"folder":state["folder"],"files":{name:hashlib.sha256(data).hexdigest() for name,mime,data in payloads}}
+    # Read-only reconciliation of the previous attempt. Never create or upload.
     journal=api/"upload-breeder-qa-20261203.json"
-    if journal.exists():
-        j=da.load(journal)
-        da.ensure(j["identity"]==identity,"QA_DRIVE_JOURNAL_CONFLICT")
-    else:
-        j={"identity":identity,"ids":drive.ids(3)}
-        da.atomic(journal,j)
-    da.ensure(len(j["ids"])==len(set(j["ids"]))==3,"QA_DRIVE_ID_CONFLICT")
-    for fid,(name,mime,data) in zip(j["ids"],payloads):
-        da.ensure(len(data)<=da.MAX_UPLOAD,"QA_DRIVE_LIMIT")
-        drive.checked_bytes(fid,state["folder"],name,mime,data)
-    out["status"]="QA_DRIVE_VERIFIED"
+    suffix="_JOURNAL_PRESENT" if journal.exists() else "_NO_JOURNAL"
+    from google.auth.transport.requests import Request
+    from google.auth.exceptions import RefreshError,TransportError
+    cred=Credentials.from_authorized_user_info(da.load(api/"oauth.json"),scopes=[da.SCOPE])
+    try:
+        cred.refresh(Request())
+    except RefreshError as e:
+        t=str(e).lower()
+        out["status"]=("DRIVE_OAUTH_INVALID_GRANT" if "invalid_grant" in t else "DRIVE_OAUTH_REFRESH_ERROR")+suffix
+        return
+    except TransportError:
+        out["status"]="DRIVE_OAUTH_TRANSPORT_ERROR"+suffix
+        return
+    except Exception as e:
+        out["status"]="DRIVE_OAUTH_"+type(e).__name__.upper()+suffix
+        return
+    drive=da.session_from_credentials(cred)
+    try:
+        da.ensure(drive.account()==state["account"],"OAUTH_WRONG_ACCOUNT")
+        drive.check_folder(state["folder"])
+        if journal.exists():
+            data=da.load(journal)
+            ids=data.get("ids",[])
+            if len(ids)!=3:raise ValueError("QA_DRIVE_JOURNAL_INVALID")
+            count=sum(drive.metadata(fid) is not None for fid in ids)
+            out["status"]="DRIVE_RECONCILED_"+str(count)+"_OF_3"
+        else:
+            out["status"]="DRIVE_READY_NO_JOURNAL"
+    except Exception as e:
+        out["status"]="DRIVE_READ_"+type(e).__name__.upper()+suffix
 try:main()
 except Exception as exc:
     code=str(exc)
