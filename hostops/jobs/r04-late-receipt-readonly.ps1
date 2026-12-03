@@ -55,7 +55,10 @@ $last=Get-ScheduledTaskInfo -TaskName 'TorrentTV-Vietsub-Laptop-HostOps' -TaskPa
 Write-Output ('R04_TASK_LAST_RUN_MATCH='+$(if($last.LastRunTime.ToUniversalTime() -ge [DateTimeOffset]::FromUnixTimeSeconds([long]$request.requested_utc_epoch).UtcDateTime.AddSeconds(-2)){'YES'}else{'NO'}))
 Write-Output ('R04_TASK_LAST_RESULT='+[long]$last.LastTaskResult)
 $stage=ReadRecord (Join-Path $spool ('Receipts\odyssey-stage-'+$request.nonce+'.json')) 1024
-if ($null -ne $stage -and $stage.schema -ceq 'TTV-ODYSSEY-STAGE-V1' -and $stage.nonce -ceq $request.nonce -and [string]$stage.reason -cmatch '^LAN_REBIND_[A-Z0-9_]{3,90}
+if ($null -ne $stage -and $stage.schema -ceq 'TTV-ODYSSEY-STAGE-V1' -and $stage.nonce -ceq $request.nonce -and [string]$stage.reason -cmatch '^LAN_REBIND_[A-Z0-9_]{3,90}$') {
+    Write-Output ('R04_STAGE='+$stage.reason)
+} else { Write-Output 'R04_STAGE=NOT_OBSERVED' }
+if ($null -eq $receipt -or
     $receipt.schema -cne 'TTV-LAPTOP-HOSTOPS-RECEIPT-V1' -or
     $receipt.nonce -cne $request.nonce -or
     $receipt.source_commit -cne $source) {
@@ -68,36 +71,6 @@ if ($receipt.operation -cne 'clayface-handoff-audit') {
         Write-Output ('OWNER_LATE_ACTUAL_OPERATION='+[string]$receipt.operation)
     }
     return
-}
-if ($receipt.result -ceq 'SUCCESS') {
-    Write-Output 'OWNER_LATE_RESULT=DIAGNOSTIC_OWNER_TASK_SUCCESS'
-} elseif ($receipt.result -ceq 'FAILED_NO_RETRY') {
-    Write-Output 'OWNER_LATE_RESULT=DIAGNOSTIC_OWNER_TASK_FAILED_NO_RETRY'
-} else {
-    Write-Output 'OWNER_LATE_RESULT=NONTERMINAL_UNVERIFIED'
-}
-# Only emit a sanitized diagnostic enum, never raw private log contents.
-$prop=$receipt.PSObject.Properties['diagnostic']
-if($null -ne $prop -and $prop.Value -is [string] -and $prop.Value -cmatch '^[A-Z0-9_]{3,90}$'){
-    Write-Output ('OWNER_LATE_DIAGNOSTIC='+$prop.Value)
-}else{Write-Output 'OWNER_LATE_DIAGNOSTIC=UNAVAILABLE_OR_NOT_ENUM'}
-Write-Output 'OWNER_LATE_EFFECT=READ_ONLY'
-) {
-    Write-Output ('R04_STAGE='+$stage.reason)
-} else { Write-Output 'R04_STAGE=NOT_OBSERVED' }
-if ($null -eq $receipt -or
-    $receipt.schema -cne 'TTV-LAPTOP-HOSTOPS-RECEIPT-V1' -or
-    $receipt.nonce -cne $request.nonce -or
-    $receipt.source_commit -cne $source) {
-    Write-Output 'OWNER_LATE_RESULT=NO_MATCHING_RECEIPT_UNKNOWN_EFFECT'
-    return
-}
-if ($receipt.operation -cne 'owner-g2-deploy-readout') {
-    Write-Output 'OWNER_LATE_RESULT=OPERATION_MISMATCH'
-    if ([string]$receipt.operation -cmatch '^[a-zA-Z0-9_-]{1,90}$') {
-        Write-Output ('OWNER_LATE_ACTUAL_OPERATION='+[string]$receipt.operation)
-    }
-    # Source and nonce match; inspect the failure metadata without treating it as successful execution.
 }
 if ($receipt.result -ceq 'SUCCESS') {
     Write-Output 'OWNER_LATE_RESULT=DIAGNOSTIC_OWNER_TASK_SUCCESS'
