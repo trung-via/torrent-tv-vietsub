@@ -1,6 +1,8 @@
 # Resume the retained library only after the original launch and server repair are reconciled.
 # Original library/launch receipts are preserved. Reuse the existing G23 play consumer.
 $ErrorActionPreference='Stop'
+Write-Output 'R06_HUMAN_PAUSE_NO_PLAYBACK'
+return
 $PSNativeCommandUseErrorActionPreference=$false
 Set-StrictMode -Version Latest
 if($env:GITHUB_REPOSITORY -cne 'trung-via/torrent-tv-vietsub' -or $env:RUNNER_NAME -cne 'torrent-tv-vietsub-win'){throw 'R06_WRONG_RUNNER'}
