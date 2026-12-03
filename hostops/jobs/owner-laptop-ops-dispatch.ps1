@@ -1124,6 +1124,21 @@ for ($i=0; $i -lt $waitSeconds; $i++) {
         Write-Output ('HOSTOPS_G3_PHASE='+$v.phase)
         Write-Output ('HOSTOPS_G3_PID_CHANGED='+([long]$v.new_pid -gt 0 -and [long]$v.new_pid -ne [long]$v.old_pid))
     }
+    if ($receipt.operation -ceq 'owner-odyssey-g3-readonly') {
+        $f=Join-Path $outbox ('g3-film-'+$nonce+'.json')
+        $v=Get-Content -LiteralPath $f -Raw|ConvertFrom-Json
+        if($v.schema -cne 'TTV-G3-FILM-READ-V1' -or $v.nonce -cne $nonce){throw 'G3_FILM_READ_RECEIPT_INVALID'}
+        foreach($key in @('scope','event','terminal','reason','block')){
+            $value=[string]$v.data.$key
+            if($value -cnotmatch '^[A-Z0-9_]{1,100}$'){throw 'G3_FILM_READ_VALUE_INVALID'}
+            Write-Output ('G3_FILM_'+$key.ToUpperInvariant()+'='+$value)
+        }
+        foreach($key in @('p3','claim','provider','download','verified','cache','p4_200','p4_204')){
+            $value=[int]$v.data.$key
+            if($value -lt -1 -or $value -gt 1000000){throw 'G3_FILM_READ_COUNT_INVALID'}
+            Write-Output ('G3_FILM_'+$key.ToUpperInvariant()+'='+$value)
+        }
+    }
     if ($receipt.operation -ceq 'owner-vieneu-readiness') {
         $file = Join-Path $outbox ('vieneu-readiness-' + $nonce + '.json')
         $item = Get-Item -LiteralPath $file -Force
