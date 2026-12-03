@@ -1,11 +1,9 @@
 {
   "schema": "TTV-LAPTOP-HOSTOPS-OPERATION-V1",
-  "operation": "owner-agy-movie",
-  "category": "owner-maintenance",
+  "operation": "owner-g2-st03-readonly",
+  "category": "diagnostics",
   "risk": "ROUTINE",
-  "script_path": "hostops/laptop-ops/operations/owner-agy-movie.ps1",
-  "script_sha256": "04e44ea6ec4f63edb9a88ff27a4b616e26db1368b02be4548541ad501b0dfee9",
-  "arguments": [
-    "-LearningCheck"
-  ]
+  "script_path": "hostops/laptop-ops/operations/owner-g2-st03-readonly.ps1",
+  "script_sha256": "6c42be9540d0ab6629171454db90d0e11d46d68c78cfdf146b46d01ba594d0c5",
+  "arguments": []
 }
