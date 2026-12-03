@@ -118,6 +118,63 @@ def audit_original(rows, inp):
         out["spanish_marker_outputs"]+=int(bool(re.search(r"\[Esp\]|\bSpanish\b|\bEspañol\b",text,re.I)))
         out["large_size_marker_outputs"]+=int(bool(re.search(r"\b9[.,]01\s*GB\b",text,re.I)))
 
+
+def metadata_readout(rows):
+    obj=final_result(rows,request_id)
+    obs=read(run/"result.json")
+    if not isinstance(obj,dict) or obj.get("title")!="Heart of the Beast" or obj.get("year")!=2026:return
+    stripped=dict(obj)
+    stripped.pop("learning",None)
+    if stripped!=obs.get("model_final") or obs.get("request_id")!=request_id:return
+    target=re.compile(r"heart[\s._-]+of[\s._-]+the[\s._-]+beast",re.I)
+    private=re.compile(r"https?://|magnet:|www\.|[a-f0-9]{32,}|[A-Za-z]:\\|[/\\]|[\x00-\x1f]",re.I)
+    keys={"release","title","name","resolution","size_mb","size","filesize","file_size","seeds","seed","seeders","leechers","peers","codec","quality","source","audio","language","languages","audio_language","audio_codec","video_codec","subtitles","subtitle","format","year","bitrate","type"}
+    def clean(x):
+        if x is None or type(x) in (int,float,bool):return x
+        if isinstance(x,str) and len(x)<=260 and not private.search(x) and re.fullmatch(r"[\w .,:;!?&()\[\]+%='_-]+",x):return x
+        return None
+    def filtered(o):
+        return {k:clean(v) for k,v in o.items() if isinstance(k,str) and k.casefold() in keys}
+    c=obj.get("candidate")
+    if not isinstance(c,dict):return
+    report={"final_keys":sorted(k for k in obj if k in ("request_id","title","year","status","candidate","learning")),"candidate_keys":sorted(k for k in c if k in keys),"selected":filtered(c),"learning_status":obj.get("learning",{}).get("status") if obj.get("learning")=={"status":"NO_CHANGE"} else None,"observed":[],"metadata_lines":[]}
+    seen=set()
+    def add(bucket,value):
+        k=json.dumps(value,sort_keys=True,ensure_ascii=True)
+        if k not in seen and len(report[bucket])<30:
+            seen.add(k);report[bucket].append(value)
+    def scan(x,record,depth=0):
+        if depth>12:return
+        if isinstance(x,dict):
+            f=filtered(x)
+            if any(isinstance(v,str) and target.search(v) for k,v in f.items() if k.casefold() in ("title","name","release")):
+                add("observed",{"record":record,"metadata":f})
+            for k,v in x.items():
+                if k.casefold() not in ("magnet","url","href","link","hash","infohash","cookies","headers","token","path"):scan(v,record,depth+1)
+        elif isinstance(x,list):
+            for v in x[:100]:scan(v,record,depth+1)
+        elif isinstance(x,str):
+            t=x.strip()
+            if t.startswith(("{","[")):
+                try:
+                    parsed=json.loads(t)
+                    if not isinstance(parsed,str):scan(parsed,record,depth+1);return
+                except ValueError:pass
+            for line in t.splitlines():
+                if not target.search(line):continue
+                # Keep only the public label and metadata; never export links, hashes or paths.
+                line=re.sub(r"https?://[^\s\"<>]+|magnet:[^\s\"<>]+","",line,flags=re.I)
+                line=re.sub(r"[a-fA-F0-9]{32,}","",line)
+                line=" ".join(line.split())
+                if len(line)<=260 and not private.search(line) and re.fullmatch(r"[\w .,:;!?&()\[\]+%='_|-]+",line):
+                    add("metadata_lines",{"record":record,"text":line})
+    for i,e in enumerate(rows,1):
+        st=e.get("step_update")
+        if not isinstance(st,dict):continue
+        info=st.get("tool_info")
+        if isinstance(info,dict) and "output" in info:scan(info["output"],i)
+    out["metadata_json"]=json.dumps(report,ensure_ascii=True,separators=(",",":"))
+
 def main():
     stage=read(spool/"Receipts"/("odyssey-stage-"+request_id+".json"))
     if stage.get("schema")!="TTV-ODYSSEY-STAGE-V1" or stage.get("nonce")!=request_id:return
@@ -245,6 +302,8 @@ def main():
         else:out["memory_binding"]="CANDIDATE_NOT_CURRENT"
     elif current==inp:out["memory_binding"]="PRESERVED_INPUT"
     audit_original(rows,inp)
+    metadata_readout(rows)
+out["metadata_json"]="{}"
 try:main()
 except Exception:pass
 print(json.dumps(out,separators=(",",":")))

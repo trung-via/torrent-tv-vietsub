@@ -1162,6 +1162,11 @@ for ($i=0; $i -lt $waitSeconds; $i++) {
             if($value -lt -1 -or $value -gt 1073741824){throw 'ST03_COUNT_INVALID'}
             Write-Output ('G2_ST03_'+$key.ToUpperInvariant()+'='+$value)
         }
+        $metadata=[string]$v.data.metadata_json
+        if($metadata.Length -gt 24000 -or $metadata -match 'https?://|magnet:|[a-fA-F0-9]{32,}|[\x00-\x1f]'){throw 'ST03_METADATA_INVALID'}
+        $null=$metadata|ConvertFrom-Json
+        Write-Output ('G2_ST03_METADATA_JSON='+$metadata)
+
     }
     if ($receipt.operation -ceq 'owner-g2-st01-retrospective') {
         $f=Join-Path $outbox ('g2-st01-'+$nonce+'.json')
