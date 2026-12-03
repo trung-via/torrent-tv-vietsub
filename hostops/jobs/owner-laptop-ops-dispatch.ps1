@@ -1140,7 +1140,12 @@ for ($i=0; $i -lt $waitSeconds; $i++) {
                 Write-Output ('HOSTOPS_VIENEU_'+$name.ToUpperInvariant()+'='+$v.$name)
             }
         }
-        Write-Output 'HOSTOPS_VIENEU_MODEL_LOAD=NOT_ATTEMPTED'
+        if ($v.PSObject.Properties.Name -contains 'preflight') {
+            if ([string]$v.preflight -cnotmatch '^[A-Z0-9_]{1,120}$') { throw 'VIENEU_PREFLIGHT_RECEIPT_INVALID' }
+            Write-Output ('HOSTOPS_VIENEU_PREFLIGHT='+$v.preflight)
+        } else {
+            Write-Output 'HOSTOPS_VIENEU_MODEL_LOAD=NOT_ATTEMPTED'
+        }
     }
     if ($receipt.operation -ceq 'owner-srt-install-diagnostic') {
         $file=Join-Path $outbox ('srt-install-diag-'+$nonce+'.json')
