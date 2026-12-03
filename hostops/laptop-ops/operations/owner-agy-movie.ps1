@@ -16,7 +16,7 @@ $py=@'
 import json, os, pathlib, re, secrets, shutil, subprocess, sys, time, urllib.parse, urllib.request
 root, run, spool = map(pathlib.Path, sys.argv[1:4])
 nonce, mode, source_commit = sys.argv[4:7]
-MODEL = "gemini-4-hydrogen-low"
+MODEL = "gemini-4-neon-low"
 PORT = 9556
 PROFILE = root / "NativeBrowserTest" / "CDP9556MovieProfile"
 
