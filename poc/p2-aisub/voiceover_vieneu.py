@@ -1,11 +1,12 @@
 """Opt-in VieNeu ONNX/CPU adapter; no model is initialized on import.
 
-A call to stream() may fetch SDK model weights on first use if they are not
-already cached. This module is NOT the TV audio renderer or LAN publisher.
+The production adapter reuses the verified offline Windows cache. This module
+is NOT the TV audio renderer or LAN publisher.
 """
 from __future__ import annotations
 
 from importlib.metadata import version
+from pathlib import Path
 from typing import Callable, Iterable
 
 from voiceover_revision import NarrationCue
@@ -16,6 +17,32 @@ from voiceover_revision import NarrationCue
 DEFAULT_VOICE_PRESET = "Ngọc Linh"
 DEFAULT_VOICE_CACHE_ID = "ngoc_linh_v3turbo_385_int8_cpu8_r1"
 DEFAULT_SDK_VERSION = "3.8.5"
+MODEL_REPO = "pnnbao-ump/VieNeu-TTS-v3-Turbo"
+MODEL_REVISION = "61b85e3d937fbbacb387714180e8182823512523"
+CODEC_REPO = "OpenMOSS-Team/MOSS-Audio-Tokenizer-Nano-ONNX"
+CODEC_REVISION = "ceff0d0749bfb3fa2d61149794ec6feef0d1e1ae"
+
+
+def _cached_profile() -> dict[str, str]:
+    """Use the exact R4.3 snapshot; never fetch weights or mutate HF functions."""
+    from huggingface_hub import constants, hf_hub_download
+    if not constants.HF_HUB_OFFLINE:
+        raise RuntimeError("VIENEU_OFFLINE_CACHE_REQUIRED")
+    def local(repo: str, filename: str, revision: str) -> Path:
+        return Path(hf_hub_download(repo, filename, revision=revision,
+                                    local_files_only=True, token=False))
+    voices = local(MODEL_REPO, "voices_v3_turbo.json", MODEL_REVISION)
+    graph = local(MODEL_REPO, "onnx_int8/config.json", MODEL_REVISION)
+    # SDK 3.8.5 facade does not forward codec_dir/revision; its default
+    # codec must resolve to the same existing snapshot, in offline mode.
+    for filename in ("moss_audio_tokenizer_decode_full.onnx",
+                     "moss_audio_tokenizer_decode_shared.data",
+                     "moss_audio_tokenizer_decode_step.onnx",
+                     "moss_audio_tokenizer_encode.onnx",
+                     "moss_audio_tokenizer_encode.data"):
+        if local(CODEC_REPO, filename, "main") != local(CODEC_REPO, filename, CODEC_REVISION):
+            raise RuntimeError("VIENEU_CODEC_PROFILE_MISMATCH")
+    return {"backbone_repo": str(voices.parent), "onnx_dir": str(graph.parent)}
 
 
 class VieNeuOnnxSession:
@@ -39,15 +66,17 @@ class VieNeuOnnxSession:
                 # Optional dependency: do not import, download or allocate GPU
                 # in normal Owner startup, subtitle pipeline or offline CI.
                 # Same SDK/CPU profile as the verified R4.3 benchmark.
-                # This standalone candidate is not yet wired into Owner.
-                # Production must reuse the pinned local model and codec cache;
-                # the SDK facade does not expose a codec revision argument.
                 if version("vieneu") != DEFAULT_SDK_VERSION:
                     raise RuntimeError("VIENEU_SDK_PROFILE_MISMATCH")
+                profile = _cached_profile()
                 from vieneu import Vieneu
                 self._engine = Vieneu(mode="v3turbo", backend="onnx",
-                                      device="cpu", precision="int8", threads=8)
+                                      device="cpu", precision="int8", threads=8,
+                                      **profile)
         return self._engine
+
+    def prepare(self) -> None:
+        self._open()
 
     def stream(self, cue: NarrationCue) -> Iterable[object]:
         """Yield float32 PCM-like chunks per SDK; caller owns WAV encoding."""

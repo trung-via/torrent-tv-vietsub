@@ -526,7 +526,7 @@ class R2OwnerProgressiveRegistry(P3OwnerReadyRegistry):
 
     def resolve_progressive(self, media_key: str
                             ) -> AuthenticatedProgressiveSource | None:
-        status = self._restore_current_checkpoint(media_key, restore_voice=True)
+        status = self._restore_current_checkpoint(media_key)
         with self._lock:
             receipt = self._rolling.get(media_key)
         if receipt is None or receipt.media_key != media_key:
@@ -543,6 +543,7 @@ class R2OwnerProgressiveRegistry(P3OwnerReadyRegistry):
                    sha=receipt.source_sha256, cues=receipt.source_cues)
 
         bound_feed = None
+        voice_requested = False
 
         def subscribe(feed: SessionRevisionFeed) -> None:
             nonlocal bound_feed
@@ -566,7 +567,7 @@ class R2OwnerProgressiveRegistry(P3OwnerReadyRegistry):
                 live.feeds.append(feed)
                 bound_feed = feed
 
-        def validate_voice() -> None:
+        def validate_current() -> None:
             # Verified WAVs are scoped by the original EN receipt. Each
             # request still checks live film, consent and subscription.
             current = self._current(receipt.media, receipt.tv_session, receipt.fingerprint)
@@ -577,9 +578,22 @@ class R2OwnerProgressiveRegistry(P3OwnerReadyRegistry):
                 if live is not receipt or bound_feed is None or bound_feed not in live.feeds:
                     raise P3ReadyRejected("P4_ROLLING_SUBSCRIBER_CHANGED")
 
+        def validate_voice() -> None:
+            nonlocal voice_requested
+            validate_current()
+            # Only the authenticated audio/manifest GET invokes this callback.
+            # The normal activation and subtitle poll never opt in to speech.
+            if not voice_requested and self._voiceover_consumer is not None:
+                request = getattr(self._voiceover_consumer, "request_media", None)
+                if callable(request):
+                    request(receipt.worker_media_key, receipt.source_sha256)
+                    self._restore_current_checkpoint(media_key, restore_voice=True)
+                voice_requested = True
+            validate_current()
+
         def refresh() -> None:
             if self._voiceover_lane is not None:
-                validate_voice()
+                validate_current()
             else:
                 current = self._current(receipt.media, receipt.tv_session, receipt.fingerprint)
                 if p4_key_from_verified_current(receipt.media, current) != media_key:

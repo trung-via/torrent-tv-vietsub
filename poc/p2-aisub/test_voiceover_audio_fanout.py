@@ -122,6 +122,22 @@ class FanoutTests(unittest.TestCase):
             flow.close(wait=True)
         self.assertEqual(audios, [1, 3])
 
+    def test_subtitle_only_does_not_start_voice_before_authenticated_request(self):
+        audio = []
+        flow = DualSubtitleVoiceConsumer(
+            subtitle_sink=lambda *_: None, voice_sink=audio.append,
+            require_request=True)
+        try:
+            flow.offer(mkrev())
+            self.assertIsNone(flow._executor)
+            flow.request_media(KEY, SRC)
+            flow.offer(mkrev(media_key="media." + "c"*64))
+            self.assertIsNone(flow._executor)
+            flow.offer(mkrev())
+        finally:
+            flow.close(wait=True)
+        self.assertEqual([r.media_key for r in audio], [KEY])
+
     def test_no_voice_sink_means_no_thread_or_model(self):
         subtitles = []
         flow = DualSubtitleVoiceConsumer(

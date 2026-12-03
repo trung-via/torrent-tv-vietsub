@@ -20,6 +20,7 @@ class DualSubtitleVoiceConsumer:
         voice_sink: Callable[[TranslationRevision], object] | None = None,
         voice_id: str = DEFAULT_VOICE_CACHE_ID,
         max_waiting_films: int = 4,
+        require_request: bool = False,
         status: Callable[[str], object] | None = None,
     ) -> None:
         if not callable(subtitle_sink) or (voice_sink is not None and not callable(voice_sink)):
@@ -34,6 +35,8 @@ class DualSubtitleVoiceConsumer:
         self._lock = Lock()
         self._pending: dict[tuple[str, str], TranslationRevision] = {}
         self._seen: dict[tuple[str, str], tuple[int, str]] = {}
+        self._require_request = require_request
+        self._requested: set[tuple[str, str]] = set()
         self._running = False
         self._active_key: tuple[str, str] | None = None
         self._preferred: tuple[str, str] | None = None
@@ -72,6 +75,12 @@ class DualSubtitleVoiceConsumer:
         if self.voice_sink is not None:
             self._offer(revision)
 
+    def request_media(self, media_key: str, source_sha256: str) -> None:
+        """Remember explicit authenticated narration intent for this exact source."""
+        with self._lock:
+            self._requested.add((media_key, source_sha256))
+            self._preferred = (media_key, source_sha256)
+
     def prioritize(self, media_key: str, source_sha256: str) -> None:
         """Called only after verifying the currently selected TV film."""
         with self._lock:
@@ -84,6 +93,8 @@ class DualSubtitleVoiceConsumer:
     def _offer(self, revision: TranslationRevision) -> None:
         key = revision.media_key, revision.source_sha256
         with self._lock:
+            if self._require_request and key not in self._requested:
+                return
             if self._closed:
                 self._note("VOICEOVER_CLOSED_NO_SCHEDULE")
                 return
@@ -189,6 +200,11 @@ class VieNeuBatchConsumer:
                 if present is None:
                     if self._failures.get(cue.tts_key, 0) >= 2:
                         continue
+                    # SDK/cache initialization is not a WAV attempt. In particular
+                    # a missing optional SDK must not leave an inflight WAV marker.
+                    prepare = getattr(self.tts, "prepare", None)
+                    if callable(prepare):
+                        prepare()
                     present, _ = self.wav_store.synthesize(cue, self.tts.stream(cue))
                 self._failures.pop(cue.tts_key, None)
             except Exception as exc:

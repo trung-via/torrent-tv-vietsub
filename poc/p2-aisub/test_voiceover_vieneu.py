@@ -44,12 +44,25 @@ class VieNeuAdapterTests(unittest.TestCase):
         session = VieNeuOnnxSession()
         create.assert_not_called()
         with patch.dict("sys.modules", {"vieneu": sdk}), \
-                patch("voiceover_vieneu.version", return_value="3.8.5"):
+                patch("voiceover_vieneu.version", return_value="3.8.5"), \
+                patch("voiceover_vieneu._cached_profile", return_value={
+                    "backbone_repo": "cached-model", "onnx_dir": "cached-int8"}):
             cue = NarrationCue(1, 0, 1500, "Xin chào", "a" * 64)
             self.assertEqual(len(list(session.stream(cue))), 2)
         create.assert_called_once_with(mode="v3turbo", backend="onnx",
-                                       device="cpu", precision="int8", threads=8)
+                                       device="cpu", precision="int8", threads=8,
+                                       backbone_repo="cached-model", onnx_dir="cached-int8")
         session.close()
+
+    def test_cache_failure_does_not_start_sdk(self):
+        create = Mock()
+        session = VieNeuOnnxSession()
+        with patch.dict("sys.modules", {"vieneu": SimpleNamespace(Vieneu=create)}), \
+                patch("voiceover_vieneu.version", return_value="3.8.5"), \
+                patch("voiceover_vieneu._cached_profile", side_effect=RuntimeError("CACHE_MISSING")):
+            with self.assertRaisesRegex(RuntimeError, "CACHE_MISSING"):
+                session.prepare()
+        create.assert_not_called()
 
     def test_different_sdk_does_not_silently_reuse_profile(self):
         create = Mock()
