@@ -31,6 +31,34 @@ def main():
     out["original_claims"]=sum(1 for p in state.rglob("active.lock"))
     out["original_blocked"]=sum(1 for p in state.rglob("batch-*.inflight"))
     out["new_session_events"]=sum(1 for p in (root/"inbox").glob("event-*.json"))
+
+    spool=pathlib.Path(os.environ["ProgramData"])/"TorrentTVVietsub"/"LaptopHostOps"
+    matches=[]
+    for f in (spool/"History").glob("request-*.json"):
+        try:
+            v=json.loads(f.read_text(encoding="utf-8-sig"))
+            if v.get("source_commit")=="df42dd056a1bffc4309138f3edfd15d99f9d9433" and v.get("operation")=="owner-u5-p4-cursor-install" and re.fullmatch("[a-f0-9]{32}",v["nonce"]):matches.append(v)
+        except (OSError,ValueError,KeyError):pass
+    status="NO_UNIQUE_REQUEST"
+    if len(matches)==1:
+        log=root.parent/"LaptopHostOps"/("run-"+matches[0]["nonce"])/"full-owner-output.log"
+        if log.is_file():
+            raw=log.read_bytes()
+            txt=raw.decode("utf-16" if raw.startswith((b"\xff\xfe",b"\xfe\xff")) else "utf-8-sig",errors="replace")
+            status="LOG_UNCLASSIFIED"
+            for code in ("OWNER_SELECTOR_INSTALL_FAILED_BEFORE_STOP_PRIVATE_LOG","OWNER_SELECTOR_INSTALL_ROLLBACK_UNCERTAIN_PRIVATE_LOG","OWNER_SELECTOR_REQUEST_INVALID","SELECTOR_INSTALLED_BASELINE_DRIFT","SELECTOR_SOURCE_HASH_DRIFT","SELECTOR_STAGED_IMPORT_FAILED","SELECTOR_PENDING_OWNER_EVENT","SELECTOR_P2_ACTIVE_OR_UNCERTAIN"):
+                if code in txt:status=code;break
+            if status=="LOG_UNCLASSIFIED":
+                for pattern,code in ((r"(?i)parseerror|parsererror","PARSER"),(r"(?i)HashData|methodinvocationexception","HASH_OR_METHOD"),(r"(?i)access.*denied","ACCESS_DENIED"),(r"(?i)not recognized|commandnotfound","COMMAND_NOT_FOUND")):
+                    if re.search(pattern,txt):status=code;break
+        else:status="PRIVATE_LOG_MISSING"
+    out["status"]="PR246_"+status
+    out["original_done"]=sum(1 for p in (root/"backups").glob("owner-pr246-quality-*") if (p/"recovery.json").is_file())
+    health=root/"agent-health.json"
+    if health.is_file():
+        import time
+        h=json.loads(health.read_text(encoding="utf-8-sig"))
+        out["revision"]=int(h.get("pid",0)>0 and h.get("state")=="READY" and 0<=time.time()-h.get("observed_utc_epoch",0)<=30)
 try:main()
 except Exception:out["status"]="QUALITY_PREFLIGHT_UNVERIFIED"
 print(json.dumps(out,separators=(",",":")))
