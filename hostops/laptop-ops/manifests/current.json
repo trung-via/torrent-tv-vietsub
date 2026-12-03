@@ -1,9 +1,9 @@
 {
   "schema": "TTV-LAPTOP-HOSTOPS-OPERATION-V1",
-  "operation": "owner-odyssey-g3-readonly",
-  "category": "diagnostics",
+  "operation": "owner-g1-claim-archive",
+  "category": "owner-maintenance",
   "risk": "ROUTINE",
-  "script_path": "hostops/laptop-ops/operations/owner-odyssey-g3-readonly.ps1",
-  "script_sha256": "d110296c0aeb311a71171272e41bef96f389c2d7cffe5e59d1b32c2fe6a6b057",
+  "script_path": "hostops/laptop-ops/operations/owner-g1-claim-archive.ps1",
+  "script_sha256": "c141b4f7ec37f8f2c7b08ec9d19dd4f97e3951636dfc0656ba596daea6af1017",
   "arguments": []
 }
