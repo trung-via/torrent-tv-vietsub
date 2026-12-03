@@ -4,6 +4,6 @@
   "category": "diagnostics",
   "risk": "ROUTINE",
   "script_path": "hostops/laptop-ops/operations/owner-g2-st03-readonly.ps1",
-  "script_sha256": "501b80364b7d5f96d08358591045f6372741ce5367852253b09230b2804e2c51",
+  "script_sha256": "2f47d3830a677780b170dc0a77f460f791c5a6570e053cf1c652ce66467d1060",
   "arguments": []
 }

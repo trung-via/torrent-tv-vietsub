@@ -12,7 +12,7 @@ root,spool=map(pathlib.Path,sys.argv[1:3])
 request_id="000000000000000000000001b8cc7817"
 base=root/"LaptopHostOps"
 run=base/("agy-movie-"+request_id)
-out=dict(state="UNVERIFIED",stage="UNVERIFIED",selection="UNVERIFIED",site="UNVERIFIED",memory_input="UNVERIFIED",memory_update="UNVERIFIED",memory_binding="UNVERIFIED",prompt_binding="UNVERIFIED",model="UNVERIFIED",trace_records=-1,tool_records=-1,tool_calls=-1,eval_calls=-1,elapsed_ms=-1,input_revision=-1,current_revision=-1,output_revision=-1,resolution=-1,size_mb=-1,seeds=-1,matrix_entries=-1,matrix_changed=-1,terminal_records=-1,errors=-1,non_tool_records=-1,last_tool_record=-1,last_output_record=-1,stdout_bytes=-1,stderr_bytes=-1,challenge="UNVERIFIED",last_tool="UNVERIFIED",last_event="UNVERIFIED",last_step="UNVERIFIED",tool_sequence="UNVERIFIED",stderr_class="UNVERIFIED",last_tool_state="UNVERIFIED",tool_phases="UNVERIFIED",output_records=-1,eval_output_records=-1,request_only_records=-1,last_output_chars=-1,title_outputs=-1,metadata_outputs=-1,empty_outputs=-1,prompt_chars=-1,prior_prompt_chars=-1,time_fields=-1)
+out=dict(state="UNVERIFIED",stage="UNVERIFIED",selection="UNVERIFIED",site="UNVERIFIED",memory_input="UNVERIFIED",memory_update="UNVERIFIED",memory_binding="UNVERIFIED",prompt_binding="UNVERIFIED",model="UNVERIFIED",trace_records=-1,tool_records=-1,tool_calls=-1,eval_calls=-1,elapsed_ms=-1,input_revision=-1,current_revision=-1,output_revision=-1,resolution=-1,size_mb=-1,seeds=-1,matrix_entries=-1,matrix_changed=-1,terminal_records=-1,errors=-1,non_tool_records=-1,last_tool_record=-1,last_output_record=-1,stdout_bytes=-1,stderr_bytes=-1,challenge="UNVERIFIED",last_tool="UNVERIFIED",last_event="UNVERIFIED",last_step="UNVERIFIED",tool_sequence="UNVERIFIED",stderr_class="UNVERIFIED",last_tool_state="UNVERIFIED",tool_phases="UNVERIFIED",output_records=-1,eval_output_records=-1,request_only_records=-1,last_output_chars=-1,title_outputs=-1,metadata_outputs=-1,empty_outputs=-1,prompt_chars=-1,prior_prompt_chars=-1,time_fields=-1,original_binding="UNVERIFIED",learning_shape="UNVERIFIED",learning_reuse="UNVERIFIED",learning_omit_or_merge="UNVERIFIED",learning_matrix="UNVERIFIED",learning_uncertainties="UNVERIFIED",fault_tool="UNVERIFIED",fault_class="UNVERIFIED",original_keys=-1,learning_sections=-1,recognized_faults=-1,fault_record=-1,bluray_marker_outputs=-1,hc_marker_outputs=-1,spanish_marker_outputs=-1,large_size_marker_outputs=-1)
 def read(p):
     if p.is_symlink() or not p.is_file() or p.stat().st_size>8_000_000:raise ValueError("file")
     return json.loads(p.read_text(encoding="utf-8-sig"))
@@ -30,6 +30,84 @@ def compact_experience(memory):
     return {"matrix":list(report["matrix"]),
             "reuse":[compact(x) for x in report["reuse"]],
             "omit_or_merge":[compact(x) for x in report["omit_or_merge"]]}
+
+LEARNING_KEYS=("reuse","omit_or_merge","matrix","uncertainties")
+def valid_learning(value):
+    # Data only; never execute saved text or grant permissions.
+    return (isinstance(value,dict) and set(value)==set(LEARNING_KEYS)
+            and all(isinstance(items,list) and 1<=len(items)<=6 and
+                    all(isinstance(x,str) and x.strip() and len(x)<=420 and
+                        not re.search(r"https?://|magnet:\?|[A-Za-z]:\\|[a-fA-F0-9]{40,}|[\x00-\x1f]",x)
+                        for x in items) for items in value.values()))
+
+def final_result(records, nonce):
+    results = [e["result"]["response"] for e in records
+               if e.get("event") == "result" and isinstance(e.get("result"), dict)
+               and isinstance(e["result"].get("response"), str)]
+    if not results:
+        return None
+    answer = results[-1].strip()
+    fence = chr(96) * 3
+    if answer.startswith(fence) and answer.endswith(fence):
+        answer = answer[len(fence):-len(fence)].strip()
+        if answer.startswith("json"):
+            answer = answer[4:].strip()
+    try:
+        obj = json.loads(answer)
+    except ValueError:
+        return None
+    if not isinstance(obj, dict) or obj.get("request_id") != nonce:
+        return None
+    return obj
+
+
+
+def audit_original(rows, inp):
+    v=final_result(rows,request_id)
+    if v is None:return
+    observation=read(run/"result.json")
+    stripped=dict(v)
+    present="learning" in stripped
+    proposal=stripped.pop("learning",None)
+    out["original_binding"]="MATCH" if stripped==observation.get("model_final") else "MISMATCH"
+    out["original_keys"]=len(v)
+    out["learning_shape"]="ABSENT" if not present else "NULL" if proposal is None else "NOT_OBJECT" if not isinstance(proposal,dict) else "EMPTY_OBJECT" if not proposal else "UNKNOWN_KEYS" if not set(proposal)<=set(LEARNING_KEYS) else "OBJECT"
+    if isinstance(proposal,dict):
+        out["learning_sections"]=len(proposal)
+        for k in LEARNING_KEYS:
+            value=proposal.get(k)
+            out["learning_"+k]=("ABSENT" if k not in proposal else "NOT_LIST" if not isinstance(value,list) else "EMPTY" if not value else "TOO_MANY" if len(value)>6 else "NOT_STRING" if any(not isinstance(x,str) for x in value) else "BLANK" if any(not x.strip() for x in value) else "TOO_LONG" if any(len(x)>420 for x in value) else "DISALLOWED_TEXT" if any(re.search(r"https?://|magnet:\?|[A-Za-z]:\\|[a-fA-F0-9]{40,}|[\x00-\x1f]",x) for x in value) else "VALID")
+        if proposal and set(proposal)<=set(LEARNING_KEYS):
+            merged={**inp["report"],**proposal}
+            out["learning_shape"]="VALID_UNCHANGED" if valid_learning(merged) and merged==inp["report"] else "VALID_DELTA" if valid_learning(merged) else "INVALID_MERGED"
+    out["recognized_faults"]=len(observation.get("diagnostics",{}).get("faults",[]))
+    for index,e in enumerate(rows,1):
+        step=e.get("step_update")
+        if not isinstance(step,dict):continue
+        info=step.get("tool_info")
+        if not isinstance(info,dict):continue
+        error=info.get("error") or step.get("error")
+        if not error:continue
+        out["fault_record"]=index
+        params=info.get("parameters")
+        tool=params.get("ToolName") if isinstance(params,dict) else None
+        out["fault_tool"]=tool.upper() if tool in ("evaluate_script","list_pages","select_page","take_snapshot","navigate_page","click","fill") else "OTHER"
+        message=error.get("message","") if isinstance(error,dict) else str(error)
+        checks=(("PERMISSION",r"permission|denied"),("DIALOG",r"dialog"),("SYNTAX",r"syntax|unexpected token"),("JS_REFERENCE",r"ReferenceError|is not defined"),("JS_TYPE",r"TypeError|is not a function|cannot read propert"),("TIMEOUT",r"timeout|timed out"),("CONTEXT",r"execution context|detached|destroyed"),("INVALID_ARGUMENT",r"invalid argument|invalid parameter|invalid input|validation"),("NOT_FOUND",r"not found|no such"))
+        out["fault_class"]=next((label for label,pattern in checks if re.search(pattern,str(message),re.I)),"OTHER")
+    # Count only public metadata markers in actual tool output, no locators or release identifiers exported.
+    out.update(bluray_marker_outputs=0,hc_marker_outputs=0,spanish_marker_outputs=0,large_size_marker_outputs=0)
+    for e in rows:
+        st=e.get("step_update",{})
+        if not isinstance(st,dict):continue
+        info=st.get("tool_info",{})
+        if not isinstance(info,dict) or "output" not in info:continue
+        value=info["output"]
+        text=value if isinstance(value,str) else json.dumps(value,ensure_ascii=False)
+        out["bluray_marker_outputs"]+=int(bool(re.search(r"blu.?ray",text,re.I)))
+        out["hc_marker_outputs"]+=int(bool(re.search(r"\bHC\b|hard.?coded",text,re.I)))
+        out["spanish_marker_outputs"]+=int(bool(re.search(r"\[Esp\]|\bSpanish\b|\bEspañol\b",text,re.I)))
+        out["large_size_marker_outputs"]+=int(bool(re.search(r"\b9[.,]01\s*GB\b",text,re.I)))
 
 def main():
     stage=read(spool/"Receipts"/("odyssey-stage-"+request_id+".json"))
@@ -157,6 +235,7 @@ def main():
                 out["matrix_changed"]=int(mat!=inp.get("report",{}).get("matrix"))
         else:out["memory_binding"]="CANDIDATE_NOT_CURRENT"
     elif current==inp:out["memory_binding"]="PRESERVED_INPUT"
+    audit_original(rows,inp)
 try:main()
 except Exception:pass
 print(json.dumps(out,separators=(",",":")))

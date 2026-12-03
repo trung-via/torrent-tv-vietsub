@@ -1152,12 +1152,12 @@ for ($i=0; $i -lt $waitSeconds; $i++) {
         $f=Join-Path $outbox ('g2-st03-'+$nonce+'.json')
         $v=Get-Content -LiteralPath $f -Raw|ConvertFrom-Json
         if($v.schema -cne 'TTV-G2-ST03-READ-V1' -or $v.nonce -cne $nonce){throw 'ST03_RECEIPT_INVALID'}
-        foreach($key in @('state','stage','selection','site','memory_input','memory_update','memory_binding','prompt_binding','model','challenge','last_tool','last_event','last_step','stderr_class','tool_sequence','last_tool_state','tool_phases')){
+        foreach($key in @('state','stage','selection','site','memory_input','memory_update','memory_binding','prompt_binding','model','challenge','last_tool','last_event','last_step','stderr_class','tool_sequence','last_tool_state','tool_phases','original_binding','learning_shape','learning_reuse','learning_omit_or_merge','learning_matrix','learning_uncertainties','fault_tool','fault_class')){
             $value=[string]$v.data.$key
             if($value -cnotmatch '^[A-Z0-9_]{1,240}$'){throw 'ST03_RECEIPT_INVALID'}
             Write-Output ('G2_ST03_'+$key.ToUpperInvariant()+'='+$value)
         }
-        foreach($key in @('trace_records','tool_records','tool_calls','eval_calls','elapsed_ms','input_revision','current_revision','output_revision','resolution','size_mb','seeds','matrix_entries','matrix_changed','terminal_records','errors','non_tool_records','last_tool_record','last_output_record','stdout_bytes','stderr_bytes','output_records','eval_output_records','request_only_records','last_output_chars','title_outputs','metadata_outputs','empty_outputs','prompt_chars','prior_prompt_chars','time_fields')){
+        foreach($key in @('trace_records','tool_records','tool_calls','eval_calls','elapsed_ms','input_revision','current_revision','output_revision','resolution','size_mb','seeds','matrix_entries','matrix_changed','terminal_records','errors','non_tool_records','last_tool_record','last_output_record','stdout_bytes','stderr_bytes','output_records','eval_output_records','request_only_records','last_output_chars','title_outputs','metadata_outputs','empty_outputs','prompt_chars','prior_prompt_chars','time_fields','original_keys','learning_sections','recognized_faults','fault_record','bluray_marker_outputs','hc_marker_outputs','spanish_marker_outputs','large_size_marker_outputs')){
             $value=[int]$v.data.$key
             if($value -lt -1 -or $value -gt 1073741824){throw 'ST03_COUNT_INVALID'}
             Write-Output ('G2_ST03_'+$key.ToUpperInvariant()+'='+$value)
