@@ -4,6 +4,6 @@
   "category": "diagnostics",
   "risk": "ROUTINE",
   "script_path": "hostops/laptop-ops/operations/owner-odyssey-g3-readonly.ps1",
-  "script_sha256": "348bb3a528d5482d3d328d5dc878fed3aff91c035b650cf9e07c49f95721a142",
+  "script_sha256": "d110296c0aeb311a71171272e41bef96f389c2d7cffe5e59d1b32c2fe6a6b057",
   "arguments": []
 }
