@@ -36,4 +36,4 @@ jobs:
           PYTHONPATH: poc/p2-sub-discovery:poc/p2-aisub:poc/p3-vietsub-trigger:poc/p2-source
         run: |
           set -euo pipefail
-          python3 -m unittest -v test_agy_opensubtitles_acquisition test_agy_v13_browser_evidence test_agy_v13_native_producer test_owner_r2_progressive test_owner_session_bridge
+          python3 -m unittest -v test_agy_opensubtitles_acquisition test_agy_v13_browser_evidence test_agy_v13_native_producer test_owner_r2_progressive test_owner_session_bridge test_voiceover_owner_wiring
