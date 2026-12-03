@@ -337,7 +337,9 @@ class OwnerSessionBridgeTests(unittest.TestCase):
 
     def test_uncertain_p2_provider_state_is_explicit_but_never_retried(self):
         for reason in ("AUTO_LEAN120_PRIOR_PROVIDER_INFLIGHT_HOLD",
-                       "AUTO_LEAN120_UNCERTAIN_BATCH_MANUAL_RECONCILE"):
+                       "AUTO_LEAN120_UNCERTAIN_BATCH_MANUAL_RECONCILE",
+                       "AGY_EN_NATIVE_ACCESS_BLOCKED",
+                       "AGY_EN_NATIVE_ACCESS_BLOCKED_RESULT_UNKNOWN"):
             with self.subTest(reason=reason):
                 self.lines.clear()
                 with tempfile.TemporaryDirectory() as private:
