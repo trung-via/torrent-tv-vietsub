@@ -1148,6 +1148,20 @@ for ($i=0; $i -lt $waitSeconds; $i++) {
         Write-Output ('HOSTOPS_G1_RCA_PHASE='+$v.phase)
         Write-Output ('HOSTOPS_G1_RCA_PID_CHANGED='+([long]$v.new_pid -gt 0 -and [long]$v.new_pid -ne [long]$v.old_pid))
     }
+    if ($receipt.operation -ceq 'owner-neon-low-install') {
+        $f=Join-Path $outbox ('neon-low-install-'+$nonce+'.json')
+        $v=Get-Content -LiteralPath $f -Raw|ConvertFrom-Json
+        if($v.schema -cne 'TTV-NEON-LOW-OWNER-INSTALL-V1' -or $v.nonce -cne $nonce -or $v.source -cne '3522310469ed4acc9286c1f05affe98849b706d7' -or $v.result -cnotmatch '^[A-Z0-9_]{1,100}$' -or $v.phase -cnotmatch '^[A-Z]+$' -or [int]$v.count -notin @(0,1,2)){throw 'NEON_LOW_INSTALL_RECEIPT_INVALID'}
+        Write-Output ('HOSTOPS_NEON_LOW_OWNER_INSTALL='+$v.result)
+        Write-Output ('HOSTOPS_NEON_LOW_MODULES='+$v.count)
+        Write-Output ('HOSTOPS_NEON_LOW_PHASE='+$v.phase)
+        foreach($key in @('profile_before','profile_after','module_after')){
+            $value=[string]$v.$key
+            if($value -cnotmatch '^[A-Z0-9_]{1,100}$'){throw 'NEON_LOW_RECEIPT_INVALID'}
+            Write-Output ('HOSTOPS_NEON_LOW_'+$key.ToUpperInvariant()+'='+$value)
+        }
+        Write-Output ('HOSTOPS_NEON_LOW_PID_CHANGED='+([long]$v.new_pid -gt 0 -and [long]$v.new_pid -ne [long]$v.old_pid))
+    }
     if ($receipt.operation -cin @('owner-odyssey-g3-readonly','owner-g1-claim-archive')) {
         $f=Join-Path $outbox ('g3-film-'+$nonce+'.json')
         $v=Get-Content -LiteralPath $f -Raw|ConvertFrom-Json
