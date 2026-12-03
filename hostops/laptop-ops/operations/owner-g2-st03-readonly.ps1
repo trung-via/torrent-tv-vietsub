@@ -9,7 +9,7 @@ $root=Join-Path $env:LOCALAPPDATA 'TorrentTVVietsub'
 $py=@'
 import pathlib,sys,json,re,hashlib
 root,spool=map(pathlib.Path,sys.argv[1:3])
-request_id="000000000000000000000001b832546b"
+request_id="000000000000000000000001b8cc7817"
 base=root/"LaptopHostOps"
 run=base/("agy-movie-"+request_id)
 out=dict(state="UNVERIFIED",stage="UNVERIFIED",selection="UNVERIFIED",site="UNVERIFIED",memory_input="UNVERIFIED",memory_update="UNVERIFIED",memory_binding="UNVERIFIED",prompt_binding="UNVERIFIED",model="UNVERIFIED",trace_records=-1,tool_records=-1,tool_calls=-1,eval_calls=-1,elapsed_ms=-1,input_revision=-1,current_revision=-1,output_revision=-1,resolution=-1,size_mb=-1,seeds=-1,matrix_entries=-1,matrix_changed=-1,terminal_records=-1,errors=-1,non_tool_records=-1,last_tool_record=-1,last_output_record=-1,stdout_bytes=-1,stderr_bytes=-1,challenge="UNVERIFIED",last_tool="UNVERIFIED",last_event="UNVERIFIED",last_step="UNVERIFIED",tool_sequence="UNVERIFIED",stderr_class="UNVERIFIED",last_tool_state="UNVERIFIED",tool_phases="UNVERIFIED",output_records=-1,eval_output_records=-1,request_only_records=-1,last_output_chars=-1,title_outputs=-1,metadata_outputs=-1,empty_outputs=-1,prompt_chars=-1,prior_prompt_chars=-1,time_fields=-1)
@@ -20,6 +20,17 @@ def token(v):
     return v if isinstance(v,str) and re.fullmatch(r"[A-Z0-9_]{1,90}",v) else "UNVERIFIED"
 def integer(v):
     return v if type(v) is int and 0<=v<=1073741824 else -1
+def compact_experience(memory):
+    if memory is None:return {}
+    report=memory["report"]
+    # Keep model-authored policy intact; exclude historical diagnostic uncertainties
+    # from the operational view. Strip only explicit retrospective record citations.
+    def compact(text):
+        return re.sub(r"\s+"," ",re.sub(r"\s*\((?:bản ghi|record[s]?)\s+\d+(?:[-–, ]+\d+)*(?:\s+và\s+\d+(?:[-–, ]+\d+)*)?\)", "",text,flags=re.I)).strip()
+    return {"matrix":list(report["matrix"]),
+            "reuse":[compact(x) for x in report["reuse"]],
+            "omit_or_merge":[compact(x) for x in report["omit_or_merge"]]}
+
 def main():
     stage=read(spool/"Receipts"/("odyssey-stage-"+request_id+".json"))
     if stage.get("schema")!="TTV-ODYSSEY-STAGE-V1" or stage.get("nonce")!=request_id:return
@@ -33,8 +44,11 @@ def main():
         elapsed=v.get("elapsed_seconds")
         if type(elapsed) in (float,int) and 0<=elapsed<600:out["elapsed_ms"]=round(elapsed*1000)
         final=v.get("model_final")
-        if isinstance(final,dict) and final.get("request_id")==request_id and final.get("title")=="Big Buck Bunny" and final.get("year")==2008:
+        if isinstance(final,dict) and final.get("request_id")==request_id and final.get("title")=="Clayface" and final.get("year")==2026:
             out["selection"]=token(final.get("status"))
+            candidate=final.get("candidate")
+            if isinstance(candidate,dict) and "magnet" not in candidate:
+                for k in ("resolution","size_mb","seeds"):out[k]=integer(candidate.get(k))
         l=v.get("learning",{})
         out["memory_input"]=token(l.get("input"))
         out["memory_update"]=token(l.get("update"))
@@ -85,7 +99,7 @@ def main():
             out["last_output_chars"]=len(v)
             out["output_records"]+=1
             out["eval_output_records"]+=int(name=="evaluate_script")
-            out["title_outputs"]+=int(bool(re.search(r"big.buck.bunny",v,re.I)))
+            out["title_outputs"]+=int(bool(re.search(r"clayface",v,re.I)))
             out["metadata_outputs"]+=int(bool(re.search(r"\b(?:seeds?|seeders?|resolution|size|1080p|2160p)\b|\b\d+(?:\.\d+)?\s*(?:GB|MB)\b",v,re.I)))
             out["empty_outputs"]+=int(not v.strip())
         phases.append(str(idx)+known.get(name,"X")+("O" if has else "R")+("D" if state=="DONE" else "X"))
@@ -122,14 +136,16 @@ def main():
     if out["memory_input"]=="UNVERIFIED":out["memory_input"]="INPUT_FILE_PRESENT"
     prompt=(run/"prompt.txt").read_text(encoding="utf-8-sig")
     out["prompt_chars"]=len(prompt)
-    try:out["prior_prompt_chars"]=len((base/"agy-movie-000000000000000000000001b7e71665/prompt.txt").read_text(encoding="utf-8-sig"))
+    try:out["prior_prompt_chars"]=len((base/"agy-movie-000000000000000000000001b832546b/prompt.txt").read_text(encoding="utf-8-sig"))
     except OSError:pass
     if (inp.get("schema")=="TTV-G2-LEARNING-V1" and inp.get("revision")==out["input_revision"]
-            and json.dumps(inp.get("report"),ensure_ascii=False,separators=(",",":")) in prompt):
-        out["prompt_binding"]="CONFIRMED"
+            and json.dumps(compact_experience(inp),ensure_ascii=False,separators=(",",":")) in prompt):
+        out["prompt_binding"]="COMPACT_CONFIRMED"
     current=read(base/"movie-learning.json")
     out["current_revision"]=integer(current.get("revision"))
     candidate=run/"learning-candidate.json"
+    matrix=inp.get("report",{}).get("matrix")
+    if isinstance(matrix,list):out["matrix_entries"]=len(matrix)
     if candidate.is_file():
         new=read(candidate)
         out["output_revision"]=integer(new.get("revision"))
