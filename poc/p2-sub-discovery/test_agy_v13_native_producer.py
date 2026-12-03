@@ -451,6 +451,68 @@ class NativeProducerTests(unittest.TestCase):
                     producer(BrowserRequest(MEDIA),root)
                 self.assertEqual(len(browser_calls),1 if ambiguous else 2)
 
+    def test_access_blocked_reconciliation_never_replays_or_bypasses(self):
+        import agy_v13_native_producer as native
+        for scenario in ("known", "history_changed", "missing_terminal", "tool_error", "no_baseline"):
+            with self.subTest(scenario=scenario), TemporaryDirectory() as temp, ExitStack() as stack:
+                root = Path(temp)
+                profile, dest = root/"profile", root/"downloads"
+                profile.mkdir()
+                dest.mkdir()
+                base = {"browser":"a","history":"b","files":"c"}
+                changed = {**base, "history":"changed"}
+                observed = mock.Mock(side_effect=[None] if scenario == "no_baseline" else
+                                     [base, changed] if scenario == "history_changed" else
+                                     [base, base, base])
+                def patch(name, **kwargs):
+                    return stack.enter_context(mock.patch.object(native, name, **kwargs))
+                def fake_run(args, **kwargs):
+                    def event(name, output, error=None):
+                        info = {"parameters":{"ServerName":"ttv-browser","ToolName":name}, "output":output}
+                        if error:
+                            info["error"] = error
+                        return {"step_update":{"tool_name":"call_mcp_tool","tool_info":info}}
+                    rows = [event("list_pages", "0: https://www.opensubtitles.org/"),
+                            event("navigate_page", "Making sure you're not a bot",
+                                  "unresolved tool error" if scenario == "tool_error" else None)]
+                    if scenario != "missing_terminal":
+                        rows.append({"event":"result","result":{"status":"SUCCESS",
+                                     "response":'{"status":"ACCESS_BLOCKED"}'}})
+                    kwargs["stdout"].write("\n".join(json.dumps(row) for row in rows).encode())
+                    return SimpleNamespace(returncode=0)
+                fake_os = mock.Mock(wraps=os)
+                fake_os.name = "nt"
+                fake_os.environ = {}
+                patch("os", new=fake_os)
+                patch("preflight_antigravity", return_value="agy")
+                patch("_validated_antigravity_alias", return_value="gemini")
+                patch("_verify_browser", return_value="www.opensubtitles.org")
+                patch("_session_settings", return_value=root/"session-settings.json")
+                patch("_download_destination", return_value=dest)
+                patch("_download_observation", new=observed)
+                stack.enter_context(mock.patch.object(native.shutil,"which",return_value="pwsh"))
+                cli = stack.enter_context(mock.patch.object(native.subprocess,"run",side_effect=fake_run))
+                stack.enter_context(mock.patch.object(native.time,"sleep"))
+                downloads = patch("_fresh_downloads", side_effect=AssertionError("no download attempt after access denial"))
+                producer = NativeBrowserProducer(profile=profile, probe=lambda _: (7200,24))
+                known = scenario == "known"
+                with self.assertRaisesRegex(AgyEnglishUnavailable,
+                        "ACCESS_BLOCKED$" if known else "ACCESS_BLOCKED_RESULT_UNKNOWN$"):
+                    producer(BrowserRequest(MEDIA),root)
+                job = _job(root,MEDIA)
+                terminal = json.loads((job/"terminal.json").read_text())
+                self.assertEqual(terminal["status"], "ACCESS_BLOCKED" if known else "RESULT_UNKNOWN_REVIEW_REQUIRED")
+                self.assertEqual(terminal["reason"], "AGY_EN_NATIVE_ACCESS_BLOCKED")
+                self.assertEqual((root/".native-v13/browser.pending").exists(), not known)
+                self.assertEqual((job/"no-source-observation.json").exists(), known)
+                with self.assertRaisesRegex(AgyEnglishUnavailable, "PRIOR_ATTEMPT_REVIEW_REQUIRED"):
+                    producer(BrowserRequest(MEDIA),root)
+                if not known:
+                    with self.assertRaisesRegex(AgyEnglishUnavailable,"BROWSER_BUSY_OR_UNKNOWN"):
+                        producer(BrowserRequest(replace(MEDIA,file_index=3)),root)
+                cli.assert_called_once()
+                downloads.assert_not_called()
+
     def test_unknown_effect_blocks_same_and_other_media(self):
         calls = []
         def execute(*args):
