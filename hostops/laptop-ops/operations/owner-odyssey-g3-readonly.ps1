@@ -9,7 +9,7 @@ $owner=Join-Path $env:LOCALAPPDATA 'TorrentTVVietsub\OwnerBridge'
 $py=@'
 import pathlib,sys,json,re,time,ast
 root=pathlib.Path(sys.argv[1])
-out={"scope":"UNAVAILABLE","event":"NONE","p3":0,"claim":0,"provider":0,"download":0,"verified":0,"cache":0,"terminal":"NONE","reason":"NONE","block":"NONE","p4_200":0,"p4_204":0,"error_type":"NONE","browser_hint":"NONE","stdout_bytes":0,"stderr_bytes":0,"tool_calls":0,"tool_errors":0,"download_actions":0,"browser_downloads":-1}
+out={"scope":"UNAVAILABLE","event":"NONE","p3":0,"claim":0,"provider":0,"download":0,"verified":0,"cache":0,"terminal":"NONE","reason":"NONE","block":"NONE","p4_200":0,"p4_204":0,"error_type":"NONE","browser_hint":"NONE","stdout_bytes":0,"stderr_bytes":0,"tool_calls":0,"tool_errors":0,"download_actions":0,"browser_downloads":-1,"challenge_first":0,"challenge_last":0,"challenge_count":0,"strong_challenge":0,"ordinary_after":0,"result_status":"NONE","first_challenge_tool":"NONE","last_challenge_tool":"NONE","error_before_challenge":0,"error_after_challenge":0}
 def read(p,limit=65536):
     if p.is_symlink() or not p.is_file() or not 0<p.stat().st_size<=limit:raise ValueError()
     return json.loads(p.read_text(encoding="utf-8-sig"))
@@ -84,11 +84,19 @@ def run():
     out["stderr_bytes"]=stderr.stat().st_size if stderr.is_file() else 0
     out["tool_calls"]=0;out["tool_errors"]=0;out["download_actions"]=0
     out["browser_hint"]="NONE"
+    out["challenge_first"]=0;out["challenge_last"]=0;out["challenge_count"]=0;out["strong_challenge"]=0;out["ordinary_after"]=0;out["result_status"]="NONE";out["first_challenge_tool"]="NONE";out["last_challenge_tool"]="NONE";out["error_before_challenge"]=0;out["error_after_challenge"]=0
     if stdout.is_file() and 0<stdout.stat().st_size<=16*1024*1024:
-        for line in stdout.read_text(encoding="utf-8",errors="replace").splitlines():
+        for ordinal,line in enumerate(stdout.read_text(encoding="utf-8",errors="replace").splitlines(),1):
             try:ev=json.loads(line)
             except ValueError:continue
             if not isinstance(ev,dict):continue
+            if ev.get("event")=="result":
+                result=ev.get("result")
+                try:
+                    if isinstance(result,str):result=json.loads(result)
+                    status=result.get("status") if isinstance(result,dict) else None
+                    if status in ("ACCESS_BLOCKED","AUTH_REQUIRED","DOWNLOAD_FAILED","DOWNLOAD_INITIATED","NO_PLAUSIBLE_CANDIDATE","TOOL_UNAVAILABLE","UNKNOWN"):out["result_status"]=status
+                except (ValueError,TypeError):pass
             st=ev.get("step_update")
             if not isinstance(st,dict) or st.get("tool_name")!="call_mcp_tool":continue
             info=st.get("tool_info")
@@ -99,7 +107,20 @@ def run():
                 if params["ToolName"] in ("click","click_element","handle_dialog"):out["download_actions"]+=1
             if info.get("error") or st.get("error"):out["tool_errors"]+=1
             raw=str(info.get("error",""))+" "+str(info.get("output",""))
-            if re.search(r"making sure you.re not a bot|anti.bot challenge|captcha",raw,re.I):out["browser_hint"]="ACCESS_CHALLENGE"
+            # Only fixed classifications, no DOM, URLs, prompts or subtitle contents exported.
+            output=str(info.get("output",""))
+            tool=params.get("ToolName","") if isinstance(params,dict) else ""
+            tool=tool.upper() if tool in ("list_pages","select_page","navigate_page","evaluate_script","take_snapshot","click","fill","press_key","wait_for") else "OTHER"
+            if info.get("error") or st.get("error"):
+                out["error_after_challenge" if out["challenge_first"] else "error_before_challenge"]+=1
+            if re.search(r"making sure you.re not a bot|/\.within\.website/|anti.bot challenge|captcha",output,re.I):
+                out["browser_hint"]="ACCESS_CHALLENGE"
+                out["challenge_count"]+=1
+                if not out["challenge_first"]:out["challenge_first"]=ordinal;out["first_challenge_tool"]=tool
+                out["challenge_last"]=ordinal;out["last_challenge_tool"]=tool
+                if re.search(r"making sure you.re not a bot|/\.within\.website/|anti.bot challenge",output,re.I):out["strong_challenge"]+=1
+            elif out["challenge_first"] and ("output" in info) and re.search(r"sub_languageid|sublanguageid-eng|bt-dwl-bt|search_submit|search_text|total_english",output,re.I) and not (info.get("error") or st.get("error")):
+                out["ordinary_after"]+=1
             elif out["browser_hint"]=="NONE" and re.search(r"permission denied|auto.denied|not allowed",raw,re.I):out["browser_hint"]="TOOL_DENIAL"
     # Read only the local Chrome download database for completed OpenSubtitles
     # downloads after the exact provider started marker. Do not open artifacts.
