@@ -148,3 +148,9 @@ Human approved migrating the existing OMP-first application to the stable OMP v0
 - U5/E3 remains PARTIAL for applied-cursor effectiveness and first-visible latency in actual playback. The retained 1240-cue completion and prior visible subtitle observations remain valid within their original scope. Do not infer a suppression rate from contextual 200/204 counts. No repeat provider request, build, install, cache clear or restart to demonstrate source consolidation.
 
 **Current status:** OMP_SOURCE_MERGED / OWNER_SOURCE_MERGED_INVENTORY_SCOPE / U4_INSTALL_VERIFIED / U5_E3_PARTIAL. Reuse exact accepted evidence; only outstanding real playback observations require separate scoped evidence when applicable.
+
+## 2026-12-03 — Unified production AGY model (HUMAN DECIDED)
+
+- Human corrected the initial Neon High request to **Gemini 4 Neon Low** (`gemini-4-neon-low`, effort `low`) for all new production movie discovery, English subtitle acquisition, and LEAN120 translation requests. This supersedes only the previous model defaults, including the Hydrogen Low choice in the historical G2.1/Flow 3 decisions above. Preserve source selection rules, existing trained recipe/evidence, CDP 9556/9555 separation, G1/P4/G3 and existing access boundaries. No new worker, alternate provider or mandatory fallback.
+- Movie ingress uses the fixed existing `owner-agy-movie.ps1` operation and its matching manifest on the registered HostOps branch. EN acquisition uses `BrowserRequest` defaults; LEAN120 already uses Neon Low in `translator_profile.json`. Existing exact-source translation jobs retain their original profile/checkpoints and UNKNOWN_EFFECT behavior; never migrate, mix models or replay merely to change defaults. Historic benchmark recipes and evidence remain unchanged.
+- Source, installed runtime and actual CLI execution are separate evidence; verify exact pins and do not run a movie or provider benchmark solely to change model.
