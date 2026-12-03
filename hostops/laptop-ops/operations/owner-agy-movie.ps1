@@ -30,7 +30,6 @@ import tempfile
 LEARNING_KEYS=("reuse","omit_or_merge","matrix","uncertainties")
 SEED_TRACE="38737374f5ffd2194d3ce0e11e717e1e9fd376ae1ad93d0cb494e7ce49faaf0b"
 SEED_REPORT="a1cb381f0f848b8c288354b7fcd238eca49ff3e6403e1e9ec6d45cd5c2b0af88"
-SEED_REQUEST="000000000000000000000001b82b3c2e"
 
 def canonical(value):
     return json.dumps(value,ensure_ascii=False,sort_keys=True,separators=(",",":")).encode("utf-8")
@@ -44,18 +43,35 @@ def valid_learning(value):
                         for x in items) for items in value.values()))
 
 def seed_memory(base):
-    path=base/("g2-st01-"+SEED_REQUEST)/"learning-candidate.json"
-    if path.is_symlink() or path.parent.is_symlink() or not path.is_file() or path.stat().st_size>32000:
-        raise ValueError("ST02_SEED_MISSING")
-    value=json.loads(path.read_text(encoding="utf-8-sig"))
-    report=value.get("report")
-    if (value.get("model")!=MODEL or value.get("trace_sha256")!=SEED_TRACE
-            or hashlib.sha256(canonical(report)).hexdigest()!=SEED_REPORT):
-        raise ValueError("ST02_SEED_MISMATCH")
-    lessons={k:report[k] for k in LEARNING_KEYS}
-    if not valid_learning(lessons):raise ValueError("ST02_SEED_INVALID")
+    # Generic HostOps uses a random nonce; only typed movie ingress derives it from comment ID.
+    # Resolve the exact ST01 artifact by both pinned content hashes and its own retained receipt.
+    matches=[]
+    for folder in base.glob("g2-st01-*"):
+        match=re.fullmatch(r"g2-st01-([a-f0-9]{32})",folder.name)
+        if match is None or folder.is_symlink() or not folder.is_dir():continue
+        request_id=match.group(1)
+        path=folder/"learning-candidate.json"
+        receipt=spool/"Receipts"/("g2-st01-"+request_id+".json")
+        try:
+            if any(f.is_symlink() or not f.is_file() or f.stat().st_size>32000 for f in (path,receipt)):continue
+            value=json.loads(path.read_text(encoding="utf-8-sig"))
+            record=json.loads(receipt.read_text(encoding="utf-8-sig"))
+            report=value.get("report")
+            data=record.get("data",{})
+            if (value.get("model")!=MODEL or value.get("trace_sha256")!=SEED_TRACE
+                    or hashlib.sha256(canonical(report)).hexdigest()!=SEED_REPORT
+                    or record.get("schema")!="TTV-G2-ST01-V1" or record.get("nonce")!=request_id
+                    or data.get("status")!="ST01_LEARNING_CANDIDATE" or data.get("model")!=MODEL
+                    or data.get("trace_hash")!=SEED_TRACE
+                    or hashlib.sha256(canonical(data.get("report"))).hexdigest()!=SEED_REPORT):
+                continue
+            lessons={k:report[k] for k in LEARNING_KEYS}
+            if valid_learning(lessons):matches.append((request_id,lessons))
+        except (OSError,ValueError,TypeError,KeyError,AttributeError):continue
+    if len(matches)!=1:raise ValueError("ST02_SEED_NOT_UNIQUE" if matches else "ST02_SEED_UNAVAILABLE")
+    request_id,lessons=matches[0]
     return {"schema":"TTV-G2-LEARNING-V1","model":MODEL,"revision":1,
-            "source_request":SEED_REQUEST,"report":lessons}
+            "source_request":request_id,"report":lessons}
 
 def valid_memory(value):
     return (isinstance(value,dict) and set(value)=={"schema","model","revision","source_request","report"}
@@ -441,7 +457,11 @@ def handoff_play_result(request, observation, nonce, private_root, handoff):
 
 def main():
     # Existing metadata-only CHECK remains isolated from the PLAY branch.
-    if mode=="LEARNING_CHECK":return learning_check()
+    if mode=="LEARNING_CHECK":
+        try:return learning_check()
+        except ValueError as exc:
+            return str(exc) if re.fullmatch(r"ST02_[A-Z0-9_]+",str(exc)) else "ST02_CHECK_VALUE_ERROR"
+        except OSError:return "ST02_CHECK_IO_ERROR"
     request = None
     if mode in ("REQUEST_CHECK","REQUEST_MOVIE"):
         f = spool / "Requests" / ("agy-movie-" + nonce + ".json")
