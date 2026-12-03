@@ -30,10 +30,12 @@ def main():
     if digest(en)!="6a6271648ea81895737e4ffc0e35d51c96f4241ca5b81e02a17be202448a0da9" or digest(vi)!="fd92b756755e27d156bdee35751db58f791e4d50d3ba88fcca9b054e5d61a082":raise ValueError("BENCH_SOURCE_HASH")
     a,b=parse_cues(en,"srt"),parse_cues(vi,"srt")
     if len(a)!=len(b) or len(a)!=1240:raise ValueError("BENCH_SOURCE_COUNT")
-    session=ProgressiveSubtitleSession(en,"srt","media."+digest(en),first_window_cues=50)
-    window=session.next_window()
-    if len(window.ids)!=50:raise ValueError("BENCH_FIRST_WINDOW_NOT_50")
-    dest=folder/"Model-Benchmark-R1-first50"
+    from progressive_handoff import TranslationWindow
+    lo,hi=291,410
+    target=tuple(a[lo-1:hi])
+    window=TranslationWindow(1,digest(en),"media."+digest(en),tuple(c.number for c in target),target,tuple(a[lo-5:lo-1]),tuple(a[hi:hi+4]))
+    if window.ids!=tuple(range(lo,hi+1)) or sum(len(c.text) for c in target)>6500:raise ValueError("BENCH_SAMPLE_INVALID")
+    dest=folder/"Model-Benchmark-R1-291-410"
     dest.mkdir(exist_ok=True)
     if dest.is_symlink() or getattr(dest.stat(),"st_file_attributes",0)&1024:raise ValueError("BENCH_PATH")
     def once(name,data):
@@ -47,9 +49,9 @@ def main():
             cps=len(v.replace("\n",""))/((c.end_ms-c.start_ms)/1000)
             for k,cond in (("cps17",cps>17),("cps30",cps>30),("cpl42",any(len(line)>42 for line in v.splitlines())),("literal",r"\n" in v),("lines2",len(v.splitlines())>2)):
                 out[tag+"_"+k]+=int(cond)
-    metrics("baseline",b[:50])
-    once("source-first50.srt",render(a[:50],"srt"))
-    once("baseline-first50.srt",render(b[:50],"srt"))
+    metrics("baseline",b[lo-1:hi])
+    once("source-291-410.srt",render(target,"srt"))
+    once("baseline-291-410.srt",render(b[lo-1:hi],"srt"))
     for tag,model,level in (("medium","gemini-4-hydrogen-medium","medium"),("neon","gemini-4-neon-low","low")):
         once(tag+".attempt.json",json.dumps({"model_requested":model,"source_sha256":digest(en),"candidate":"ba8614a0bf7ad6dc862f1ae825f45aa34c5ff8b1","ids":list(window.ids)}).encode())
         route=set()
@@ -73,11 +75,11 @@ def main():
             translated=tuple(replace(c,text=values[c.number]) for c in window.target)
             data=render(translated,"srt")
             check=parse_cues(data,"srt")
-            if len(check)!=50 or any((x.start_ms,x.end_ms)!=(y.start_ms,y.end_ms) for x,y in zip(window.target,check)):raise ValueError("BENCH_TIMING_MISMATCH")
+            if len(check)!=len(target) or any((x.start_ms,x.end_ms)!=(y.start_ms,y.end_ms) for x,y in zip(window.target,check)):raise ValueError("BENCH_TIMING_MISMATCH")
             metrics(tag,check)
             out[tag+"_route"]=1 if route=={model} else 2 if route else 0
-            once(tag+"-first50.srt",data)
-            once(tag+".result.json",json.dumps({"elapsed_ms":out[tag+"_ms"],"model_requested":model,"reported_model_metadata":sorted(route),"sha256":digest(data),"cues":50}).encode())
+            once(tag+"-291-410.srt",data)
+            once(tag+".result.json",json.dumps({"elapsed_ms":out[tag+"_ms"],"model_requested":model,"reported_model_metadata":sorted(route),"sha256":digest(data),"cues":len(target)}).encode())
         except Exception as e:
             out[tag+"_ms"]=round((time.monotonic()-started)*1000)
             code=str(e)
@@ -85,7 +87,7 @@ def main():
             out["status"]="BENCH_"+tag.upper()+"_"+status
             once(tag+".failure.json",json.dumps({"reason":status}).encode())
             return
-    out["status"]="BENCH_FIRST50_COMPLETED"
+    out["status"]="BENCH_291_410_COMPLETED"
     once("summary.json",json.dumps(out,indent=2).encode())
 try:main()
 except Exception as e:
