@@ -13,7 +13,31 @@ out={"scope":"UNAVAILABLE","event":"NONE","p3":0,"claim":0,"provider":0,"downloa
 def read(p,limit=65536):
     if p.is_symlink() or not p.is_file() or not 0<p.stat().st_size<=limit:raise ValueError()
     return json.loads(p.read_text(encoding="utf-8-sig"))
+
+# Observe the existing browser locally only, without navigating or executing JS.
+out.update(pending_state="UNREAD",tab_state="UNREAD",agy_processes=-1,job_processes=-1,partial_downloads=-1)
+def inspect_browser():
+    from urllib.request import build_opener,ProxyHandler
+    from urllib.parse import urlsplit
+    try:
+        op=build_opener(ProxyHandler({}))
+        with op.open("http://127.0.0.1:9555/json/list",timeout=3) as f:
+            tabs=[v for v in json.loads(f.read(65536)) if v.get("type")=="page"]
+        if len(tabs)!=1:out["tab_state"]="AMBIGUOUS"
+        else:
+            tab=tabs[0];u=urlsplit(tab.get("url",""))
+            if re.search(r"captcha|access denied|just a moment|making sure you.re not a bot|/\.within\.website/",str(tab.get("title",""))+" "+str(tab.get("url","")),re.I):out["tab_state"]="CHALLENGE"
+            elif u.scheme=="https" and u.hostname in ("opensubtitles.org","www.opensubtitles.org"):out["tab_state"]="PROVIDER_TAB"
+            else:out["tab_state"]="OTHER_TAB"
+    except Exception:out["tab_state"]="CDP_UNAVAILABLE"
+    try:
+        prefs=read(root.parent/"NativeBrowserTest/CDP9555Profile/Default/Preferences",16*1024*1024)
+        dest=pathlib.Path(prefs["download"]["default_directory"])
+        out["partial_downloads"]=sum(1 for f in dest.iterdir() if f.name.lower().endswith(".crdownload"))
+    except Exception:pass
+
 def run():
+    inspect_browser()
     h=read(root/"agent-health.json")
     if h.get("state")!="READY" or not 0<=time.time()-h["observed_utc_epoch"]<=30:
         out["scope"]="HEALTH_STALE";return
@@ -51,6 +75,23 @@ def run():
     media=Media(coords["server_id"],coords["torrent_hash"],coords["file_index"],e["selected_video_filename"])
     cache=root.parent/"subtitle-trials";job=_job(cache,media)
     out["scope"]="EXACT_FILM_EVENT"
+    try:
+        pending=job.parent/"browser.pending"
+        if pending.is_symlink():out["pending_state"]="INVALID"
+        elif not pending.exists():out["pending_state"]="ABSENT"
+        elif not pending.is_file() or pending.stat().st_size>128:out["pending_state"]="INVALID"
+        else:out["pending_state"]="MATCH_ORIGINAL" if pending.read_text("utf-8")==job.name else "OTHER_JOB"
+    except Exception:out["pending_state"]="READ_ERROR"
+    try:
+        import subprocess
+        # Local process inventory only. Never export command lines.
+        cmd="$ErrorActionPreference='Stop'; @(Get-CimInstance Win32_Process | Where-Object {$_.Name -match 'agy|antigravity|pwsh|powershell|node'}) | Select-Object Name,CommandLine | ConvertTo-Json -Compress"
+        proc=subprocess.run(["pwsh","-NoProfile","-NonInteractive","-Command",cmd],capture_output=True,timeout=12,check=True)
+        records=json.loads(proc.stdout or b"[]")
+        if isinstance(records,dict):records=[records]
+        out["agy_processes"]=sum(1 for v in records if re.search(r"agy|antigravity",str(v.get("Name","")),re.I))
+        out["job_processes"]=sum(1 for v in records if job.name.lower() in str(v.get("CommandLine","")).lower())
+    except Exception:pass
     out["event"]={".json":"PENDING",".done":"DONE",".blocked":"BLOCKED",".review":"REVIEW"}[f.suffix]
     out["claim"]=int(any("P2_EVENT_CLAIMED" in l and eid in l for l in lines))
     out["provider"]=int((job/"provider.started.json").is_file())
