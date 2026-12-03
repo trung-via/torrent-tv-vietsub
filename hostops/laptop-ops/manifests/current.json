@@ -1,9 +1,9 @@
 {
   "schema": "TTV-LAPTOP-HOSTOPS-OPERATION-V1",
-  "operation": "owner-breeder-checkpoint-readonly",
-  "category": "diagnostics",
+  "operation": "owner-u5-p4-cursor-install",
+  "category": "owner-maintenance",
   "risk": "ROUTINE",
-  "script_path": "hostops/laptop-ops/operations/owner-breeder-checkpoint-readonly.ps1",
-  "script_sha256": "7b97afc43a5ee3d03995bf966b69b32515d856f4f353ad96994e8da1aed95875",
+  "script_path": "hostops/laptop-ops/operations/owner-u5-p4-cursor-install.ps1",
+  "script_sha256": "39e6a9cb4386d3e60a0b2d4fca8cafb1d0bb78aff2b1ab8a7e21c3a6026fca74",
   "arguments": []
 }

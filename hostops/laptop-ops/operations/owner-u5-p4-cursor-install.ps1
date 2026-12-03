@@ -38,6 +38,7 @@ $backup = $null
 $stopped = $false
 $touched = $false
 $code = 'UNKNOWN'
+$phase = 'PREFLIGHT'
 $oldPid = 0L
 
 function Fail([string]$reason) { throw ('SELECTOR_' + $reason) }
@@ -223,6 +224,7 @@ try {
     if (-not (Test-Path -LiteralPath $installed -PathType Container)) {
         Fail 'OWNER_INSTALL_ROOT_MISSING'
     }
+    $phase = 'TASK'
     $observedTask = Task
     if ([string]$observedTask.State -notin @('Running','Ready')) {
         Fail 'OWNER_TASK_NOT_RUNNABLE'
@@ -248,6 +250,7 @@ try {
         }
     }
     NoWork
+    $phase = 'BASELINE'
     $baseline = [Collections.Generic.List[string]]::new()
     foreach ($name in $new.Keys) {
         $path = Join-Path $installed $name
@@ -267,6 +270,7 @@ try {
         if ($baseline[0] -cne $old['automatic_lean120_worker.py'] -or
             $baseline[1] -cne $old['translator_gateway.py'] -or
             $baseline[2] -cne $old['translator_profile.json']) { Fail 'PARTIAL_INSTALL_NEEDS_RECONCILIATION' }
+        $phase = 'STAGE'
         $stage = Join-Path $env:TEMP ('ttv-pr246-quality-' + [Guid]::NewGuid().ToString('N'))
         [IO.Directory]::CreateDirectory($stage) | Out-Null
         $patch = @'
@@ -282,11 +286,21 @@ for name,expected,src in recipe:
     (stage/name).write_bytes(raw)
 print("U5_CURSOR_STAGE_PASS")
 '@
-        $result = @(& py -3 -I -B -c $patch $installed $stage 2>$null)
-        if ($LASTEXITCODE -ne 0 -or $result -cnotcontains 'U5_CURSOR_STAGE_PASS') { Fail 'SOURCE_HASH_DRIFT' }
+        # Windows CreateProcess command line limit: payload is >39k chars.
+        # Run the identical pinned staging Python from a private temporary file.
+        $patchFile = Join-Path $stage '_stage_pr246.py'
+        try {
+            [IO.File]::WriteAllText($patchFile, $patch, [Text.UTF8Encoding]::new($false))
+            $result = @(& py -3 -I -B $patchFile $installed $stage 2>$null)
+            $patchExit = $LASTEXITCODE
+        } finally {
+            Remove-Item -LiteralPath $patchFile -Force -ErrorAction SilentlyContinue
+        }
+        if ($patchExit -ne 0 -or $result -cnotcontains 'U5_CURSOR_STAGE_PASS') { Fail 'SOURCE_HASH_DRIFT' }
         foreach ($name in $new.Keys) {
             if ((Hash (Join-Path $stage $name)) -cne $new[$name]) { Fail 'SOURCE_HASH_DRIFT' }
         }
+        $phase = 'IMPORT'
         $preflight = @'
 import importlib, pathlib, sys
 stage, app = (pathlib.Path(x) for x in sys.argv[1:3])
@@ -316,6 +330,7 @@ print('SELECTOR_STAGE_IMPORT_PASS')
             try { $oldPid = [long](Get-Content -LiteralPath $healthFile -Raw | ConvertFrom-Json).pid }
             catch { $oldPid = 0L }
         }
+        $phase = 'BACKUP'
         $backup = Join-Path $owner ('backups\owner-pr246-quality-' + [Guid]::NewGuid().ToString('N'))
         [IO.Directory]::CreateDirectory($backup) | Out-Null
         foreach ($name in $new.Keys) {
@@ -349,6 +364,9 @@ print('SELECTOR_STAGE_IMPORT_PASS')
     }
 } catch {
     $errorReason = [string]$_.Exception.Message
+    Write-Output ('PR246_PRIVATE_PHASE=' + $phase)
+    Write-Output ('PR246_PRIVATE_EXCEPTION_TYPE=' + $_.Exception.GetType().Name)
+    Write-Output ('PR246_PRIVATE_EXCEPTION_LINE=' + $_.InvocationInfo.ScriptLineNumber)
     if ($stopped) {
         # Never touch code while any Owner worker might still have work.
         try {
@@ -361,7 +379,7 @@ print('SELECTOR_STAGE_IMPORT_PASS')
         } catch { throw 'OWNER_SELECTOR_INSTALL_ROLLBACK_UNCERTAIN_PRIVATE_LOG' }
     } elseif ($errorReason -cmatch '^SELECTOR_(PENDING_OWNER_EVENT|P2_ACTIVE_OR_UNCERTAIN|INSTALLED_BASELINE_DRIFT|PARTIAL_INSTALL_NEEDS_RECONCILIATION|OWNER_TASK_NOT_RUNNABLE|READY_TASK_WITHOUT_OWNER|READY_OWNER_IDENTITY_DRIFT|STAGED_IMPORT_FAILED|SOURCE_HASH_DRIFT)$') {
         $code = $errorReason
-    } else { throw 'OWNER_SELECTOR_INSTALL_FAILED_BEFORE_STOP_PRIVATE_LOG' }
+    } else { $code = 'SELECTOR_PRESTOP_' + $phase }
 } finally {
     if ($null -ne $stage -and (Test-Path -LiteralPath $stage -PathType Container)) {
         Remove-Item -LiteralPath $stage -Recurse -Force -ErrorAction SilentlyContinue
