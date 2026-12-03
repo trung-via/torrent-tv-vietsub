@@ -81,3 +81,16 @@ if($null -ne $prop -and $prop.Value -is [string] -and $prop.Value -cmatch '^[A-Z
     Write-Output ('OWNER_LATE_DIAGNOSTIC='+$prop.Value)
 }else{Write-Output 'OWNER_LATE_DIAGNOSTIC=UNAVAILABLE_OR_NOT_ENUM'}
 Write-Output 'OWNER_LATE_EFFECT=READ_ONLY'
+
+if ($receipt.result -ceq 'SUCCESS') {
+    $v=ReadRecord (Join-Path $spool ('Receipts\breeder-checkpoint-'+$request.nonce+'.json')) 2048
+    if($null -eq $v -or $v.schema -cne 'TTV-BREEDER-CHECKPOINT-READ-V1' -or $v.nonce -cne $request.nonce -or $v.status -cnotmatch '^[A-Z0-9_]{1,100}$'){throw 'BENCH_B_LATE_SUMMARY_INVALID'}
+    Write-Output ('BREEDER_CHECKPOINT_STATUS='+$v.status)
+    foreach($tag in @('baseline','medium','neon')){
+        foreach($key in @('ms','cues','cps17','cps30','cpl42','literal','lines2','route')){
+            $field=$tag+'_'+$key
+            if($v.$field -isnot [ValueType] -or [long]$v.$field -lt 0 -or [long]$v.$field -gt 1000000){throw 'BENCH_B_LATE_COUNT_INVALID'}
+            Write-Output ('BREEDER_BENCH_'+$field.ToUpperInvariant()+'='+[long]$v.$field)
+        }
+    }
+}
