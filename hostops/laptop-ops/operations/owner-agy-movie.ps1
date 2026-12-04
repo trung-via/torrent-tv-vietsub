@@ -1,6 +1,6 @@
 # E1: one cold AGY invocation in the existing enrolled Owner context.
 # Smoke uses the dedicated browser only. No provider fallback, media or TV effects.
-param([switch]$Smoke,[switch]$RequestCheck,[switch]$RequestMovie,[switch]$LearningCheck,[switch]$HandoffCheck)
+param([switch]$Smoke,[switch]$RequestCheck,[switch]$RequestMovie)
 Set-StrictMode -Version Latest
 $ErrorActionPreference='Stop'
 if($env:GITHUB_ACTIONS -eq 'true' -or -not [Environment]::UserInteractive){throw 'OWNER_CONTEXT_REQUIRED'}
@@ -13,7 +13,7 @@ New-Item -ItemType Directory -Path $run -ErrorAction Stop|Out-Null
 $code='E1_LOCAL_ERROR'
 try {
 $py=@'
-import json, os, pathlib, re, secrets, shutil, subprocess, sys, time, urllib.parse, urllib.request
+import hashlib, json, os, pathlib, re, secrets, shutil, subprocess, sys, time, urllib.parse, urllib.request
 root, run, spool = map(pathlib.Path, sys.argv[1:4])
 nonce, mode, source_commit = sys.argv[4:7]
 MODEL = "gemini-4-neon-low"
@@ -23,13 +23,7 @@ PROFILE = root / "NativeBrowserTest" / "CDP9556MovieProfile"
 def write(path, value):
     path.write_text(json.dumps(value, ensure_ascii=True, indent=2), encoding="utf-8")
 
-
-# ST-02: one local experience file, no additional provider invocation.
-import hashlib
-import tempfile
 LEARNING_KEYS=("reuse","omit_or_merge","matrix","uncertainties")
-SEED_TRACE="38737374f5ffd2194d3ce0e11e717e1e9fd376ae1ad93d0cb494e7ce49faaf0b"
-SEED_REPORT="a1cb381f0f848b8c288354b7fcd238eca49ff3e6403e1e9ec6d45cd5c2b0af88"
 
 def canonical(value):
     return json.dumps(value,ensure_ascii=False,sort_keys=True,separators=(",",":")).encode("utf-8")
@@ -41,37 +35,6 @@ def valid_learning(value):
                     all(isinstance(x,str) and x.strip() and len(x)<=420 and
                         not re.search(r"https?://|magnet:\?|[A-Za-z]:\\|[a-fA-F0-9]{40,}|[\x00-\x1f]",x)
                         for x in items) for items in value.values()))
-
-def seed_memory(base):
-    # Generic HostOps uses a random nonce; only typed movie ingress derives it from comment ID.
-    # Resolve the exact ST01 artifact by both pinned content hashes and its own retained receipt.
-    matches=[]
-    for folder in base.glob("g2-st01-*"):
-        match=re.fullmatch(r"g2-st01-([a-f0-9]{32})",folder.name)
-        if match is None or folder.is_symlink() or not folder.is_dir():continue
-        request_id=match.group(1)
-        path=folder/"learning-candidate.json"
-        receipt=spool/"Receipts"/("g2-st01-"+request_id+".json")
-        try:
-            if any(f.is_symlink() or not f.is_file() or f.stat().st_size>32000 for f in (path,receipt)):continue
-            value=json.loads(path.read_text(encoding="utf-8-sig"))
-            record=json.loads(receipt.read_text(encoding="utf-8-sig"))
-            report=value.get("report")
-            data=record.get("data",{})
-            if (value.get("model")!=MODEL or value.get("trace_sha256")!=SEED_TRACE
-                    or hashlib.sha256(canonical(report)).hexdigest()!=SEED_REPORT
-                    or record.get("schema")!="TTV-G2-ST01-V1" or record.get("nonce")!=request_id
-                    or data.get("status")!="ST01_LEARNING_CANDIDATE" or data.get("model")!=MODEL
-                    or data.get("trace_hash")!=SEED_TRACE
-                    or hashlib.sha256(canonical(data.get("report"))).hexdigest()!=SEED_REPORT):
-                continue
-            lessons={k:report[k] for k in LEARNING_KEYS}
-            if valid_learning(lessons):matches.append((request_id,lessons))
-        except (OSError,ValueError,TypeError,KeyError,AttributeError):continue
-    if len(matches)!=1:raise ValueError("ST02_SEED_NOT_UNIQUE" if matches else "ST02_SEED_UNAVAILABLE")
-    request_id,lessons=matches[0]
-    return {"schema":"TTV-G2-LEARNING-V1","model":MODEL,"revision":1,
-            "source_request":request_id,"report":lessons}
 
 def valid_memory(value):
     return (isinstance(value,dict) and set(value)=={"schema","model","revision","source_request","report"}
@@ -98,8 +61,7 @@ def load_learning(base):
         except (OSError,ValueError,TypeError):
             # Do not overwrite an unreadable existing record.
             return None,None,"MEMORY_INVALID"
-    try:return seed_memory(base),None,"ST01_SEED_LOADED"
-    except (OSError,ValueError,TypeError,KeyError):return None,None,"SEED_UNAVAILABLE"
+    return None,None,"MEMORY_ABSENT"
 
 def save_learning(path, expected, value):
     if not valid_memory(value):return False
@@ -127,8 +89,6 @@ def save_learning(path, expected, value):
         if temp.exists():temp.unlink()
 
 LEARNING_MISSING=object()
-ST06_TRACE="ba6f065faf726dcfa81cb6f2cf5066bd6661864fa16335cecaef386801458bfc"
-ST06_REPORT="9e53be94e2532bd779e70281ee2fa46fea61a1def901d8c0585f048f825368dc"
 
 def split_learning(final):
     if not isinstance(final,dict):return final,None
@@ -160,131 +120,6 @@ def update_learning(base, run, memory, expected, state, proposal, nonce, eligibl
         return "UPDATED" if save_learning(base/"movie-learning.json",expected,value) else "MEMORY_PRESERVED"
     except (OSError,ValueError,TypeError):return "MEMORY_PRESERVED"
 
-def activate_st06(base, previous, digest):
-    # Explicit LearningCheck only: consume the actual accepted report, never re-invoke AGY.
-    matches=[]
-    for folder in base.glob("g2-st04-*"):
-        match=re.fullmatch(r"g2-st04-([a-f0-9]{32})",folder.name)
-        if match is None or folder.is_symlink():continue
-        request_id=match.group(1)
-        candidate=folder/"learning-candidate.json"
-        receipt=spool/"Receipts"/("g2-st04-"+request_id+".json")
-        try:
-            if any(f.is_symlink() or not f.is_file() or f.stat().st_size>32000 for f in (candidate,receipt)):continue
-            value=json.loads(candidate.read_bytes())
-            record=json.loads(receipt.read_text(encoding="utf-8-sig"))
-            report=value.get("report")
-            data=record.get("data",{})
-            if (value.get("model")!=MODEL or value.get("trace_sha256")!=ST06_TRACE
-                    or hashlib.sha256(canonical(report)).hexdigest()!=ST06_REPORT
-                    or record.get("schema")!="TTV-G2-ST04-V1" or record.get("nonce")!=request_id
-                    or data.get("status")!="ST04_LEARNING_CANDIDATE" or data.get("model")!=MODEL
-                    or data.get("trace_hash")!=ST06_TRACE
-                    or hashlib.sha256(canonical(data.get("report"))).hexdigest()!=ST06_REPORT):
-                continue
-            lessons={k:report[k] for k in LEARNING_KEYS}
-            if valid_learning(lessons):matches.append((request_id,value,lessons))
-        except (OSError,ValueError,TypeError,KeyError,AttributeError):continue
-    if len(matches)!=1:return "ST06_CANDIDATE_UNVERIFIED"
-    request_id,value,lessons=matches[0]
-    path=base/"movie-learning.json"
-    if previous["source_request"]==request_id and previous["revision"]==4:
-        return "ST06_R2_ALREADY_READY"
-    if previous["revision"]!=3 or value.get("base_revision")!=3 or value.get("base_memory_sha256")!=digest:
-        return "ST06_BASE_MEMORY_DRIFT"
-    if lessons["matrix"]!=previous["report"]["matrix"]:
-        return "ST06_MATRIX_DRIFT"
-    # Compact operational experience per reviewed Neon report; retain full prior bytes and report.
-    merged={k:list(previous["report"][k]) for k in LEARNING_KEYS}
-    merged["reuse"]=["Mọi thao tác theo trang truyền pageId số nguyên đã xác nhận; xác định lại khi đổi trang.",
-                     "Chỉ trả các trường cần thiết; ưu tiên kết quả hợp lệ, dựa trên quan sát hiện tại."]
-    merged["omit_or_merge"]=["Gộp lượt đọc trùng lặp khi đủ bằng chứng ràng buộc đúng yêu cầu; không bỏ xác minh cần thiết.",
-                             "Kết thúc ngay khi đủ dữ liệu hợp lệ; không gọi model hoặc bàn giao lặp."]
-    merged["uncertainties"]=list(lessons["uncertainties"])
-    if not valid_learning(merged):return "ST06_DELTA_BOUNDS"
-    next_memory={"schema":"TTV-G2-LEARNING-V1","model":MODEL,"revision":4,"source_request":request_id,"report":merged}
-    projection=compact_experience(next_memory)
-    prompt=selection_prompt({"title":"Offline fixture","year":None,"play":True},nonce,next_memory)
-    if projection["matrix"]!=previous["report"]["matrix"] or json.dumps(projection,ensure_ascii=False,separators=(",",":")) not in prompt:
-        return "ST06_NEW_PROMPT_UNVERIFIED"
-    old_projection=compact_experience(previous)
-    if len(canonical(projection))>=len(canonical(old_projection)):return "ST06_R2_COMPACTION_MISSING"
-    # Retain exact prior bytes before replacing active experience with the reviewed model output.
-    raw=path.read_bytes()
-    if hashlib.sha256(raw).hexdigest()!=digest:return "ST06_BASE_MEMORY_DRIFT"
-    backup=run/"learning-prior.json"
-    with backup.open("xb") as f:
-        f.write(raw)
-        f.flush()
-        os.fsync(f.fileno())
-    if hashlib.sha256(backup.read_bytes()).hexdigest()!=digest:return "ST06_BACKUP_UNVERIFIED"
-    write(run/"learning-candidate.json",next_memory)
-    if not save_learning(path,digest,next_memory):return "ST06_ACTIVATION_UNVERIFIED"
-    current,current_hash=read_memory(path)
-    if current!=next_memory:return "ST06_READBACK_UNVERIFIED"
-    write(run/"learning-activation.json",{"state":"ST06_R2_READY","revision":current["revision"],
-          "prior_sha256":digest,"memory_sha256":current_hash,"report_sha256":ST06_REPORT,
-          "matrix_entries":len(projection["matrix"]),"prompt_chars":len(prompt)})
-    return "ST06_R2_READY"
-
-def learning_check():
-    # Uses exact same functions as production, but never starts Chrome or AGY.
-    base=root/"LaptopHostOps"
-    seed=seed_memory(base)
-    value,expected,state=load_learning(base)
-    if state=="MEMORY_INVALID":return "ST02_MEMORY_INVALID"
-    if value is None:return "ST02_SEED_UNAVAILABLE"
-    prompt=selection_prompt({"title":"Offline fixture","year":None,"play":False},nonce,value)
-    projection=compact_experience(value)
-    if json.dumps(projection,ensure_ascii=False,separators=(",",":")) not in prompt:
-        return "ST03_PROMPT_UNVERIFIED"
-    if projection["matrix"]!=value["report"]["matrix"] or "uncertainties" in projection:
-        return "ST03_MATRIX_PROJECTION_DRIFT"
-    if json.dumps(value["report"],ensure_ascii=False,separators=(",",":")) in prompt:
-        return "ST03_FULL_MEMORY_IN_PROMPT"
-    if "Ưu tiên hoàn thành nhiệm vụ" not in prompt or "NO_CHANGE" not in prompt or "LEARNING_DELTA" not in prompt:
-        return "ST03_RESULT_PRIORITY_MISSING"
-    before=read_memory(base/"movie-learning.json") if state=="MEMORY_LOADED" else None
-    # Compare same fixture's compact projection against full experience payload.
-    full_chars=len(json.dumps(value["report"],ensure_ascii=False,separators=(",",":")))
-    compact_chars=len(json.dumps(projection,ensure_ascii=False,separators=(",",":")))
-    if compact_chars>=full_chars:return "ST03_COMPACTION_MISSING"
-    if "4–12 GB" in prompt:return "ST02_OLD_POLICY_RETAINED"
-    # Fixture update uses actual model-produced lessons, no new model call.
-    with tempfile.TemporaryDirectory(dir=run) as temp:
-        work=pathlib.Path(temp)
-        path=work/"movie-learning.json"
-        if not save_learning(path,None,seed):return "ST02_FIXTURE_SEED_FAILED"
-        old,digest=read_memory(path)
-        final={"status":"CANDIDATE_SELECTED","candidate":{},"learning":{"status":"LEARNING_DELTA","delta":seed["report"]}}
-        stripped,proposal=split_learning(final)
-        if "learning" in stripped or stripped["candidate"]!={}:return "ST02_CONSUMER_DRIFT"
-        if update_learning(work,work,old,digest,"MEMORY_LOADED",proposal,nonce,False)!="NOT_ELIGIBLE" or read_memory(path)[0]!=old:
-            return "ST02_FAILURE_PRESERVATION_FAILED"
-        if update_learning(work,work,old,digest,"MEMORY_LOADED",{},nonce,True)!="LEARNING_INVALID" or read_memory(path)[0]!=old:
-            return "ST02_INVALID_UPDATE_FAILED"
-        _,missing=split_learning({"status":"CANDIDATE_SELECTED","candidate":{}})
-        if update_learning(work,work,old,digest,"MEMORY_LOADED",missing,nonce,True)!="LEARNING_ABSENT" or read_memory(path)[0]!=old:
-            return "ST05_ABSENT_FAILED"
-        if update_learning(work,work,old,digest,"MEMORY_LOADED",{"status":"NO_CHANGE"},nonce,True)!="NO_CHANGE" or read_memory(path)[0]!=old:
-            return "ST05_EXPLICIT_NO_CHANGE_FAILED"
-        if update_learning(work,work,old,digest,"MEMORY_LOADED",proposal,nonce,True)!="NO_CHANGE":
-            return "ST03_UNCHANGED_UPDATE_FAILED"
-        delta={"status":"LEARNING_DELTA","delta":{"uncertainties":["Offline fixture: new observation not yet verified."]}}
-        if update_learning(work,work,old,digest,"MEMORY_LOADED",delta,nonce,True)!="UPDATED":
-            return "ST02_UPDATE_FAILED"
-        newer,new_digest=read_memory(path)
-        if newer["revision"]!=2 or newer["source_request"]!=nonce:return "ST02_REVISION_FAILED"
-        if any(newer["report"][k]!=old["report"][k] for k in LEARNING_KEYS if k!="uncertainties"):
-            return "ST03_DELTA_LOST_MEMORY"
-        if save_learning(path,digest,seed) or read_memory(path)[1]!=new_digest:return "ST02_STALE_UPDATE_FAILED"
-    if state!="MEMORY_LOADED":return "ST03_EXISTING_MEMORY_REQUIRED"
-    installed,hash_value=read_memory(base/"movie-learning.json")
-    if installed!=value:return "ST02_READBACK_FAILED"
-    if before is not None and (installed,hash_value)!=before:return "ST03_REAL_MEMORY_CHANGED"
-    write(run/"learning-check.json",{"state":"READY","revision":installed["revision"],"seed_report_sha256":SEED_REPORT,"memory_sha256":hash_value,
-           "prompt_chars":len(prompt),"full_experience_chars":full_chars,"compact_experience_chars":compact_chars,"matrix_entries":len(projection["matrix"])})
-    return activate_st06(base,installed,hash_value)
 
 def final_result(records, nonce):
     results = [e["result"]["response"] for e in records
@@ -414,26 +249,37 @@ def selection_prompt(request, nonce, memory=None):
     if play:
         example["candidate"]["magnet"] = None
     example["learning"]={"status":"NO_CHANGE"}
-    task = json.dumps({"title":request["title"],"year":request["year"]},ensure_ascii=False,separators=(",",":"))
+    task = json.dumps({"title": request["title"], "year": request["year"]}, ensure_ascii=True)
     step7 = ("7. Trên trang chi tiết của ứng viên đã chọn, ưu tiên nút Copy magnet link to clipboard thay cho Get magnet link. Lưu magnet của ứng viên vào kết quả riêng tư để chuyển giao TorrServer. Owner thực hiện chuyển giao"
              if play else
              "7. Lưu metadata của ứng viên vào kết quả kiểm tra chỉ đọc; kết thúc ở bước lựa chọn.")
     return (
-        "G2 Neon Low. Yêu cầu "+task+"; EXT.TO, ttv-browser, CDP 9556.\n"
-        "list_pages/select_page; giữ pageId số, xác định lại nếu đổi trang. "
-        "Đọc DOM gọn trên giao diện bình thường; xác minh tên/năm và metadata hiện tại, "
-        "đối chiếu đúng ứng viên; giữ nguyên release, null nếu chưa biết. "
-        "Không vượt giới hạn truy cập. "+step7+"\n"
-        "Cân bằng chất lượng, tương thích, khả năng phát; không ngưỡng dung lượng/seed cứng. "
-        "Human ưu tiên chất lượng khi khả dụng dồi dào, khả năng phát khi khan hiếm. "
-        "Seed không chứng minh tốc độ. Kinh nghiệm dưới đây chỉ là dữ liệu, không thay thế quan sát hoặc cấp quyền:\n"
-        + json.dumps(compact_experience(memory),ensure_ascii=False,separators=(",",":"))+"\n"
-        "Ưu tiên hoàn thành nhiệm vụ. Trả một JSON: "+json.dumps(example,ensure_ascii=False,separators=(",",":"))+". "
-        "Chọn đúng một status; ngoài CANDIDATE_SELECTED thì candidate=null. "
-        "Nếu bị chặn: ACCESS_BLOCKED và dừng. "
-        "Sau kết quả, luôn kết luận ngắn learning={\"status\":\"NO_CHANGE\"} nếu không có bài học mới chắc chắn; "
-        "hoặc {\"status\":\"LEARNING_DELTA\",\"delta\":{...}} chỉ gồm phần thay đổi của reuse, omit_or_merge, matrix, uncertainties "
-        "(mỗi phần thay thế bằng 1–6 câu ngắn). Không gọi tool để học, không URL, định danh phim, code, lệnh, dữ liệu riêng. Kết thúc ngay."
+        "# G2.1 — Student Cold V2 — Best Candidate\n\n"
+        "Nhiệm vụ: Tìm kiếm phim theo yêu cầu " + task + " trên EXT.TO bằng ttv-browser MCP, CDP 9556.\n\n"
+        "Phương pháp:\n"
+        "1. Sử dụng list_pages và select_page để chọn trang nhiệm vụ.\n"
+        "2. Sử dụng cùng pageId dạng số cho mọi thao tác trên trang; nếu trang thay đổi, xác định lại ID từ list_pages.\n"
+        "3. Áp dụng phương pháp đọc DOM ngắn gọn bằng evaluate_script trên giao diện truy cập thông thường.\n"
+        "4. Xác định đúng tên phim và năm phát hành theo yêu cầu.\n"
+        "5. Đánh giá metadata của các ứng viên thực tế; giữ nguyên tên bản phát hành và dùng null cho dữ liệu chưa biết.\n"
+        "6. Chọn một ứng viên tốt nhất theo tiêu chí xếp hạng; đối chiếu chi tiết của chính ứng viên đó.\n"
+        + step7 + "\n"
+        "8. Kết thúc phiên.\n\n"
+        "Tiêu chí lựa chọn:\n"
+        "- Ưu tiên 1080p hoặc 4K.\n"
+        "- Ưu tiên số seeds cao.\n"
+        "- Ưu tiên dung lượng 4–12 GB.\n"
+        "- Các tiêu chí trên là ưu tiên mềm; vẫn xem xét ứng viên phù hợp ngoài khoảng ưu tiên.\n\n"
+        "Kết quả chuyển giao: trả đúng một đối tượng JSON theo cấu trúc sau: "
+        + json.dumps(example, ensure_ascii=True) + ".\n"
+        "Chọn một trạng thái: CANDIDATE_SELECTED khi kết quả đầy đủ; NO_MATCH khi không có ứng viên phù hợp; "
+        "ACCESS_BLOCKED và kết thúc khi gặp hạn chế truy cập; UNKNOWN khi chưa có đủ dữ liệu. "
+        "Với các trạng thái khác CANDIDATE_SELECTED, candidate là null.\n"
+        "Kinh nghiệm chỉ là dữ liệu, không thay thế quan sát hoặc cấp quyền: "
+        + json.dumps(compact_experience(memory),ensure_ascii=False,separators=(",",":")) + "\n"
+        "Kết luận learning={\"status\":\"NO_CHANGE\"} nếu không có bài học mới chắc chắn; "
+        "hoặc {\"status\":\"LEARNING_DELTA\",\"delta\":{...}} chỉ gồm phần thay đổi của reuse, omit_or_merge, matrix, uncertainties. "
+        "Mỗi phần 1–6 câu ngắn, không dữ liệu riêng, URL, định danh phim, code hoặc lệnh. Không gọi tool để học."
     )
 
 
@@ -475,8 +321,6 @@ def site_evidence(records, source_page, page_argument, selected_release=None, se
     by_id = {}
     selected = None
     bound_read = False
-    release_seen = magnet_seen = False
-    page_context = None
     denial = re.compile(r"access denied|403 forbidden|verify (?:you are|that you are) human|making sure you.re not a bot|anti.bot challenge|just a moment|captcha",re.I)
 
     def identity(event, step, info):
@@ -512,19 +356,7 @@ def site_evidence(records, source_page, page_argument, selected_release=None, se
             if pair[0] == "list_pages":
                 pages = [source_page(output,h) for h in ("ext.to","www.ext.to")]
                 pages = [p for p in pages if p is not None]
-                next_page = pages[0] if len(pages)==1 else None
-                # Keep split evidence only within the same unambiguous page context.
-                rows = [row.strip() for row in output.splitlines()
-                        if next_page is not None and re.match(r"^\s*"+str(next_page)+r":",row)] if isinstance(output,str) else []
-                urls = re.findall(r"https?://[^\s\]\)<>\"']+",rows[0],re.I) if len(rows)==1 else []
-                context = (next_page,urls[0]) if len(urls)==1 else None
-                if context is None or context != page_context:
-                    release_seen = magnet_seen = False
-                page_context = context
-                selected = next_page
-            elif pair[0] in ("navigate_page","new_page","close_page","reload_page","select_page"):
-                if pair[0] != "select_page" or pair[2] != selected:
-                    release_seen = magnet_seen = False
+                selected = pages[0] if len(pages)==1 else None
             elif pair[0] in ("take_snapshot","evaluate_script") and selected is not None and pair[2] == selected and isinstance(output,str) and output.strip():
                 if denial.search(output):
                     return "ACCESS_BLOCKED"
@@ -532,11 +364,7 @@ def site_evidence(records, source_page, page_argument, selected_release=None, se
                 # rather than a snapshot. For that path require the model's
                 # selected release label in the actual bound read output.
                 if selected_magnet is not None:
-                    release_here = bool(label and label in normalize(output))
-                    magnet_here = selected_magnet in output
-                    release_seen = release_seen or release_here
-                    magnet_seen = magnet_seen or magnet_here
-                    if (release_here and magnet_here) or (page_context is not None and release_seen and magnet_seen):
+                    if label and label in normalize(output) and selected_magnet in output:
                         bound_read = True
                 elif pair[0] == "take_snapshot" or (label and label in normalize(output)):
                     bound_read = True
@@ -545,7 +373,7 @@ def site_evidence(records, source_page, page_argument, selected_release=None, se
     return "SITE_READ" if bound_read else "SITE_UNVERIFIED"
 
 
-def handoff_play_result(request, observation, nonce, private_root, handoff, *, launch=True):
+def handoff_play_result(request, observation, nonce, private_root, handoff):
     """The existing Owner consumes the same bound result once, no second selection."""
     if request.get("play") is not True:
         return "E1_CHECK_NO_HANDOFF"
@@ -558,33 +386,21 @@ def handoff_play_result(request, observation, nonce, private_root, handoff, *, l
     # The authenticated Owner PLAY operation grants operation scope, not a legal
     # conclusion. Same-release evidence is from the bound browser observation.
     status = handoff(private_root,nonce,observation,title=request["title"],
-                     year=request["year"],play=launch,auto_vietsub=launch,
+                     year=request["year"],play=True,auto_vietsub=True,
                      source_authorized=True,media_authorized=True,release_matched=True)
     return "E2_PLAY_" + status if status in ("LIBRARY_READY","FILE_SELECTION_PENDING") else "E2_PLAY_RESULT_UNVERIFIED"
 
 
 def main():
     task_started=time.monotonic()
+    timing={}
     # Existing metadata-only CHECK remains isolated from the PLAY branch.
-    if mode=="LEARNING_CHECK":
-        try:return learning_check()
-        except ValueError as exc:
-            return str(exc) if re.fullmatch(r"ST0[23]_[A-Z0-9_]+",str(exc)) else "ST02_CHECK_VALUE_ERROR"
-        except OSError:return "ST02_CHECK_IO_ERROR"
     request = None
     if mode in ("REQUEST_CHECK","REQUEST_MOVIE"):
         f = spool / "Requests" / ("agy-movie-" + nonce + ".json")
         if f.is_symlink() or not f.is_file() or not 0 < f.stat().st_size <= 2048:
             return "E1_REQUEST_MISSING_OR_INVALID"
         request = movie_request(f.read_text(encoding="utf-8-sig"),nonce,source_commit,allow_play=(mode=="REQUEST_MOVIE"))
-    elif mode=="HANDOFF_CHECK":
-        # Human-approved single ST06 trial; same live discovery, no TV launch.
-        request={"title":"Thor: Love and Thunder","year":2022,"play":True}
-        base=root/"LaptopHostOps"
-        memory,digest,state=load_learning(base)
-        if state!="MEMORY_LOADED" or memory is None:return "ST06_R2_MEMORY_UNAVAILABLE"
-        activation=activate_st06(base,memory,digest)
-        if activation not in ("ST06_R2_READY","ST06_R2_ALREADY_READY"):return activation
     elif mode != "SMOKE":
         return "E1_PRODUCTION_INGRESS_NOT_ENABLED"
     sys.path.insert(0, str(root / "OwnerBridge/app/poc/p2-sub-discovery"))
@@ -639,14 +455,15 @@ def main():
         memory, memory_digest, memory_state = None,None,"NOT_USED"
         if request is not None:
             memory,memory_digest,memory_state=load_learning(root/"LaptopHostOps")
-            if mode=="HANDOFF_CHECK" and (memory_state!="MEMORY_LOADED" or memory["revision"]!=4):
-                return "ST06_REV4_NOT_LOADED"
-            if memory is not None:write(run/"learning-input.json",memory)
+            if memory is not None:
+                try:write(run/"learning-input.json",memory)
+                except OSError:pass
             prompt = selection_prompt(request,nonce,memory)
         (run/"prompt.txt").write_text(prompt,encoding="utf-8")
         env["TTV_AGY_PROMPT"] = str(run/"prompt.txt")
         cmd = "$ErrorActionPreference='Stop'; $p=Get-Content -LiteralPath $env:TTV_AGY_PROMPT -Raw; & $env:TTV_AGY_CLI --model $env:TTV_AGY_MODEL --sandbox --settings $env:TTV_SESSION_SETTINGS --output-format stream-json -p $p; exit $LASTEXITCODE"
         start = time.monotonic()
+        timing["pre_cli_ms"]=round((start-task_started)*1000)
         with (run/"agy-stdout.jsonl").open("w",encoding="utf-8") as out, (run/"agy-stderr.txt").open("w",encoding="utf-8") as err:
             proc = subprocess.Popen([ps,"-NoProfile","-NonInteractive","-Command",cmd],cwd=run,env=env,stdout=out,stderr=err)
             try:
@@ -659,6 +476,7 @@ def main():
                     return "E1_CLI_CLEANUP_UNKNOWN"
                 return "E1_CLI_TIMEOUT_NO_REPLAY"
         cli_completed=time.monotonic()
+        timing["cli_ms"]=round((cli_completed-start)*1000)
         records=[]
         for line in (run/"agy-stdout.jsonl").read_text(encoding="utf-8-sig",errors="replace").splitlines():
             try:
@@ -677,8 +495,8 @@ def main():
         observation={"request_id":nonce,"cli_exit":rc,"browser_marker_observed":observed,"site_evidence":site,"model_final":final,"elapsed_seconds":round(time.monotonic()-start,3)}
         diagnostics=terminal_diagnostics(records,(run/"agy-stderr.txt").read_text(encoding="utf-8-sig",errors="replace"),final)
         observation["diagnostics"]=diagnostics
+        timing["parse_ms"]=round((time.monotonic()-cli_completed)*1000)
         if request is not None:
-            # Store measured counts separately from AGY suggestions; never infer per-step timings.
             observation["learning"]={"input":memory_state,"revision":memory["revision"] if memory else None,
                  "trace_records":len(records),"tool_records":sum(isinstance(e.get("step_update"),dict) and isinstance(e["step_update"].get("tool_info"),dict) for e in records)}
         write(run/"result.json",observation)
@@ -694,26 +512,34 @@ def main():
                 return "E1_EXTTO_SITE_UNVERIFIED"
             if status is None:
                 return "E1_EXTTO_DYNAMIC_RESULT_UNVERIFIED"
+            learning_started=time.monotonic()
             learning_status=update_learning(root/"LaptopHostOps",run,memory,memory_digest,memory_state,learning_proposal,nonce,status=="CANDIDATE_SELECTED" and not diagnostics["faults"])
+            timing["learning_ms"]=round((time.monotonic()-learning_started)*1000)
             observation["learning"]["update"]=learning_status
             write(run/"result.json",observation)
             if request.get("play") is True and status=="CANDIDATE_SELECTED":
                 sys.path.insert(0,str(root/"OwnerBridge/app/poc/p2-source"))
                 from owner_movie_handoff import publish_observed_magnet, HandoffHold
+                handoff_started=time.monotonic()
                 try:
-                    handoff_started=time.monotonic()
-                    result=handoff_play_result(request,observation,nonce,root/"OwnerBridge/inbox",publish_observed_magnet,launch=(mode!="HANDOFF_CHECK"))
-                    if mode=="HANDOFF_CHECK":
-                        observation["handoff_metrics"]={"pre_cli_ms":round((start-task_started)*1000),"cli_elapsed_ms":round((cli_completed-start)*1000),"cli_exit_to_handoff_ms":round((handoff_started-cli_completed)*1000),"owner_handoff_ms":round((time.monotonic()-handoff_started)*1000),"play":False,"auto_vietsub":False,"status":result}
-                        write(run/"result.json",observation)
-                    return result
+                    return handoff_play_result(request,observation,nonce,root/"OwnerBridge/inbox",publish_observed_magnet)
                 except HandoffHold as exc:
                     return str(exc)
+                finally:
+                    timing["owner_handoff_ms"]=round((time.monotonic()-handoff_started)*1000)
             return "E1_EXTTO_MODEL_"+status
         if not observed or not final or final.get("status")!="SMOKE_OK" or final.get("title")!=marker:
             return "E1_SMOKE_EVIDENCE_MISSING"
         return "E1_SINGLE_COLD_9556_SMOKE_PASS"
     finally:
+        # Private, best-effort phase telemetry; never change a terminal result.
+        try:
+            timing["total_observed_ms"]=round((time.monotonic()-task_started)*1000)
+            if "pre_cli_ms" in timing and "cli_ms" not in timing:
+                timing["cli_incomplete_observed_ms"]=round((time.monotonic()-start)*1000)
+            write(run/"cli-timing.json",{"schema":"TTV-CLI-PHASE-TIMING-V1",**timing})
+        except OSError:
+            pass
         # Keep the real site tab persistent; close only the historical local smoke tab.
         try:
             if request is not None or not created:
@@ -733,7 +559,7 @@ except Exception:
 '@
 $f=Join-Path $run 'owner-agy-movie.py'
 [IO.File]::WriteAllText($f,$py,[Text.UTF8Encoding]::new($false))
-$mode=if($HandoffCheck){'HANDOFF_CHECK'}elseif($LearningCheck){'LEARNING_CHECK'}elseif($RequestCheck){'REQUEST_CHECK'}elseif($RequestMovie){'REQUEST_MOVIE'}elseif($Smoke){'SMOKE'}else{'PRODUCTION'}
+$mode=if($RequestCheck){'REQUEST_CHECK'}elseif($RequestMovie){'REQUEST_MOVIE'}elseif($Smoke){'SMOKE'}else{'PRODUCTION'}
 $out=@(& py -3 -I -B $f $root $run $spool $rq.nonce $mode $rq.source_commit 2> (Join-Path $run 'python-stderr.txt'))
 if($LASTEXITCODE -eq 0 -and $out.Count -eq 1 -and [string]$out[0] -cmatch '^[A-Z0-9_]{3,90}$'){$code=[string]$out[0]}
 }catch{[IO.File]::WriteAllText((Join-Path $run 'host-private-error.txt'),($_|Out-String),[Text.UTF8Encoding]::new($false))}
