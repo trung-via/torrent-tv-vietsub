@@ -1,6 +1,6 @@
 # E1: one cold AGY invocation in the existing enrolled Owner context.
 # Smoke uses the dedicated browser only. No provider fallback, media or TV effects.
-param([switch]$Smoke,[switch]$RequestCheck,[switch]$RequestMovie,[switch]$LearningCheck)
+param([switch]$Smoke,[switch]$RequestCheck,[switch]$RequestMovie,[switch]$LearningCheck,[switch]$HandoffCheck)
 Set-StrictMode -Version Latest
 $ErrorActionPreference='Stop'
 if($env:GITHUB_ACTIONS -eq 'true' -or -not [Environment]::UserInteractive){throw 'OWNER_CONTEXT_REQUIRED'}
@@ -540,7 +540,7 @@ def site_evidence(records, source_page, page_argument, selected_release=None, se
     return "SITE_READ" if bound_read else "SITE_UNVERIFIED"
 
 
-def handoff_play_result(request, observation, nonce, private_root, handoff):
+def handoff_play_result(request, observation, nonce, private_root, handoff, *, launch=True):
     """The existing Owner consumes the same bound result once, no second selection."""
     if request.get("play") is not True:
         return "E1_CHECK_NO_HANDOFF"
@@ -553,7 +553,7 @@ def handoff_play_result(request, observation, nonce, private_root, handoff):
     # The authenticated Owner PLAY operation grants operation scope, not a legal
     # conclusion. Same-release evidence is from the bound browser observation.
     status = handoff(private_root,nonce,observation,title=request["title"],
-                     year=request["year"],play=True,auto_vietsub=True,
+                     year=request["year"],play=launch,auto_vietsub=launch,
                      source_authorized=True,media_authorized=True,release_matched=True)
     return "E2_PLAY_" + status if status in ("LIBRARY_READY","FILE_SELECTION_PENDING") else "E2_PLAY_RESULT_UNVERIFIED"
 
@@ -571,6 +571,9 @@ def main():
         if f.is_symlink() or not f.is_file() or not 0 < f.stat().st_size <= 2048:
             return "E1_REQUEST_MISSING_OR_INVALID"
         request = movie_request(f.read_text(encoding="utf-8-sig"),nonce,source_commit,allow_play=(mode=="REQUEST_MOVIE"))
+    elif mode=="HANDOFF_CHECK":
+        # Human-approved single ST06 trial; same live discovery, no TV launch.
+        request={"title":"Heart of the Beast","year":2026,"play":True}
     elif mode != "SMOKE":
         return "E1_PRODUCTION_INGRESS_NOT_ENABLED"
     sys.path.insert(0, str(root / "OwnerBridge/app/poc/p2-sub-discovery"))
@@ -625,6 +628,8 @@ def main():
         memory, memory_digest, memory_state = None,None,"NOT_USED"
         if request is not None:
             memory,memory_digest,memory_state=load_learning(root/"LaptopHostOps")
+            if mode=="HANDOFF_CHECK" and (memory_state!="MEMORY_LOADED" or memory["revision"]!=3):
+                return "ST06_REV3_NOT_LOADED"
             if memory is not None:write(run/"learning-input.json",memory)
             prompt = selection_prompt(request,nonce,memory)
         (run/"prompt.txt").write_text(prompt,encoding="utf-8")
@@ -642,6 +647,7 @@ def main():
                 except subprocess.TimeoutExpired:
                     return "E1_CLI_CLEANUP_UNKNOWN"
                 return "E1_CLI_TIMEOUT_NO_REPLAY"
+        cli_completed=time.monotonic()
         records=[]
         for line in (run/"agy-stdout.jsonl").read_text(encoding="utf-8-sig",errors="replace").splitlines():
             try:
@@ -684,7 +690,12 @@ def main():
                 sys.path.insert(0,str(root/"OwnerBridge/app/poc/p2-source"))
                 from owner_movie_handoff import publish_observed_magnet, HandoffHold
                 try:
-                    return handoff_play_result(request,observation,nonce,root/"OwnerBridge/inbox",publish_observed_magnet)
+                    handoff_started=time.monotonic()
+                    result=handoff_play_result(request,observation,nonce,root/"OwnerBridge/inbox",publish_observed_magnet,launch=(mode!="HANDOFF_CHECK"))
+                    if mode=="HANDOFF_CHECK":
+                        observation["handoff_metrics"]={"cli_elapsed_ms":round((cli_completed-start)*1000),"cli_exit_to_handoff_ms":round((handoff_started-cli_completed)*1000),"owner_handoff_ms":round((time.monotonic()-handoff_started)*1000),"play":False,"auto_vietsub":False,"status":result}
+                        write(run/"result.json",observation)
+                    return result
                 except HandoffHold as exc:
                     return str(exc)
             return "E1_EXTTO_MODEL_"+status
@@ -711,7 +722,7 @@ except Exception:
 '@
 $f=Join-Path $run 'owner-agy-movie.py'
 [IO.File]::WriteAllText($f,$py,[Text.UTF8Encoding]::new($false))
-$mode=if($LearningCheck){'LEARNING_CHECK'}elseif($RequestCheck){'REQUEST_CHECK'}elseif($RequestMovie){'REQUEST_MOVIE'}elseif($Smoke){'SMOKE'}else{'PRODUCTION'}
+$mode=if($HandoffCheck){'HANDOFF_CHECK'}elseif($LearningCheck){'LEARNING_CHECK'}elseif($RequestCheck){'REQUEST_CHECK'}elseif($RequestMovie){'REQUEST_MOVIE'}elseif($Smoke){'SMOKE'}else{'PRODUCTION'}
 $out=@(& py -3 -I -B $f $root $run $spool $rq.nonce $mode $rq.source_commit 2> (Join-Path $run 'python-stderr.txt'))
 if($LASTEXITCODE -eq 0 -and $out.Count -eq 1 -and [string]$out[0] -cmatch '^[A-Z0-9_]{3,90}$'){$code=[string]$out[0]}
 }catch{[IO.File]::WriteAllText((Join-Path $run 'host-private-error.txt'),($_|Out-String),[Text.UTF8Encoding]::new($false))}
