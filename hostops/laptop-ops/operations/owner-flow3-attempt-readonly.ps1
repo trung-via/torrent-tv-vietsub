@@ -46,17 +46,23 @@ def main():
         server=a.get("server_id");fp=q.get("source_fingerprint")
         if q.get("schema")!="TTV-OWNER-VIDEO-EVENT-V4" or not isinstance(server,str) or not isinstance(fp,str) or not re.fullmatch("[a-f0-9]{64}",fp) or hashlib.sha256("\0".join((server,h,str(idx))).encode()).hexdigest()!=fp or p.stem!="event-"+str(q.get("event_id")):continue
         events.append((p,fp))
-    if len(events)!=1:return "W_E"+("0" if not events else "M")+tail
-    p,fp=events[0]
+    if not events:return "W_E0"+tail
+    fps={fp for _,fp in events}
+    if len(fps)!=1:return "W_EVENT_FINGERPRINT_AMBIGUOUS"
+    fp=next(iter(fps))
     job=root/"subtitle-trials"/".native-v13"/fp
     if job.is_symlink():return "W_NATIVE_UNBOUND"
-    status={".json":"P",".done":"D",".blocked":"B",".review":"R"}[p.suffix]
+    status="".join(k+str(min(9,sum(p.suffix==s for p,_ in events))) for s,k in ((".json","P"),(".done","D"),(".blocked","B"),(".review","R")))
     term="N"
+    reason=""
     if exists(job/"terminal.json"):
         q=read(job/"terminal.json",4096)
         term={"PRE_PROVIDER_BLOCKED":"PRE","ACCESS_BLOCKED":"ACCESS","NO_SOURCE":"NO","SOURCE_REJECTED":"REJECT","RESULT_UNKNOWN_REVIEW_REQUIRED":"UNKNOWN"}.get(q.get("status"),"OTHER")
         if flag(job/"terminal.json")==2:term="OLD"
-    code="W_E"+status+"_P"+str(flag(job/"provider.started.json"))+"_A"+str(flag(job/"download.bin"))+"_V"+str(flag(job/"verified.json"))+"_T"+term+tail+"_G1C"+timing(job/"cli-timing.json","cli_ms")
+        v=q.get("reason")
+        if isinstance(v,str) and re.fullmatch("AGY_EN_[A-Z0-9_]{1,40}",v):reason="_R"+v.removeprefix("AGY_EN_")
+    code="W_E"+status+"_P"+str(flag(job/"provider.started.json"))+"_A"+str(flag(job/"download.bin"))+"_E"+str(flag(job/"evidence.json"))+"_V"+str(flag(job/"verified.json"))+"_T"+term+"_G1C"+timing(job/"cli-timing.json","cli_ms")
+    if len(code+reason)<=88:code+=reason
     return code
 try:print(main())
 except Exception:print("W_READ_UNAVAILABLE")
