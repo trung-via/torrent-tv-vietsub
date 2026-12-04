@@ -94,18 +94,9 @@ $code='W_READ_UNAVAILABLE'
 $doc=@{schema='TTV-ODYSSEY-STAGE-V1';nonce=$rq.nonce;reason=$code}
 if($LASTEXITCODE -eq 0 -and $lines.Count -eq 1){
     $parts=([string]$lines[0]).Split('|')
-    if($parts.Count -eq 3 -and $parts[0] -ceq 'W_AF6_COMPLETE' -and $parts[1] -cmatch '^[0-9X]{1,10}(_[0-9X]{1,10}){23}
-[IO.File]::WriteAllText((Join-Path $spool ('Receipts\odyssey-stage-'+$rq.nonce+'.json')),($doc|ConvertTo-Json -Compress),[Text.UTF8Encoding]::new($false))
-Write-Output $code
- -and $parts[2] -cmatch '^[0-9X]{1,10}(_[0-9X]{1,10}){23}
-[IO.File]::WriteAllText((Join-Path $spool ('Receipts\odyssey-stage-'+$rq.nonce+'.json')),($doc|ConvertTo-Json -Compress),[Text.UTF8Encoding]::new($false))
-Write-Output $code
-){
+    if($parts.Count -eq 3 -and $parts[0] -ceq 'W_AF6_COMPLETE' -and $parts[1] -cmatch '^[0-9X]{1,10}(_[0-9X]{1,10}){23}$' -and $parts[2] -cmatch '^[0-9X]{1,10}(_[0-9X]{1,10}){23}$'){
         $code=$parts[0];$doc.reason=$code;$doc.g1=$parts[1];$doc.g2=$parts[2]
-    }elseif($parts.Count -eq 1 -and $parts[0] -cmatch '^W_[A-Z0-9_]{3,86}
-[IO.File]::WriteAllText((Join-Path $spool ('Receipts\odyssey-stage-'+$rq.nonce+'.json')),($doc|ConvertTo-Json -Compress),[Text.UTF8Encoding]::new($false))
-Write-Output $code
-){$code=$parts[0];$doc.reason=$code}
+    }elseif($parts.Count -eq 1 -and $parts[0] -cmatch '^W_[A-Z0-9_]{3,86}$'){$code=$parts[0];$doc.reason=$code}
 }
 [IO.File]::WriteAllText((Join-Path $spool ('Receipts\odyssey-stage-'+$rq.nonce+'.json')),($doc|ConvertTo-Json -Compress),[Text.UTF8Encoding]::new($false))
 Write-Output $code

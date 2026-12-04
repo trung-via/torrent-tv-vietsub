@@ -4,6 +4,6 @@
   "category": "diagnostics",
   "risk": "ROUTINE",
   "script_path": "hostops/laptop-ops/operations/owner-flow3-attempt-readonly.ps1",
-  "script_sha256": "32b29b57f1c43a348292b8bb441498cfd1de2afce7f1e438b188c8e2e5c37973",
+  "script_sha256": "178da119d5d775c217a38658215106361a23f31b3727a1f7ba15f13321fa871d",
   "arguments": []
 }
