@@ -597,6 +597,8 @@ def _fresh_downloads(profile, dest, before, wall):
 
 def run_windows(request, run, profile, duration, fps):
     """Execute one bounded CLI call; never retry or infer file from final JSON."""
+    task_started=time.monotonic()
+    timing={}
     if os.name != "nt" or any(os.environ.get(k, "").lower() == "true" for k in ("CI", "GITHUB_ACTIONS")):
         _hold("WINDOWS_OWNER_REQUIRED")
     ps = shutil.which("pwsh")
@@ -623,9 +625,13 @@ def run_windows(request, run, profile, duration, fps):
         cmd = "$ErrorActionPreference='Stop'; $p=Get-Content -LiteralPath $env:TTV_AGY_PROMPT -Raw; & $env:TTV_AGY_CLI --model $env:TTV_AGY_MODEL --sandbox --settings $env:TTV_SESSION_SETTINGS --output-format stream-json -p $p; exit $LASTEXITCODE"
         wall = time.time()
         _write(run / "provider.started.json", {"started": wall})
+        cli_started=time.monotonic()
+        timing["pre_cli_ms"]=round((cli_started-task_started)*1000)
         with (run / "agy-stdout.jsonl").open("xb") as out, (run / "agy-stderr.txt").open("xb") as err:
             completed = subprocess.run([ps, "-NoProfile", "-NonInteractive", "-Command", cmd],
                 env=env, cwd=run, stdout=out, stderr=err, timeout=420)
+        cli_completed=time.monotonic()
+        timing["cli_ms"]=round((cli_completed-cli_started)*1000)
         if completed.returncode:
             _hold("CLI_RESULT_UNKNOWN")
         stream = run / "agy-stdout.jsonl"
@@ -644,6 +650,8 @@ def run_windows(request, run, profile, duration, fps):
                                  expected="ACCESS_BLOCKED"):
                 raise NativeTerminalAccessBlocked("AGY_EN_NATIVE_ACCESS_BLOCKED") from None
             raise
+        timing["parse_ms"]=round((time.monotonic()-cli_completed)*1000)
+        download_observation_started=time.monotonic()
         fresh = []
         for attempt in range(12):
             fresh = _fresh_downloads(profile, dest, before, wall)
@@ -655,9 +663,18 @@ def run_windows(request, run, profile, duration, fps):
         if len(fresh) != 1:
             _hold("DOWNLOAD_UNVERIFIED")
         data, artifact = fresh[0]
+        timing["artifact_observation_ms"]=round((time.monotonic()-download_observation_started)*1000)
         # Private copy is independently read back by the durable producer.
         return BrowserEvidence(request.media, duration, fps, outcomes, (artifact,), data, True)
     finally:
+        # Best-effort diagnostic sidecar, not a new product gate.
+        try:
+            timing["total_observed_ms"]=round((time.monotonic()-task_started)*1000)
+            if "pre_cli_ms" in timing and "cli_ms" not in timing:
+                timing["cli_incomplete_observed_ms"]=round((time.monotonic()-cli_started)*1000)
+            _write(run/"cli-timing.json",{"schema":"TTV-CLI-PHASE-TIMING-V1",**timing})
+        except OSError:
+            pass
         override.unlink(missing_ok=True)
 
 
