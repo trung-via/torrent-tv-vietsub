@@ -1,9 +1,9 @@
 {
   "schema": "TTV-LAPTOP-HOSTOPS-OPERATION-V1",
-  "operation": "owner-g2-st04-retrospective",
+  "operation": "owner-g2-st03-readonly",
   "category": "diagnostics",
   "risk": "ROUTINE",
-  "script_path": "hostops/laptop-ops/operations/owner-g2-st04-retrospective.ps1",
-  "script_sha256": "e4b86c9fa3d2ebbdfb5fcb11fb8ad29768f8f3eae277c22999e5a1960a389995",
+  "script_path": "hostops/laptop-ops/operations/owner-g2-st03-readonly.ps1",
+  "script_sha256": "35740cb777c70303fb0d200c06fa21105598a9a8f61d51e2fc14b1c0c9ba2c24",
   "arguments": []
 }

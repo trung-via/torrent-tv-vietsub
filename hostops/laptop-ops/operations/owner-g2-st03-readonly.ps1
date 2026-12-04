@@ -120,79 +120,69 @@ def audit_original(rows, inp):
 
 
 def metadata_readout(rows):
-    obj=final_result(rows,request_id)
-    obs=read(run/"result.json")
-    if not isinstance(obj,dict) or obj.get("title")!="Thor: Love and Thunder" or obj.get("year")!=2022:return
-    stripped=dict(obj)
-    stripped.pop("learning",None)
-    if stripped!=obs.get("model_final") or obs.get("request_id")!=request_id:return
-    target=re.compile(r"thor[\s._:-]+love[\s._:-]+and[\s._:-]+thunder",re.I)
-    private=re.compile(r"https?://|magnet:|www\.|[a-f0-9]{32,}|[A-Za-z]:\\|[/\\]|[\x00-\x1f]",re.I)
-    keys={"release","title","name","resolution","size_mb","size","filesize","file_size","seeds","seed","seeders","leechers","peers","codec","quality","source","audio","language","languages","audio_language","audio_codec","video_codec","subtitles","subtitle","format","year","bitrate","type"}
-    def clean(x):
-        if x is None or type(x) in (int,float,bool):return x
-        if isinstance(x,str) and len(x)<=260 and not private.search(x) and re.fullmatch(r"[\w .,:;!?&()\[\]+%='_-]+",x):return x
-        return None
-    def filtered(o):
-        return {k:clean(v) for k,v in o.items() if isinstance(k,str) and k.casefold() in keys}
-    c=obj.get("candidate")
-    if not isinstance(c,dict):return
-    report={"final_keys":sorted(k for k in obj if k in ("request_id","title","year","status","candidate","learning")),"candidate_keys":sorted(k for k in c if k in keys),"selected":filtered(c),"learning_status":obj.get("learning",{}).get("status") if obj.get("learning")=={"status":"NO_CHANGE"} else None,"observed":[],"metadata_lines":[]}
-    seen=set()
-    def add(bucket,value):
-        k=json.dumps(value,sort_keys=True,ensure_ascii=True)
-        if k not in seen and len(report[bucket])<30:
-            seen.add(k);report[bucket].append(value)
-    def scan(x,record,depth=0):
-        if depth>12:return
-        if isinstance(x,dict):
-            f=filtered(x)
-            if any(isinstance(v,str) and target.search(v) for k,v in f.items() if k.casefold() in ("title","name","release")):
-                add("observed",{"record":record,"metadata":f})
-            for k,v in x.items():
-                if k.casefold() not in ("magnet","url","href","link","hash","infohash","cookies","headers","token","path"):scan(v,record,depth+1)
-        elif isinstance(x,list):
-            for v in x[:100]:scan(v,record,depth+1)
-        elif isinstance(x,str):
-            t=x.strip()
-            if t.startswith(("{","[")):
-                try:
-                    parsed=json.loads(t)
-                    if not isinstance(parsed,str):scan(parsed,record,depth+1);return
-                except ValueError:pass
-            for line in t.splitlines():
-                if not target.search(line):continue
-                # Keep only the public label and metadata; never export links, hashes or paths.
-                line=re.sub(r"https?://[^\s\"<>]+|magnet:[^\s\"<>]+","",line,flags=re.I)
-                line=re.sub(r"[a-fA-F0-9]{32,}","",line)
-                line=" ".join(line.split())
-                if len(line)<=260 and not private.search(line) and re.fullmatch(r"[\w .,:;!?&()\[\]+%='_|-]+",line):
-                    add("metadata_lines",{"record":record,"text":line})
-    for i,e in enumerate(rows,1):
-        st=e.get("step_update")
-        if not isinstance(st,dict):continue
-        info=st.get("tool_info")
-        if isinstance(info,dict) and "output" in info:scan(info["output"],i)
-    metrics=obs.get("handoff_metrics",{})
-    report["handoff_metrics"]={k:integer(metrics.get(k)) for k in ("pre_cli_ms","cli_elapsed_ms","cli_exit_to_handoff_ms","owner_handoff_ms")}
-    report["play_disabled"]=metrics.get("play") is False
-    report["auto_vietsub_disabled"]=metrics.get("auto_vietsub") is False
-    report["owner_result"]=token(metrics.get("status"))
-    # Check the exact consumer receipt locally, never export private link or hash.
-    try:
-        lib=read(root/"OwnerBridge/inbox"/("g2-"+request_id+".library.json"))
-        sel=read(root/"OwnerBridge/inbox"/("g2-"+request_id+".selected.json"))
-        digest=hashlib.sha256(json.dumps(sel,sort_keys=True,separators=(",",":")).encode("utf-8")).hexdigest()
-        report["library_receipt_bound"]=(lib.get("schema")=="TTV-G2-LIBRARY-RECEIPT-V1" and lib.get("request_id")==request_id and lib.get("selection_digest")==digest and lib.get("status")=="LIBRARY_READY" and lib.get("play") is False and not lib.get("auto_vietsub",False) and sel.get("play") is False and sel.get("auto_vietsub") is False and sel.get("selection",{}).get("link")==c.get("magnet"))
-    except (OSError,ValueError,TypeError,AttributeError):report["library_receipt_bound"]=False
-    try:
-        activation=read(run/"learning-activation.json")
-        prior=read(run/"learning-prior.json")
-        inp=read(run/"learning-input.json")
-        report["activation_verified"]=(activation.get("state")=="ST06_R2_READY" and activation.get("revision")==4 and prior.get("revision")==3 and inp.get("revision")==4 and prior["report"]["matrix"]==inp["report"]["matrix"] and hashlib.sha256((run/"learning-prior.json").read_bytes()).hexdigest()==activation.get("prior_sha256"))
-        report["projection_chars"]=len(json.dumps(compact_experience(inp),ensure_ascii=False,separators=(",",":")))
-        report["prior_projection_chars"]=len(json.dumps(compact_experience(prior),ensure_ascii=False,separators=(",",":")))
-    except (OSError,ValueError,KeyError,TypeError,AttributeError):report["activation_verified"]=False
+    import os
+    # Only exact retained trial and locally installed package declaration. Never execute MCP or visit a page.
+    raw=(run/"agy-stdout.jsonl").read_bytes()
+    if hashlib.sha256(raw).hexdigest()!="22574fa476698aa4c496ab01013426933f575371b6313e86a281659708017bd6":return
+    report={"trace_binding":True,"calls":[],"error_message":"UNVERIFIED","schema_status":"NOT_FOUND","schema_snippets":[]}
+    for i in (7,8,9,10,12,13,21,22):
+        if i>len(rows):continue
+        st=rows[i-1].get("step_update",{})
+        info=st.get("tool_info",{})
+        if not isinstance(info,dict):continue
+        params=info.get("parameters",{})
+        if not isinstance(params,dict):continue
+        args=params.get("Arguments",params.get("arguments",{}))
+        if isinstance(args,str):
+            try:args=json.loads(args)
+            except ValueError:args={}
+        if not isinstance(args,dict):args={}
+        report["calls"].append({"record":i,"tool":params.get("ToolName") if params.get("ToolName") in ("select_page","navigate_page") else "OTHER","arg_types":{k:type(args[k]).__name__ for k in ("pageId","type","url","timeout","ignoreCache") if k in args},"error":bool(info.get("error") or st.get("error"))})
+        if i==10:
+            error=info.get("error") or st.get("error")
+            msg=error.get("message","") if isinstance(error,dict) else str(error or "")
+            # Preserve literal schema diagnostic only when safe; redact private URLs/paths and long identifiers.
+            msg=re.sub(r"https?://[^\s\"<>]+|magnet:[^\s\"<>]+|[A-Za-z]:\\[^\r\n\"<>]+|[a-fA-F0-9]{32,}","[REDACTED]",str(msg),flags=re.I)
+            msg=" ".join(msg.split())
+            if msg and len(msg)<=700 and not re.search(r"https?://|magnet:|[A-Za-z]:\\|[a-fA-F0-9]{32,}",msg,re.I):
+                report["error_message"]=msg
+    # Installed package is pinned in the retained session config. Cache inspection is read-only.
+    cfg=read(run/".agents/mcp_config.json")
+    args=cfg.get("mcpServers",{}).get("ttv-browser",{}).get("args",[])
+    report["package_pin"]="1.14.0" if "chrome-devtools-mcp@1.14.0" in args else "UNVERIFIED"
+    roots=[]
+    for rawpath in (os.environ.get("npm_config_cache"),str(pathlib.Path(os.environ.get("LOCALAPPDATA",""))/"npm-cache"),str(pathlib.Path.home()/".npm")):
+        if rawpath:
+            p=pathlib.Path(rawpath)/"_npx"
+            if p.is_absolute() and p.is_dir() and p not in roots:roots.append(p)
+    sources=[]
+    for cache in roots:
+        for folder in list(cache.iterdir())[:300]:
+            pkg=folder/"node_modules/chrome-devtools-mcp"
+            try:
+                if read(pkg/"package.json").get("version")!="1.14.0":continue
+                for f in (pkg/"build/src/tools/navigation.js",pkg/"build/src/tools/navigation.ts",pkg/"build/tools/navigation.js",pkg/"src/tools/navigation.ts"):
+                    if f.is_file() and not f.is_symlink() and f.stat().st_size<500000:
+                        sources.append(f.read_text(encoding="utf-8"))
+            except (OSError,ValueError,AttributeError):continue
+    unique=list(dict.fromkeys(sources))
+    if len(unique)==1:
+        code=unique[0]
+        report["schema_status"]="LOCAL_PINNED_SOURCE"
+        report["schema_source_sha256"]=hashlib.sha256(code.encode("utf-8")).hexdigest()
+        for m in re.finditer(r"navigate_page",code):
+            part=code[max(0,m.start()-120):m.start()+4500]
+            # Return only schema declarations, not navigation logic.
+            lines=[]
+            for line in part.splitlines():
+                line=line.strip()
+                if re.search(r"^(?:pageId|type|url|timeout|ignoreCache|schema|inputSchema)\s*:",line) or re.search(r"^name:\s*['\"]navigate_page",line):
+                    if len(line)<=250 and not re.search(r"https?://|magnet:|[A-Za-z]:\\",line):lines.append(line)
+            if lines:
+                report["schema_snippets"]=list(dict.fromkeys(lines))[:12]
+                break
+    elif len(unique)>1:report["schema_status"]="AMBIGUOUS_LOCAL_SOURCE"
+    report["schema_page_id_declaration_observed"]=any("pageId" in x for x in report["schema_snippets"])
     out["metadata_json"]=json.dumps(report,ensure_ascii=True,separators=(",",":"))
 
 def main():
