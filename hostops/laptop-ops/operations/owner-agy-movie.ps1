@@ -127,8 +127,8 @@ def save_learning(path, expected, value):
         if temp.exists():temp.unlink()
 
 LEARNING_MISSING=object()
-ST04_TRACE="51e8b19734ddf8bfd0f6ec2013f77aff875eefc81e3da049a262e4b0f39569d1"
-ST04_REPORT="e49fa838a0ef1d93720f297d5929ea1ccaa376c91b4429868f1b958d3047aa4d"
+ST06_TRACE="38737374f5ffd2194d3ce0e11e717e1e9fd376ae1ad93d0cb494e7ce49faaf0b"
+ST06_REPORT="67fb29269674c92c1cc8253e7901216a44b6181b24b567cae9d7137d9bae2819"
 
 def split_learning(final):
     if not isinstance(final,dict):return final,None
@@ -160,7 +160,7 @@ def update_learning(base, run, memory, expected, state, proposal, nonce, eligibl
         return "UPDATED" if save_learning(base/"movie-learning.json",expected,value) else "MEMORY_PRESERVED"
     except (OSError,ValueError,TypeError):return "MEMORY_PRESERVED"
 
-def activate_st04(base, previous, digest):
+def activate_st06(base, previous, digest):
     # Explicit LearningCheck only: consume the actual accepted report, never re-invoke AGY.
     matches=[]
     for folder in base.glob("g2-st04-*"):
@@ -175,45 +175,52 @@ def activate_st04(base, previous, digest):
             record=json.loads(receipt.read_text(encoding="utf-8-sig"))
             report=value.get("report")
             data=record.get("data",{})
-            if (value.get("model")!=MODEL or value.get("trace_sha256")!=ST04_TRACE
-                    or hashlib.sha256(canonical(report)).hexdigest()!=ST04_REPORT
+            if (value.get("model")!=MODEL or value.get("trace_sha256")!=ST06_TRACE
+                    or hashlib.sha256(canonical(report)).hexdigest()!=ST06_REPORT
                     or record.get("schema")!="TTV-G2-ST04-V1" or record.get("nonce")!=request_id
                     or data.get("status")!="ST04_LEARNING_CANDIDATE" or data.get("model")!=MODEL
-                    or data.get("trace_hash")!=ST04_TRACE
-                    or hashlib.sha256(canonical(data.get("report"))).hexdigest()!=ST04_REPORT):
+                    or data.get("trace_hash")!=ST06_TRACE
+                    or hashlib.sha256(canonical(data.get("report"))).hexdigest()!=ST06_REPORT):
                 continue
             lessons={k:report[k] for k in LEARNING_KEYS}
             if valid_learning(lessons):matches.append((request_id,value,lessons))
         except (OSError,ValueError,TypeError,KeyError,AttributeError):continue
-    if len(matches)!=1:return "ST04_CANDIDATE_UNVERIFIED"
+    if len(matches)!=1:return "ST06_CANDIDATE_UNVERIFIED"
     request_id,value,lessons=matches[0]
     path=base/"movie-learning.json"
-    if previous["source_request"]==request_id and previous["report"]==lessons and previous["revision"]==2:
-        return "ST04_ST05_ALREADY_READY"
-    if previous["revision"]!=1 or value.get("base_revision")!=1 or value.get("base_memory_sha256")!=digest:
-        return "ST04_BASE_MEMORY_DRIFT"
-    next_memory={"schema":"TTV-G2-LEARNING-V1","model":MODEL,"revision":2,"source_request":request_id,"report":lessons}
+    if previous["source_request"]==request_id and previous["revision"]==3:
+        return "ST06_ALREADY_READY"
+    if previous["revision"]!=2 or value.get("base_revision")!=2 or value.get("base_memory_sha256")!=digest:
+        return "ST06_BASE_MEMORY_DRIFT"
+    if lessons["matrix"]!=previous["report"]["matrix"]:
+        return "ST06_MATRIX_DRIFT"
+    # Preserve every existing lesson; append only the three reviewed operational additions.
+    merged={k:list(previous["report"][k]) for k in LEARNING_KEYS}
+    merged["reuse"].append(lessons["reuse"][2])
+    merged["omit_or_merge"].extend(lessons["omit_or_merge"][1:])
+    if not valid_learning(merged):return "ST06_DELTA_BOUNDS"
+    next_memory={"schema":"TTV-G2-LEARNING-V1","model":MODEL,"revision":3,"source_request":request_id,"report":merged}
     projection=compact_experience(next_memory)
-    prompt=selection_prompt({"title":"Offline fixture","year":None,"play":False},nonce,next_memory)
-    if projection["matrix"]!=lessons["matrix"] or json.dumps(projection,ensure_ascii=False,separators=(",",":")) not in prompt:
-        return "ST04_NEW_PROMPT_UNVERIFIED"
+    prompt=selection_prompt({"title":"Offline fixture","year":None,"play":True},nonce,next_memory)
+    if projection["matrix"]!=previous["report"]["matrix"] or json.dumps(projection,ensure_ascii=False,separators=(",",":")) not in prompt:
+        return "ST06_NEW_PROMPT_UNVERIFIED"
     # Retain exact prior bytes before replacing active experience with the reviewed model output.
     raw=path.read_bytes()
-    if hashlib.sha256(raw).hexdigest()!=digest:return "ST04_BASE_MEMORY_DRIFT"
+    if hashlib.sha256(raw).hexdigest()!=digest:return "ST06_BASE_MEMORY_DRIFT"
     backup=run/"learning-prior.json"
     with backup.open("xb") as f:
         f.write(raw)
         f.flush()
         os.fsync(f.fileno())
-    if hashlib.sha256(backup.read_bytes()).hexdigest()!=digest:return "ST04_BACKUP_UNVERIFIED"
+    if hashlib.sha256(backup.read_bytes()).hexdigest()!=digest:return "ST06_BACKUP_UNVERIFIED"
     write(run/"learning-candidate.json",next_memory)
-    if not save_learning(path,digest,next_memory):return "ST04_ACTIVATION_UNVERIFIED"
+    if not save_learning(path,digest,next_memory):return "ST06_ACTIVATION_UNVERIFIED"
     current,current_hash=read_memory(path)
-    if current!=next_memory:return "ST04_READBACK_UNVERIFIED"
-    write(run/"learning-activation.json",{"state":"ST04_ST05_READY","revision":current["revision"],
-          "prior_sha256":digest,"memory_sha256":current_hash,"report_sha256":ST04_REPORT,
+    if current!=next_memory:return "ST06_READBACK_UNVERIFIED"
+    write(run/"learning-activation.json",{"state":"ST06_READY","revision":current["revision"],
+          "prior_sha256":digest,"memory_sha256":current_hash,"report_sha256":ST06_REPORT,
           "matrix_entries":len(projection["matrix"]),"prompt_chars":len(prompt)})
-    return "ST04_ST05_READY"
+    return "ST06_READY"
 
 def learning_check():
     # Uses exact same functions as production, but never starts Chrome or AGY.
@@ -272,7 +279,7 @@ def learning_check():
     if before is not None and (installed,hash_value)!=before:return "ST03_REAL_MEMORY_CHANGED"
     write(run/"learning-check.json",{"state":"READY","revision":installed["revision"],"seed_report_sha256":SEED_REPORT,"memory_sha256":hash_value,
            "prompt_chars":len(prompt),"full_experience_chars":full_chars,"compact_experience_chars":compact_chars,"matrix_entries":len(projection["matrix"])})
-    return activate_st04(base,installed,hash_value)
+    return activate_st06(base,installed,hash_value)
 
 def final_result(records, nonce):
     results = [e["result"]["response"] for e in records
