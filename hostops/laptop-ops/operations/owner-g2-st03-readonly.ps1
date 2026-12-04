@@ -122,11 +122,11 @@ def audit_original(rows, inp):
 def metadata_readout(rows):
     obj=final_result(rows,request_id)
     obs=read(run/"result.json")
-    if not isinstance(obj,dict) or obj.get("title")!="Heart of the Beast" or obj.get("year")!=2026:return
+    if not isinstance(obj,dict) or obj.get("title")!="Thor: Love and Thunder" or obj.get("year")!=2022:return
     stripped=dict(obj)
     stripped.pop("learning",None)
     if stripped!=obs.get("model_final") or obs.get("request_id")!=request_id:return
-    target=re.compile(r"heart[\s._:-]+of[\s._-]+the[\s._-]+beast",re.I)
+    target=re.compile(r"thor[\s._:-]+love[\s._:-]+and[\s._:-]+thunder",re.I)
     private=re.compile(r"https?://|magnet:|www\.|[a-f0-9]{32,}|[A-Za-z]:\\|[/\\]|[\x00-\x1f]",re.I)
     keys={"release","title","name","resolution","size_mb","size","filesize","file_size","seeds","seed","seeders","leechers","peers","codec","quality","source","audio","language","languages","audio_language","audio_codec","video_codec","subtitles","subtitle","format","year","bitrate","type"}
     def clean(x):
@@ -174,7 +174,7 @@ def metadata_readout(rows):
         info=st.get("tool_info")
         if isinstance(info,dict) and "output" in info:scan(info["output"],i)
     metrics=obs.get("handoff_metrics",{})
-    report["handoff_metrics"]={k:integer(metrics.get(k)) for k in ("cli_elapsed_ms","cli_exit_to_handoff_ms","owner_handoff_ms")}
+    report["handoff_metrics"]={k:integer(metrics.get(k)) for k in ("pre_cli_ms","cli_elapsed_ms","cli_exit_to_handoff_ms","owner_handoff_ms")}
     report["play_disabled"]=metrics.get("play") is False
     report["auto_vietsub_disabled"]=metrics.get("auto_vietsub") is False
     report["owner_result"]=token(metrics.get("status"))
@@ -185,13 +185,21 @@ def metadata_readout(rows):
         digest=hashlib.sha256(json.dumps(sel,sort_keys=True,separators=(",",":")).encode("utf-8")).hexdigest()
         report["library_receipt_bound"]=(lib.get("schema")=="TTV-G2-LIBRARY-RECEIPT-V1" and lib.get("request_id")==request_id and lib.get("selection_digest")==digest and lib.get("status")=="LIBRARY_READY" and lib.get("play") is False and not lib.get("auto_vietsub",False) and sel.get("play") is False and sel.get("auto_vietsub") is False and sel.get("selection",{}).get("link")==c.get("magnet"))
     except (OSError,ValueError,TypeError,AttributeError):report["library_receipt_bound"]=False
+    try:
+        activation=read(run/"learning-activation.json")
+        prior=read(run/"learning-prior.json")
+        inp=read(run/"learning-input.json")
+        report["activation_verified"]=(activation.get("state")=="ST06_R2_READY" and activation.get("revision")==4 and prior.get("revision")==3 and inp.get("revision")==4 and prior["report"]["matrix"]==inp["report"]["matrix"] and hashlib.sha256((run/"learning-prior.json").read_bytes()).hexdigest()==activation.get("prior_sha256"))
+        report["projection_chars"]=len(json.dumps(compact_experience(inp),ensure_ascii=False,separators=(",",":")))
+        report["prior_projection_chars"]=len(json.dumps(compact_experience(prior),ensure_ascii=False,separators=(",",":")))
+    except (OSError,ValueError,KeyError,TypeError,AttributeError):report["activation_verified"]=False
     out["metadata_json"]=json.dumps(report,ensure_ascii=True,separators=(",",":"))
 
 def main():
     global request_id,run
     import datetime
-    lo=datetime.datetime.fromisoformat("2026-12-04T12:30:17+00:00").timestamp()
-    hi=datetime.datetime.fromisoformat("2026-12-04T12:33:22+00:00").timestamp()
+    lo=datetime.datetime.fromisoformat("2026-12-04T13:40:56+00:00").timestamp()
+    hi=datetime.datetime.fromisoformat("2026-12-04T13:43:02+00:00").timestamp()
     matches=[]
     for folder in base.glob("agy-movie-*"):
         m=re.fullmatch(r"agy-movie-([a-f0-9]{32})",folder.name)
@@ -204,7 +212,7 @@ def main():
             v=read(folder/"result.json")
             f=v.get("model_final",{})
             metrics=v.get("handoff_metrics",{})
-            if st.get("schema")=="TTV-ODYSSEY-STAGE-V1" and st.get("nonce")==rid and st.get("reason")=="E2_PLAY_LIBRARY_READY" and v.get("request_id")==rid and f.get("request_id")==rid and f.get("title")=="Heart of the Beast" and f.get("year")==2026 and v.get("learning",{}).get("revision")==3 and metrics.get("play") is False and metrics.get("auto_vietsub") is False and metrics.get("status")=="E2_PLAY_LIBRARY_READY":
+            if st.get("schema")=="TTV-ODYSSEY-STAGE-V1" and st.get("nonce")==rid and st.get("reason")=="E2_PLAY_LIBRARY_READY" and v.get("request_id")==rid and f.get("request_id")==rid and f.get("title")=="Thor: Love and Thunder" and f.get("year")==2022 and v.get("learning",{}).get("revision")==4 and metrics.get("play") is False and metrics.get("auto_vietsub") is False and metrics.get("status")=="E2_PLAY_LIBRARY_READY":
                 matches.append((rid,folder))
         except (OSError,ValueError,TypeError,AttributeError):continue
     if len(matches)!=1:
@@ -223,7 +231,7 @@ def main():
         elapsed=v.get("elapsed_seconds")
         if type(elapsed) in (float,int) and 0<=elapsed<600:out["elapsed_ms"]=round(elapsed*1000)
         final=v.get("model_final")
-        if isinstance(final,dict) and final.get("request_id")==request_id and final.get("title")=="Heart of the Beast" and final.get("year")==2026:
+        if isinstance(final,dict) and final.get("request_id")==request_id and final.get("title")=="Thor: Love and Thunder" and final.get("year")==2022:
             out["selection"]=token(final.get("status"))
             candidate=final.get("candidate")
             if isinstance(candidate,dict) and "magnet" in candidate:
@@ -278,7 +286,7 @@ def main():
             out["last_output_chars"]=len(v)
             out["output_records"]+=1
             out["eval_output_records"]+=int(name=="evaluate_script")
-            out["title_outputs"]+=int(bool(re.search(r"heart[\s._:-]+of[\s._-]+the[\s._-]+beast",v,re.I)))
+            out["title_outputs"]+=int(bool(re.search(r"thor[\s._:-]+love[\s._:-]+and[\s._:-]+thunder",v,re.I)))
             out["metadata_outputs"]+=int(bool(re.search(r"\b(?:seeds?|seeders?|resolution|size|1080p|2160p)\b|\b\d+(?:\.\d+)?\s*(?:GB|MB)\b",v,re.I)))
             out["empty_outputs"]+=int(not v.strip())
         phases.append(str(idx)+known.get(name,"X")+("O" if has else "R")+("D" if state=="DONE" else "X"))
@@ -325,7 +333,7 @@ def main():
     candidate=run/"learning-candidate.json"
     matrix=inp.get("report",{}).get("matrix")
     if isinstance(matrix,list):out["matrix_entries"]=len(matrix)
-    if candidate.is_file():
+    if candidate.is_file() and read(candidate).get("source_request")==request_id:
         new=read(candidate)
         out["output_revision"]=integer(new.get("revision"))
         if new.get("source_request")==request_id and current==new and out["output_revision"]==out["input_revision"]+1:
