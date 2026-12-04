@@ -9,9 +9,9 @@ $root=Join-Path $env:LOCALAPPDATA 'TorrentTVVietsub'
 $py=@'
 import pathlib,sys,json,re,hashlib
 root,spool=map(pathlib.Path,sys.argv[1:3])
-request_id="000000000000000000000001b8e38924"
+request_id=None
 base=root/"LaptopHostOps"
-run=base/("agy-movie-"+request_id)
+run=None
 out=dict(state="UNVERIFIED",stage="UNVERIFIED",selection="UNVERIFIED",site="UNVERIFIED",memory_input="UNVERIFIED",memory_update="UNVERIFIED",memory_binding="UNVERIFIED",prompt_binding="UNVERIFIED",model="UNVERIFIED",trace_records=-1,tool_records=-1,tool_calls=-1,eval_calls=-1,elapsed_ms=-1,input_revision=-1,current_revision=-1,output_revision=-1,resolution=-1,size_mb=-1,seeds=-1,matrix_entries=-1,matrix_changed=-1,terminal_records=-1,errors=-1,non_tool_records=-1,last_tool_record=-1,last_output_record=-1,stdout_bytes=-1,stderr_bytes=-1,challenge="UNVERIFIED",last_tool="UNVERIFIED",last_event="UNVERIFIED",last_step="UNVERIFIED",tool_sequence="UNVERIFIED",stderr_class="UNVERIFIED",last_tool_state="UNVERIFIED",tool_phases="UNVERIFIED",output_records=-1,eval_output_records=-1,request_only_records=-1,last_output_chars=-1,title_outputs=-1,metadata_outputs=-1,empty_outputs=-1,prompt_chars=-1,prior_prompt_chars=-1,time_fields=-1,original_binding="UNVERIFIED",learning_shape="UNVERIFIED",learning_reuse="UNVERIFIED",learning_omit_or_merge="UNVERIFIED",learning_matrix="UNVERIFIED",learning_uncertainties="UNVERIFIED",fault_tool="UNVERIFIED",fault_class="UNVERIFIED",original_keys=-1,learning_sections=-1,recognized_faults=-1,fault_record=-1,bluray_marker_outputs=-1,hc_marker_outputs=-1,spanish_marker_outputs=-1,large_size_marker_outputs=-1)
 def read(p):
     if p.is_symlink() or not p.is_file() or p.stat().st_size>8_000_000:raise ValueError("file")
@@ -122,11 +122,11 @@ def audit_original(rows, inp):
 def metadata_readout(rows):
     obj=final_result(rows,request_id)
     obs=read(run/"result.json")
-    if not isinstance(obj,dict) or obj.get("title")!="Iron Man 3" or obj.get("year")!=2013:return
+    if not isinstance(obj,dict) or obj.get("title")!="Heart of the Beast" or obj.get("year")!=2026:return
     stripped=dict(obj)
     stripped.pop("learning",None)
     if stripped!=obs.get("model_final") or obs.get("request_id")!=request_id:return
-    target=re.compile(r"iron[\s._:-]+man[\s._:-]+3",re.I)
+    target=re.compile(r"heart[\s._:-]+of[\s._-]+the[\s._-]+beast",re.I)
     private=re.compile(r"https?://|magnet:|www\.|[a-f0-9]{32,}|[A-Za-z]:\\|[/\\]|[\x00-\x1f]",re.I)
     keys={"release","title","name","resolution","size_mb","size","filesize","file_size","seeds","seed","seeders","leechers","peers","codec","quality","source","audio","language","languages","audio_language","audio_codec","video_codec","subtitles","subtitle","format","year","bitrate","type"}
     def clean(x):
@@ -173,9 +173,44 @@ def metadata_readout(rows):
         if not isinstance(st,dict):continue
         info=st.get("tool_info")
         if isinstance(info,dict) and "output" in info:scan(info["output"],i)
+    metrics=obs.get("handoff_metrics",{})
+    report["handoff_metrics"]={k:integer(metrics.get(k)) for k in ("cli_elapsed_ms","cli_exit_to_handoff_ms","owner_handoff_ms")}
+    report["play_disabled"]=metrics.get("play") is False
+    report["auto_vietsub_disabled"]=metrics.get("auto_vietsub") is False
+    report["owner_result"]=token(metrics.get("status"))
+    # Check the exact consumer receipt locally, never export private link or hash.
+    try:
+        lib=read(root/"OwnerBridge/inbox"/("g2-"+request_id+".library.json"))
+        sel=read(root/"OwnerBridge/inbox"/("g2-"+request_id+".selected.json"))
+        digest=hashlib.sha256(json.dumps(sel,sort_keys=True,separators=(",",":")).encode("utf-8")).hexdigest()
+        report["library_receipt_bound"]=(lib.get("schema")=="TTV-G2-LIBRARY-RECEIPT-V1" and lib.get("request_id")==request_id and lib.get("selection_digest")==digest and lib.get("status")=="LIBRARY_READY" and lib.get("play") is False and not lib.get("auto_vietsub",False) and sel.get("play") is False and sel.get("auto_vietsub") is False and sel.get("selection",{}).get("link")==c.get("magnet"))
+    except (OSError,ValueError,TypeError,AttributeError):report["library_receipt_bound"]=False
     out["metadata_json"]=json.dumps(report,ensure_ascii=True,separators=(",",":"))
 
 def main():
+    global request_id,run
+    import datetime
+    lo=datetime.datetime.fromisoformat("2026-12-04T12:30:17+00:00").timestamp()
+    hi=datetime.datetime.fromisoformat("2026-12-04T12:33:22+00:00").timestamp()
+    matches=[]
+    for folder in base.glob("agy-movie-*"):
+        m=re.fullmatch(r"agy-movie-([a-f0-9]{32})",folder.name)
+        if m is None or folder.is_symlink():continue
+        rid=m.group(1)
+        receipt=spool/"Receipts"/("odyssey-stage-"+rid+".json")
+        try:
+            if not lo<=receipt.stat().st_mtime<=hi:continue
+            st=read(receipt)
+            v=read(folder/"result.json")
+            f=v.get("model_final",{})
+            metrics=v.get("handoff_metrics",{})
+            if st.get("schema")=="TTV-ODYSSEY-STAGE-V1" and st.get("nonce")==rid and st.get("reason")=="E2_PLAY_LIBRARY_READY" and v.get("request_id")==rid and f.get("request_id")==rid and f.get("title")=="Heart of the Beast" and f.get("year")==2026 and v.get("learning",{}).get("revision")==3 and metrics.get("play") is False and metrics.get("auto_vietsub") is False and metrics.get("status")=="E2_PLAY_LIBRARY_READY":
+                matches.append((rid,folder))
+        except (OSError,ValueError,TypeError,AttributeError):continue
+    if len(matches)!=1:
+        out["state"]="TRIAL_NOT_UNIQUE" if matches else "TRIAL_NOT_FOUND"
+        return
+    request_id,run=matches[0]
     stage=read(spool/"Receipts"/("odyssey-stage-"+request_id+".json"))
     if stage.get("schema")!="TTV-ODYSSEY-STAGE-V1" or stage.get("nonce")!=request_id:return
     out["stage"]=token(stage.get("reason"))
@@ -188,10 +223,10 @@ def main():
         elapsed=v.get("elapsed_seconds")
         if type(elapsed) in (float,int) and 0<=elapsed<600:out["elapsed_ms"]=round(elapsed*1000)
         final=v.get("model_final")
-        if isinstance(final,dict) and final.get("request_id")==request_id and final.get("title")=="Iron Man 3" and final.get("year")==2013:
+        if isinstance(final,dict) and final.get("request_id")==request_id and final.get("title")=="Heart of the Beast" and final.get("year")==2026:
             out["selection"]=token(final.get("status"))
             candidate=final.get("candidate")
-            if isinstance(candidate,dict) and "magnet" not in candidate:
+            if isinstance(candidate,dict) and "magnet" in candidate:
                 for k in ("resolution","size_mb","seeds"):out[k]=integer(candidate.get(k))
         l=v.get("learning",{})
         out["memory_input"]=token(l.get("input"))
@@ -243,7 +278,7 @@ def main():
             out["last_output_chars"]=len(v)
             out["output_records"]+=1
             out["eval_output_records"]+=int(name=="evaluate_script")
-            out["title_outputs"]+=int(bool(re.search(r"iron[\s._:-]+man[\s._:-]+3",v,re.I)))
+            out["title_outputs"]+=int(bool(re.search(r"heart[\s._:-]+of[\s._-]+the[\s._-]+beast",v,re.I)))
             out["metadata_outputs"]+=int(bool(re.search(r"\b(?:seeds?|seeders?|resolution|size|1080p|2160p)\b|\b\d+(?:\.\d+)?\s*(?:GB|MB)\b",v,re.I)))
             out["empty_outputs"]+=int(not v.strip())
         phases.append(str(idx)+known.get(name,"X")+("O" if has else "R")+("D" if state=="DONE" else "X"))
