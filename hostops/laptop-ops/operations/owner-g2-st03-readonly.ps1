@@ -9,7 +9,7 @@ $root=Join-Path $env:LOCALAPPDATA 'TorrentTVVietsub'
 $py=@'
 import pathlib,sys,json,re,hashlib
 root,spool=map(pathlib.Path,sys.argv[1:3])
-request_id="000000000000000000000001b8d6ce55"
+request_id="000000000000000000000001b8db54a8"
 base=root/"LaptopHostOps"
 run=base/("agy-movie-"+request_id)
 out=dict(state="UNVERIFIED",stage="UNVERIFIED",selection="UNVERIFIED",site="UNVERIFIED",memory_input="UNVERIFIED",memory_update="UNVERIFIED",memory_binding="UNVERIFIED",prompt_binding="UNVERIFIED",model="UNVERIFIED",trace_records=-1,tool_records=-1,tool_calls=-1,eval_calls=-1,elapsed_ms=-1,input_revision=-1,current_revision=-1,output_revision=-1,resolution=-1,size_mb=-1,seeds=-1,matrix_entries=-1,matrix_changed=-1,terminal_records=-1,errors=-1,non_tool_records=-1,last_tool_record=-1,last_output_record=-1,stdout_bytes=-1,stderr_bytes=-1,challenge="UNVERIFIED",last_tool="UNVERIFIED",last_event="UNVERIFIED",last_step="UNVERIFIED",tool_sequence="UNVERIFIED",stderr_class="UNVERIFIED",last_tool_state="UNVERIFIED",tool_phases="UNVERIFIED",output_records=-1,eval_output_records=-1,request_only_records=-1,last_output_chars=-1,title_outputs=-1,metadata_outputs=-1,empty_outputs=-1,prompt_chars=-1,prior_prompt_chars=-1,time_fields=-1,original_binding="UNVERIFIED",learning_shape="UNVERIFIED",learning_reuse="UNVERIFIED",learning_omit_or_merge="UNVERIFIED",learning_matrix="UNVERIFIED",learning_uncertainties="UNVERIFIED",fault_tool="UNVERIFIED",fault_class="UNVERIFIED",original_keys=-1,learning_sections=-1,recognized_faults=-1,fault_record=-1,bluray_marker_outputs=-1,hc_marker_outputs=-1,spanish_marker_outputs=-1,large_size_marker_outputs=-1)
@@ -122,11 +122,11 @@ def audit_original(rows, inp):
 def metadata_readout(rows):
     obj=final_result(rows,request_id)
     obs=read(run/"result.json")
-    if not isinstance(obj,dict) or obj.get("title")!="Heart of the Beast" or obj.get("year")!=2026:return
+    if not isinstance(obj,dict) or obj.get("title")!="Thor: Love and Thunder" or obj.get("year")!=2022:return
     stripped=dict(obj)
     stripped.pop("learning",None)
     if stripped!=obs.get("model_final") or obs.get("request_id")!=request_id:return
-    target=re.compile(r"heart[\s._-]+of[\s._-]+the[\s._-]+beast",re.I)
+    target=re.compile(r"thor[\s._:-]+love[\s._-]+and[\s._-]+thunder",re.I)
     private=re.compile(r"https?://|magnet:|www\.|[a-f0-9]{32,}|[A-Za-z]:\\|[/\\]|[\x00-\x1f]",re.I)
     keys={"release","title","name","resolution","size_mb","size","filesize","file_size","seeds","seed","seeders","leechers","peers","codec","quality","source","audio","language","languages","audio_language","audio_codec","video_codec","subtitles","subtitle","format","year","bitrate","type"}
     def clean(x):
@@ -188,7 +188,7 @@ def main():
         elapsed=v.get("elapsed_seconds")
         if type(elapsed) in (float,int) and 0<=elapsed<600:out["elapsed_ms"]=round(elapsed*1000)
         final=v.get("model_final")
-        if isinstance(final,dict) and final.get("request_id")==request_id and final.get("title")=="Heart of the Beast" and final.get("year")==2026:
+        if isinstance(final,dict) and final.get("request_id")==request_id and final.get("title")=="Thor: Love and Thunder" and final.get("year")==2022:
             out["selection"]=token(final.get("status"))
             candidate=final.get("candidate")
             if isinstance(candidate,dict) and "magnet" not in candidate:
@@ -243,7 +243,7 @@ def main():
             out["last_output_chars"]=len(v)
             out["output_records"]+=1
             out["eval_output_records"]+=int(name=="evaluate_script")
-            out["title_outputs"]+=int(bool(re.search(r"heart of the beast",v,re.I)))
+            out["title_outputs"]+=int(bool(re.search(r"thor[\s._:-]+love[\s._-]+and[\s._-]+thunder",v,re.I)))
             out["metadata_outputs"]+=int(bool(re.search(r"\b(?:seeds?|seeders?|resolution|size|1080p|2160p)\b|\b\d+(?:\.\d+)?\s*(?:GB|MB)\b",v,re.I)))
             out["empty_outputs"]+=int(not v.strip())
         phases.append(str(idx)+known.get(name,"X")+("O" if has else "R")+("D" if state=="DONE" else "X"))
@@ -280,7 +280,7 @@ def main():
     if out["memory_input"]=="UNVERIFIED":out["memory_input"]="INPUT_FILE_PRESENT"
     prompt=(run/"prompt.txt").read_text(encoding="utf-8-sig")
     out["prompt_chars"]=len(prompt)
-    try:out["prior_prompt_chars"]=len((base/"agy-movie-000000000000000000000001b8cc7817/prompt.txt").read_text(encoding="utf-8-sig"))
+    try:out["prior_prompt_chars"]=len((base/"agy-movie-000000000000000000000001b8d6ce55/prompt.txt").read_text(encoding="utf-8-sig"))
     except OSError:pass
     if (inp.get("schema")=="TTV-G2-LEARNING-V1" and inp.get("revision")==out["input_revision"]
             and json.dumps(compact_experience(inp),ensure_ascii=False,separators=(",",":")) in prompt):
