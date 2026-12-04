@@ -1,9 +1,11 @@
 {
   "schema": "TTV-LAPTOP-HOSTOPS-OPERATION-V1",
-  "operation": "owner-g2-st04-retrospective",
-  "category": "diagnostics",
+  "operation": "owner-agy-movie",
+  "category": "owner-maintenance",
   "risk": "ROUTINE",
-  "script_path": "hostops/laptop-ops/operations/owner-g2-st04-retrospective.ps1",
-  "script_sha256": "9203e4c972d5150d2fbbfd28ae7f1aab1abcdff9fdaab5ddb3db0c9f983fb32d",
-  "arguments": []
+  "script_path": "hostops/laptop-ops/operations/owner-agy-movie.ps1",
+  "script_sha256": "4877346531058947d2a1b1ee0f08ba3452202df4a88f6cb19265cf965f72da49",
+  "arguments": [
+    "-HandoffCheck"
+  ]
 }

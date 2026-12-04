@@ -127,8 +127,8 @@ def save_learning(path, expected, value):
         if temp.exists():temp.unlink()
 
 LEARNING_MISSING=object()
-ST06_TRACE="38737374f5ffd2194d3ce0e11e717e1e9fd376ae1ad93d0cb494e7ce49faaf0b"
-ST06_REPORT="67fb29269674c92c1cc8253e7901216a44b6181b24b567cae9d7137d9bae2819"
+ST06_TRACE="ba6f065faf726dcfa81cb6f2cf5066bd6661864fa16335cecaef386801458bfc"
+ST06_REPORT="9e53be94e2532bd779e70281ee2fa46fea61a1def901d8c0585f048f825368dc"
 
 def split_learning(final):
     if not isinstance(final,dict):return final,None
@@ -188,22 +188,27 @@ def activate_st06(base, previous, digest):
     if len(matches)!=1:return "ST06_CANDIDATE_UNVERIFIED"
     request_id,value,lessons=matches[0]
     path=base/"movie-learning.json"
-    if previous["source_request"]==request_id and previous["revision"]==3:
-        return "ST06_ALREADY_READY"
-    if previous["revision"]!=2 or value.get("base_revision")!=2 or value.get("base_memory_sha256")!=digest:
+    if previous["source_request"]==request_id and previous["revision"]==4:
+        return "ST06_R2_ALREADY_READY"
+    if previous["revision"]!=3 or value.get("base_revision")!=3 or value.get("base_memory_sha256")!=digest:
         return "ST06_BASE_MEMORY_DRIFT"
     if lessons["matrix"]!=previous["report"]["matrix"]:
         return "ST06_MATRIX_DRIFT"
-    # Preserve every existing lesson; append only the three reviewed operational additions.
+    # Compact operational experience per reviewed Neon report; retain full prior bytes and report.
     merged={k:list(previous["report"][k]) for k in LEARNING_KEYS}
-    merged["reuse"].append(lessons["reuse"][2])
-    merged["omit_or_merge"].extend(lessons["omit_or_merge"][1:])
+    merged["reuse"]=["Mọi thao tác theo trang truyền pageId số nguyên đã xác nhận; xác định lại khi đổi trang.",
+                     "Chỉ trả các trường cần thiết; ưu tiên kết quả hợp lệ, dựa trên quan sát hiện tại."]
+    merged["omit_or_merge"]=["Gộp lượt đọc trùng lặp khi đủ bằng chứng ràng buộc đúng yêu cầu; không bỏ xác minh cần thiết.",
+                             "Kết thúc ngay khi đủ dữ liệu hợp lệ; không gọi model hoặc bàn giao lặp."]
+    merged["uncertainties"]=list(lessons["uncertainties"])
     if not valid_learning(merged):return "ST06_DELTA_BOUNDS"
-    next_memory={"schema":"TTV-G2-LEARNING-V1","model":MODEL,"revision":3,"source_request":request_id,"report":merged}
+    next_memory={"schema":"TTV-G2-LEARNING-V1","model":MODEL,"revision":4,"source_request":request_id,"report":merged}
     projection=compact_experience(next_memory)
     prompt=selection_prompt({"title":"Offline fixture","year":None,"play":True},nonce,next_memory)
     if projection["matrix"]!=previous["report"]["matrix"] or json.dumps(projection,ensure_ascii=False,separators=(",",":")) not in prompt:
         return "ST06_NEW_PROMPT_UNVERIFIED"
+    old_projection=compact_experience(previous)
+    if len(canonical(projection))>=len(canonical(old_projection)):return "ST06_R2_COMPACTION_MISSING"
     # Retain exact prior bytes before replacing active experience with the reviewed model output.
     raw=path.read_bytes()
     if hashlib.sha256(raw).hexdigest()!=digest:return "ST06_BASE_MEMORY_DRIFT"
@@ -217,10 +222,10 @@ def activate_st06(base, previous, digest):
     if not save_learning(path,digest,next_memory):return "ST06_ACTIVATION_UNVERIFIED"
     current,current_hash=read_memory(path)
     if current!=next_memory:return "ST06_READBACK_UNVERIFIED"
-    write(run/"learning-activation.json",{"state":"ST06_READY","revision":current["revision"],
+    write(run/"learning-activation.json",{"state":"ST06_R2_READY","revision":current["revision"],
           "prior_sha256":digest,"memory_sha256":current_hash,"report_sha256":ST06_REPORT,
           "matrix_entries":len(projection["matrix"]),"prompt_chars":len(prompt)})
-    return "ST06_READY"
+    return "ST06_R2_READY"
 
 def learning_check():
     # Uses exact same functions as production, but never starts Chrome or AGY.
@@ -559,6 +564,7 @@ def handoff_play_result(request, observation, nonce, private_root, handoff, *, l
 
 
 def main():
+    task_started=time.monotonic()
     # Existing metadata-only CHECK remains isolated from the PLAY branch.
     if mode=="LEARNING_CHECK":
         try:return learning_check()
@@ -573,7 +579,12 @@ def main():
         request = movie_request(f.read_text(encoding="utf-8-sig"),nonce,source_commit,allow_play=(mode=="REQUEST_MOVIE"))
     elif mode=="HANDOFF_CHECK":
         # Human-approved single ST06 trial; same live discovery, no TV launch.
-        request={"title":"Heart of the Beast","year":2026,"play":True}
+        request={"title":"Thor: Love and Thunder","year":2022,"play":True}
+        base=root/"LaptopHostOps"
+        memory,digest,state=load_learning(base)
+        if state!="MEMORY_LOADED" or memory is None:return "ST06_R2_MEMORY_UNAVAILABLE"
+        activation=activate_st06(base,memory,digest)
+        if activation not in ("ST06_R2_READY","ST06_R2_ALREADY_READY"):return activation
     elif mode != "SMOKE":
         return "E1_PRODUCTION_INGRESS_NOT_ENABLED"
     sys.path.insert(0, str(root / "OwnerBridge/app/poc/p2-sub-discovery"))
@@ -628,8 +639,8 @@ def main():
         memory, memory_digest, memory_state = None,None,"NOT_USED"
         if request is not None:
             memory,memory_digest,memory_state=load_learning(root/"LaptopHostOps")
-            if mode=="HANDOFF_CHECK" and (memory_state!="MEMORY_LOADED" or memory["revision"]!=3):
-                return "ST06_REV3_NOT_LOADED"
+            if mode=="HANDOFF_CHECK" and (memory_state!="MEMORY_LOADED" or memory["revision"]!=4):
+                return "ST06_REV4_NOT_LOADED"
             if memory is not None:write(run/"learning-input.json",memory)
             prompt = selection_prompt(request,nonce,memory)
         (run/"prompt.txt").write_text(prompt,encoding="utf-8")
@@ -693,7 +704,7 @@ def main():
                     handoff_started=time.monotonic()
                     result=handoff_play_result(request,observation,nonce,root/"OwnerBridge/inbox",publish_observed_magnet,launch=(mode!="HANDOFF_CHECK"))
                     if mode=="HANDOFF_CHECK":
-                        observation["handoff_metrics"]={"cli_elapsed_ms":round((cli_completed-start)*1000),"cli_exit_to_handoff_ms":round((handoff_started-cli_completed)*1000),"owner_handoff_ms":round((time.monotonic()-handoff_started)*1000),"play":False,"auto_vietsub":False,"status":result}
+                        observation["handoff_metrics"]={"pre_cli_ms":round((start-task_started)*1000),"cli_elapsed_ms":round((cli_completed-start)*1000),"cli_exit_to_handoff_ms":round((handoff_started-cli_completed)*1000),"owner_handoff_ms":round((time.monotonic()-handoff_started)*1000),"play":False,"auto_vietsub":False,"status":result}
                         write(run/"result.json",observation)
                     return result
                 except HandoffHold as exc:
