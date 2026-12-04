@@ -120,70 +120,83 @@ def audit_original(rows, inp):
 
 
 def metadata_readout(rows):
-    import os
-    # Only exact retained trial and locally installed package declaration. Never execute MCP or visit a page.
+    import os,datetime
     raw=(run/"agy-stdout.jsonl").read_bytes()
     if hashlib.sha256(raw).hexdigest()!="22574fa476698aa4c496ab01013426933f575371b6313e86a281659708017bd6":return
-    report={"trace_binding":True,"calls":[],"error_message":"UNVERIFIED","schema_status":"NOT_FOUND","schema_snippets":[]}
-    for i in (7,8,9,10,12,13,21,22):
-        if i>len(rows):continue
-        st=rows[i-1].get("step_update",{})
-        info=st.get("tool_info",{})
-        if not isinstance(info,dict):continue
-        params=info.get("parameters",{})
-        if not isinstance(params,dict):continue
-        args=params.get("Arguments",params.get("arguments",{}))
-        if isinstance(args,str):
-            try:args=json.loads(args)
-            except ValueError:args={}
-        if not isinstance(args,dict):args={}
-        report["calls"].append({"record":i,"tool":params.get("ToolName") if params.get("ToolName") in ("select_page","navigate_page") else "OTHER","arg_types":{k:type(args[k]).__name__ for k in ("pageId","type","url","timeout","ignoreCache") if k in args},"error":bool(info.get("error") or st.get("error"))})
-        if i==10:
-            error=info.get("error") or st.get("error")
-            msg=error.get("message","") if isinstance(error,dict) else str(error or "")
-            # Preserve literal schema diagnostic only when safe; redact private URLs/paths and long identifiers.
-            msg=re.sub(r"https?://[^\s\"<>]+|magnet:[^\s\"<>]+|[A-Za-z]:\\[^\r\n\"<>]+|[a-fA-F0-9]{32,}","[REDACTED]",str(msg),flags=re.I)
-            msg=" ".join(msg.split())
-            if msg and len(msg)<=700 and not re.search(r"https?://|magnet:|[A-Za-z]:\\|[a-fA-F0-9]{32,}",msg,re.I):
-                report["error_message"]=msg
-    # Installed package is pinned in the retained session config. Cache inspection is read-only.
-    cfg=read(run/".agents/mcp_config.json")
-    args=cfg.get("mcpServers",{}).get("ttv-browser",{}).get("args",[])
-    report["package_pin"]="1.14.0" if "chrome-devtools-mcp@1.14.0" in args else "UNVERIFIED"
-    roots=[]
-    for rawpath in (os.environ.get("npm_config_cache"),str(pathlib.Path(os.environ.get("LOCALAPPDATA",""))/"npm-cache"),str(pathlib.Path.home()/".npm")):
-        if rawpath:
-            p=pathlib.Path(rawpath)/"_npx"
-            if p.is_absolute() and p.is_dir() and p not in roots:roots.append(p)
-    sources=[]
-    for cache in roots:
-        for folder in list(cache.iterdir())[:300]:
-            pkg=folder/"node_modules/chrome-devtools-mcp"
-            try:
-                if read(pkg/"package.json").get("version")!="1.14.0":continue
-                for f in (pkg/"build/src/tools/navigation.js",pkg/"build/src/tools/navigation.ts",pkg/"build/tools/navigation.js",pkg/"src/tools/navigation.ts"):
-                    if f.is_file() and not f.is_symlink() and f.stat().st_size<500000:
-                        sources.append(f.read_text(encoding="utf-8"))
-            except (OSError,ValueError,AttributeError):continue
-    unique=list(dict.fromkeys(sources))
-    if len(unique)==1:
-        code=unique[0]
-        report["schema_status"]="LOCAL_PINNED_SOURCE"
-        report["schema_source_sha256"]=hashlib.sha256(code.encode("utf-8")).hexdigest()
-        for m in re.finditer(r"navigate_page",code):
-            part=code[max(0,m.start()-120):m.start()+4500]
-            # Return only schema declarations, not navigation logic.
-            lines=[]
-            for line in part.splitlines():
-                line=line.strip()
-                if re.search(r"^(?:pageId|type|url|timeout|ignoreCache|schema|inputSchema)\s*:",line) or re.search(r"^name:\s*['\"]navigate_page",line):
-                    if len(line)<=250 and not re.search(r"https?://|magnet:|[A-Za-z]:\\",line):lines.append(line)
-            if lines:
-                report["schema_snippets"]=list(dict.fromkeys(lines))[:12]
+    report={"trace_binding":True,"stdout_record_count":len(rows),"transcript_status":"SESSION_ID_NOT_OBSERVED"}
+    sizes=[]
+    for e in rows:
+        info=e.get("step_update",{}).get("tool_info",{})
+        if not isinstance(info,dict) or "output" not in info:continue
+        v=info["output"]
+        if v is None:continue
+        value=v if isinstance(v,str) else json.dumps(v,ensure_ascii=False,separators=(",",":"))
+        sizes.append(len(value.encode("utf-8")))
+    report["stdout_output_sizes"]={"count":len(sizes),"sum_utf8_bytes":sum(sizes),"max_utf8_bytes":max(sizes,default=0),"over_8800_count":sum(n>8800 for n in sizes)}
+    # Only use explicit session identity from this exact retained init event.
+    ids=set()
+    def extract(obj,depth=0):
+        if depth>5 or not isinstance(obj,dict):return
+        for k,v in obj.items():
+            if k in ("session_id","sessionId","conversation_id","conversationId","trajectory_id","trajectoryId") and isinstance(v,str) and re.fullmatch(r"(?:[0-9a-fA-F]{32}|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})",v):
+                ids.add(v)
+            elif isinstance(v,dict):extract(v,depth+1)
+    for e in rows:
+        if e.get("event")=="init":extract(e)
+    report["explicit_session_ids_count"]=len(ids)
+    if len(ids)!=1:
+        if ids:report["transcript_status"]="AMBIGUOUS_SESSION_ID"
+        out["metadata_json"]=json.dumps(report,separators=(",",":"))
+        return
+    sid=next(iter(ids))
+    homes=[pathlib.Path.home()/".gemini"]
+    if os.environ.get("GEMINI_HOME"):
+        p=pathlib.Path(os.environ["GEMINI_HOME"])
+        if p.is_absolute() and p not in homes:homes.append(p)
+    candidates=[]
+    for home in homes:
+        folder=home/"antigravity-cli/brain"/sid
+        if not folder.is_dir() or folder.is_symlink():continue
+        for name in ("transcript_full.jsonl","transcript.jsonl"):
+            p=folder/name
+            if p.is_file() and not p.is_symlink():
+                if p.stat().st_size<=32000000:candidates.append(p)
                 break
-    elif len(unique)>1:report["schema_status"]="AMBIGUOUS_LOCAL_SOURCE"
-    report["schema_page_id_declaration_observed"]=any("pageId" in x for x in report["schema_snippets"])
-    out["metadata_json"]=json.dumps(report,ensure_ascii=True,separators=(",",":"))
+    if len(candidates)!=1:
+        report["transcript_status"]="NOT_FOUND" if not candidates else "AMBIGUOUS_TRANSCRIPT"
+        out["metadata_json"]=json.dumps(report,separators=(",",":"))
+        return
+    p=candidates[0]
+    data=p.read_bytes()
+    if request_id.encode("ascii") not in data:
+        report["transcript_status"]="REQUEST_BINDING_NOT_OBSERVED"
+        out["metadata_json"]=json.dumps(report,separators=(",",":"))
+        return
+    steps=[]
+    malformed=0
+    for line in data.decode("utf-8-sig").splitlines():
+        if not line.strip():continue
+        try:
+            obj=json.loads(line)
+            if isinstance(obj,dict):steps.append(obj)
+            else:malformed+=1
+        except ValueError:malformed+=1
+    planners=[e for e in steps if e.get("type")=="PLANNER_RESPONSE"]
+    stamps=[]
+    for e in steps:
+        v=e.get("created_at")
+        if isinstance(v,str):
+            try:
+                d=datetime.datetime.fromisoformat(v.replace("Z","+00:00"))
+                if d.tzinfo is not None:stamps.append(d.timestamp())
+            except ValueError:pass
+    usage={}
+    for k in ("input_tokens","cache_read_tokens","output_tokens"):
+        vals=[e[k] for e in planners if type(e.get(k)) is int and e[k]>=0]
+        usage[k]={"observations":len(vals),"total":sum(vals)}
+    report.update(transcript_status="BOUND",transcript_kind=p.name,transcript_records=len(steps),malformed_records=malformed,planner_response_count=len(planners),timestamp_count=len(stamps),timestamp_span_ms=round((max(stamps)-min(stamps))*1000) if len(stamps)>1 else None,planner_token_fields=usage,neon_low_observed=any(e.get("model")=="gemini-4-neon-low" for e in planners))
+    # Timestamps are record creation times; never label gaps TTFT or actual tool execution.
+    out["metadata_json"]=json.dumps(report,separators=(",",":"))
 
 def main():
     global request_id,run
