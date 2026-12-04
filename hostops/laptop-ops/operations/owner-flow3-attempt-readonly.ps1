@@ -52,24 +52,60 @@ def main():
     fp=next(iter(fps))
     job=root/"subtitle-trials"/".native-v13"/fp
     if job.is_symlink():return "W_NATIVE_UNBOUND"
-    status="".join(k+str(min(9,sum(p.suffix==s for p,_ in events))) for s,k in ((".json","P"),(".done","D"),(".blocked","B"),(".review","R")))
-    term="N"
-    reason=""
-    if exists(job/"terminal.json"):
-        q=read(job/"terminal.json",4096)
-        term={"PRE_PROVIDER_BLOCKED":"PRE","ACCESS_BLOCKED":"ACCESS","NO_SOURCE":"NO","SOURCE_REJECTED":"REJECT","RESULT_UNKNOWN_REVIEW_REQUIRED":"UNKNOWN"}.get(q.get("status"),"OTHER")
-        if flag(job/"terminal.json")==2:term="OLD"
-        v=q.get("reason")
-        if isinstance(v,str) and re.fullmatch("AGY_EN_[A-Z0-9_]{1,40}",v):reason="_R"+v.removeprefix("AGY_EN_")
-    code="W_E"+status+"_P"+str(flag(job/"provider.started.json"))+"_A"+str(flag(job/"download.bin"))+"_E"+str(flag(job/"evidence.json"))+"_V"+str(flag(job/"verified.json"))+"_T"+term+"_G1C"+timing(job/"cli-timing.json","cli_ms")
-    if len(code+reason)<=88:code+=reason
-    return code
+    if flag(job/"verified.json")!=1 or flag(job/"provider.started.json")!=1 or flag(job/"agy-stdout.jsonl")!=1:return "W_AF6_G1_UNBOUND"
+    def summarize(run,expected):
+        if timing(run/"cli-timing.json","cli_ms")!=expected:raise ValueError()
+        p=run/"agy-stdout.jsonl"
+        if p.is_symlink() or not p.is_file() or not 0<p.stat().st_size<=16*1024*1024:raise ValueError()
+        tools=("list_pages","select_page","navigate_page","take_snapshot","click","fill","press_key","wait_for","evaluate_script")
+        counts=[0]*len(tools)
+        records=bad=errs=stamps=total=maxout=unknown=0
+        for line in p.read_text(encoding="utf-8-sig",errors="strict").splitlines():
+            if not line.strip():continue
+            try:q=json.loads(line)
+            except ValueError:bad+=1;continue
+            if not isinstance(q,dict):bad+=1;continue
+            records+=1
+            step=q.get("step_update")
+            step=step if isinstance(step,dict) else {}
+            info=step.get("tool_info")
+            info=info if isinstance(info,dict) else {}
+            if any(any(k in d for k in ("timestamp","created_at","createdAt","time","elapsed_ms","duration_ms")) for d in (q,step,info)):stamps+=1
+            if step.get("tool_name")!="call_mcp_tool" or not ("output" in info or "error" in info):continue
+            params=info.get("parameters")
+            params=params if isinstance(params,dict) else {}
+            n=params.get("ToolName")
+            if n not in tools:unknown+=1;continue
+            counts[tools.index(n)]+=1
+            if info.get("error"):errs+=1
+            v=info.get("output","")
+            size=len((v if isinstance(v,str) else json.dumps(v,ensure_ascii=False,separators=(",",":"))).encode("utf-8"))
+            total+=size;maxout=max(maxout,size)
+        phases=[timing(run/"cli-timing.json",k) for k in ("pre_cli_ms","cli_ms","parse_ms","artifact_observation_ms","learning_ms","owner_handoff_ms","total_observed_ms")]
+        prompt=run/"prompt.txt"
+        pb=prompt.stat().st_size if exists(prompt) else 0
+        return "_".join(map(str,[records,bad,errs,stamps,total,maxout,unknown,pb,*counts,*phases]))
+    return "W_AF6_COMPLETE|"+summarize(job,"160813")+"|"+summarize(g2,"126254")
 try:print(main())
 except Exception:print("W_READ_UNAVAILABLE")
 '@
 $lines=@(& py -3 -I -B -c $py $root $spool 2>$null)
 $code='W_READ_UNAVAILABLE'
-if($LASTEXITCODE -eq 0 -and $lines.Count -eq 1 -and [string]$lines[0] -cmatch '^W_[A-Z0-9_]{3,86}$'){$code=[string]$lines[0]}
 $doc=@{schema='TTV-ODYSSEY-STAGE-V1';nonce=$rq.nonce;reason=$code}
+if($LASTEXITCODE -eq 0 -and $lines.Count -eq 1){
+    $parts=([string]$lines[0]).Split('|')
+    if($parts.Count -eq 3 -and $parts[0] -ceq 'W_AF6_COMPLETE' -and $parts[1] -cmatch '^[0-9X]{1,10}(_[0-9X]{1,10}){23}
+[IO.File]::WriteAllText((Join-Path $spool ('Receipts\odyssey-stage-'+$rq.nonce+'.json')),($doc|ConvertTo-Json -Compress),[Text.UTF8Encoding]::new($false))
+Write-Output $code
+ -and $parts[2] -cmatch '^[0-9X]{1,10}(_[0-9X]{1,10}){23}
+[IO.File]::WriteAllText((Join-Path $spool ('Receipts\odyssey-stage-'+$rq.nonce+'.json')),($doc|ConvertTo-Json -Compress),[Text.UTF8Encoding]::new($false))
+Write-Output $code
+){
+        $code=$parts[0];$doc.reason=$code;$doc.g1=$parts[1];$doc.g2=$parts[2]
+    }elseif($parts.Count -eq 1 -and $parts[0] -cmatch '^W_[A-Z0-9_]{3,86}
+[IO.File]::WriteAllText((Join-Path $spool ('Receipts\odyssey-stage-'+$rq.nonce+'.json')),($doc|ConvertTo-Json -Compress),[Text.UTF8Encoding]::new($false))
+Write-Output $code
+){$code=$parts[0];$doc.reason=$code}
+}
 [IO.File]::WriteAllText((Join-Path $spool ('Receipts\odyssey-stage-'+$rq.nonce+'.json')),($doc|ConvertTo-Json -Compress),[Text.UTF8Encoding]::new($false))
 Write-Output $code
