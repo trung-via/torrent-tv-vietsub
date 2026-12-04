@@ -439,6 +439,10 @@ class NativeProducerTests(unittest.TestCase):
                 pending = root/".native-v13/browser.pending"
                 self.assertEqual(pending.exists(), ambiguous)
                 self.assertEqual((_job(root,MEDIA)/"no-source-observation.json").is_file(), not ambiguous)
+                timing=json.loads((_job(root,MEDIA)/"cli-timing.json").read_text())
+                self.assertEqual(timing["schema"],"TTV-CLI-PHASE-TIMING-V1")
+                for field in ("pre_cli_ms","cli_ms","total_observed_ms"):
+                    self.assertGreaterEqual(timing[field],0)
                 b = replace(MEDIA,file_index=3)
                 if ambiguous:
                     with self.assertRaises(AgyEnglishUnavailable):
