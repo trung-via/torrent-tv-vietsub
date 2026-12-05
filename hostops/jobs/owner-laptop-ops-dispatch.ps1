@@ -1677,6 +1677,20 @@ for ($i=0; $i -lt $waitSeconds; $i++) {
         if($v.media_http_requests -ne 0 -or $v.tv_publish -ne 0 -or $v.film_complete -ne 0 -or $v.total_translated -gt 200 -or $v.new_provider_success_batches -gt 3 -or $v.committed_batches -gt 3){throw 'EF_R04_BUDGET_INVALID'}
         foreach($k in ($strings+$nums)){Write-Output ('HOSTOPS_EF_R04C_'+$k.ToUpperInvariant()+'='+$v.$k)}
     }
+    if ($receipt.operation -ceq 'owner-ef-r04d-offline') {
+        $f=Join-Path $outbox ('ef-r04d-'+$nonce+'.json')
+        $item=Get-Item -LiteralPath $f -Force -ErrorAction Stop
+        if($item.Length -le 0 -or $item.Length -gt 4096 -or ($item.Attributes -band [IO.FileAttributes]::ReparsePoint)){throw 'EF_R04_SUMMARY_INVALID'}
+        $v=Get-Content -LiteralPath $f -Raw|ConvertFrom-Json
+        $strings=@('state','qa_status')
+        $nums=@('checkpoint_count','forbidden_calls','replayed_batches','replayed_segments','replay_50_ms','replay_120_ms','replay_200_ms','replay_ms','recovered_cues','merged_bytes_match','live_50_ms','live_120_ms','live_200_ms','qa_flagged','qa_speed','qa_line_long','qa_many_lines','qa_non_nfc','qa_mojibake','qa_whitespace','mean_cps_x100','max_cps_x100','unchanged_text','qa_first50','qa_next70','qa_last80','originals_unchanged','original_files','elapsed_ms','plan_10_chars','plan_10_span_ms','plan_10_batches','plan_20_chars','plan_20_span_ms','plan_20_batches','plan_30_chars','plan_30_span_ms','plan_30_batches','plan_50_chars','plan_50_span_ms','plan_50_batches')
+        $expected=@('schema','nonce')+$strings+$nums
+        if($v.schema -cne 'TTV-EF-R04D-V1' -or $v.nonce -cne $nonce -or (@($v.PSObject.Properties.Name|Sort-Object)-join ',') -cne (@($expected|Sort-Object)-join ',')){throw 'EF_R04_FIELDS_INVALID'}
+        foreach($k in $strings){if([string]$v.$k -cnotmatch '^[A-Za-z0-9._+\-]{1,100}$'){throw 'EF_R04_STRING_INVALID'}}
+        foreach($k in $nums){if($v.$k -isnot [ValueType] -or [long]$v.$k -lt -1 -or [long]$v.$k -gt 1000000000000){throw 'EF_R04_METRIC_INVALID'}}
+        if($v.forbidden_calls -ne 0 -or $v.recovered_cues -gt 200 -or $v.replayed_batches -gt 3 -or $v.qa_flagged -gt 200){throw 'EF_R04_BUDGET_INVALID'}
+        foreach($k in ($strings+$nums)){Write-Output ('HOSTOPS_EF_R04D_'+$k.ToUpperInvariant()+'='+$v.$k)}
+    }
     if ($receipt.operation -ceq 'owner-ef-r03-readonly') {
         $f=Join-Path $outbox ('ef-r03-'+$nonce+'.json')
         $item=Get-Item -LiteralPath $f -Force -ErrorAction Stop
