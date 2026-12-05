@@ -1,9 +1,9 @@
 {
   "schema": "TTV-LAPTOP-HOSTOPS-OPERATION-V1",
-  "operation": "owner-vieneu-clone-preflight",
-  "category": "diagnostics",
+  "operation": "owner-custom-voice-demo",
+  "category": "owner-maintenance",
   "risk": "ROUTINE",
-  "script_path": "hostops/laptop-ops/operations/owner-vieneu-clone-preflight.ps1",
-  "script_sha256": "38725f18c8643cf9ee69cb68f2dfef5af23de9da3c34a9089978eb9cdadaf08a",
+  "script_path": "hostops/laptop-ops/operations/owner-custom-voice-demo.ps1",
+  "script_sha256": "8e69f462a4328b2255726ee283e2adb8fa6a319208ecc2413742764dd1d0683c",
   "arguments": []
 }
