@@ -348,6 +348,38 @@ class V13EvidenceTests(unittest.TestCase):
             self.assertEqual(len(calls), 1)
             self.assertFalse((root / "cache").exists())
 
+    def test_r2_production_default_and_explicit_staged_rollback_are_lazy(self):
+        from owner_p3_p4_runtime import _serve_and_consume
+        from p3_owner_state_wiring import OwnerP3StatusComposition
+        from p3_owner_state_wiring_r2 import R2OwnerP3StatusComposition
+        from p3_signed_signal_to_owner import SignedP3ToOwner
+        for cls, env, native_expected in (
+                (R2OwnerP3StatusComposition, {}, True),
+                (R2OwnerP3StatusComposition, {"TTV_NATIVE_V13": "0"}, False),
+                (R2OwnerP3StatusComposition, {"TTV_NATIVE_V13": "1"}, True),
+                (OwnerP3StatusComposition, {}, False)):
+            with self.subTest(cls=cls, env=env), tempfile.TemporaryDirectory() as temp, \
+                    mock.patch.dict("os.environ", env, clear=True), \
+                    mock.patch("owner_p3_p4_runtime._validate_wiring"), \
+                    mock.patch("owner_p3_p4_runtime.Thread") as thread, \
+                    mock.patch("owner_p3_p4_runtime._native_owner_factory") as factory:
+                wiring = mock.Mock(spec=cls)
+                wiring.signal = mock.Mock(spec=SignedP3ToOwner)
+                thread.return_value.is_alive.return_value = False
+                agent = mock.Mock()
+                root = Path(temp)
+                _serve_and_consume(server=mock.Mock(), wiring=wiring,
+                                   owner_root=root, cache_root=root/"cache",
+                                   state_root=root/"state", interval_seconds=2, agent=agent)
+                if native_expected:
+                    factory.assert_called_once_with(wiring)
+                    wiring.signal.bind_brain_english_inbox.assert_not_called()
+                    self.assertIs(agent.call_args.kwargs["trusted_v3_factory"], factory.return_value)
+                else:
+                    factory.assert_not_called()
+                    wiring.signal.bind_brain_english_inbox.assert_called_once_with(root/"cache")
+                    self.assertIs(agent.call_args.kwargs["trusted_v3_factory"], wiring.trusted_v3_factory)
+
     def test_runner_failure_propagates_without_fallback(self):
         calls = []
         def runner(req, folder):

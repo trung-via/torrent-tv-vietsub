@@ -73,7 +73,7 @@ def compose_owner_redmi_status(**kwargs) -> R2OwnerP3StatusComposition:
         authenticated_vietsub_factory=registry.resolve_ai_default,
         authenticated_progressive_factory=registry.resolve_progressive,
         authenticated_variant_factory=registry.resolve_variant,
-        recycle_sessions=voiceover_lane is not None)
+        recycle_sessions=True)  # Existing one-TV R2 session bound, independent of G3.
     handler = make_p3_p4_handler_r0(
         gateway, wiring.signal, wiring.cache, wiring.ingress,
         voiceover_lane=voiceover_lane)

@@ -112,19 +112,9 @@ class AutomaticVietsubFlow:
                 # Strictly local account/CLI checks have not contacted AGY.
                 # Preserve the P3 event for the bounded pre-provider retry;
                 # never classify an arbitrary model error as retry-safe.
-                retry_safe = {
-                    "AGY_OWNER_HOME_UNAVAILABLE",
-                    "AGY_CLI_NOT_INSTALLED_FOR_OWNER",
-                    "AGY_ACCOUNT_SETTINGS_UNREADABLE",
-                    "AGY_ACCOUNT_SETTINGS_INVALID",
-                    "AGY_ACCOUNT_REQUIRED_API_KEY_MODE_REFUSED",
-                    "AGY_PERSONAL_ACCOUNT_MODE_REQUIRED",
-                    "AGY_APP_ACCOUNT_SETTINGS_UNREADABLE",
-                    "AGY_APP_ACCOUNT_SETTINGS_INVALID",
-                    "AGY_ACCOUNT_REQUIRED_ADC_MODE_REFUSED",
-                }
+                from automatic_lean120_worker import RETRYABLE_PREFLIGHT_REASONS
                 if (len(exc.args) == 1 and isinstance(exc.args[0], str)
-                        and exc.args[0] in retry_safe):
+                        and exc.args[0] in RETRYABLE_PREFLIGHT_REASONS):
                     from owner_session_bridge import PreProviderTransient
                     raise PreProviderTransient(
                         "AGY_OWNER_PREFLIGHT_UNAVAILABLE") from None
@@ -274,11 +264,23 @@ class AutomaticVietsubFlow:
         receipt = _receipt(file_path, asset)
         # Revalidate the local receipt BEFORE a model request. For already
         # cached EN, no OpenSubtitles request is necessary or permitted.
-        self._ensure_en_model_ready()
+        # Explicit legacy/injected preflight is retained. Production P2
+        # admits only new work in the checkpointed worker, not cached EN.
+        if self._model_preflight is not None:
+            self._ensure_en_model_ready()
+        from automatic_lean120_worker import Lean120PreflightUnavailable
         self.emit("AUTO_EN_TO_P2=STARTED")
-        result = translate_existing_en(
-            receipt, cache_root=self.cache_root,
-            worker=self.worker, cloud_upload_authorized=True)
+        try:
+            result = translate_existing_en(
+                receipt, cache_root=self.cache_root,
+                worker=self.worker, cloud_upload_authorized=True)
+        except Lean120PreflightUnavailable:
+            if self.dual_mode and self.source_acquirer is not None:
+                # Verified EN was already cached. No new P2 effect has been
+                # claimed; the existing exact-event retry can reuse it.
+                from owner_session_bridge import PreProviderTransient
+                raise PreProviderTransient("AGY_OWNER_PREFLIGHT_UNAVAILABLE") from None
+            raise
         self.emit("AUTO_EN_TO_P2=COMPLETE")
         self.emit(f"AUTO_VI_CUES={result.translated_cues}")
         return result
@@ -677,9 +679,9 @@ def build_owner_auto_flow(*, enabled: bool, cache_root: Path, state_root: Path,
     supplies user-owned credential environment. None of these credentials
     may be stored in GitHub, repository configs or Windows runner logs.
 
-    The CLI preflight is DEFERRED until an EN source needs translation and
-    runs only once on first success per process. An unavailable account CLI
-    must never prevent VI-only work or kill the owner agent at startup.
+    The checkpointed worker checks the CLI only before new translation work.
+    An unavailable CLI must not block replay of already committed results.
+    Explicit compatibility callers may still supply their own preflight.
     The authenticated OMP event consumer calls selected_media(video_name).
     """
     if enabled is not True:
@@ -694,7 +696,7 @@ def build_owner_auto_flow(*, enabled: bool, cache_root: Path, state_root: Path,
     from automatic_lean120_worker import AutomaticLean120Worker
     from lean120_api import load_profile
     from owner_vietsub_pipeline import _P2
-    from translator_gateway import preflight_provider, provider_enabled
+    from translator_gateway import provider_enabled
     from brain_english_inbox import acquire_brain_english
     from agy_v13_browser_evidence import make_v13_acquirer
 
@@ -706,7 +708,6 @@ def build_owner_auto_flow(*, enabled: bool, cache_root: Path, state_root: Path,
 
     # No CLI/model/web request at startup or while an EN file is missing.
     # A signed TV tap binds the exact staged SRT to the existing AGY translator.
-    preflight = model_preflight or (lambda: preflight_provider(profile))
     # Candidate opt-in only; installed Owner defaults stay sequential until
     # the multi-inflight diagnostic and live throughput gates are accepted.
     # Changing concurrency does not change the existing job fingerprint.
@@ -725,7 +726,7 @@ def build_owner_auto_flow(*, enabled: bool, cache_root: Path, state_root: Path,
         worker=worker, cache_root=cache_root,
         permissions=AutoPermissions(
             auto_download=True, auto_translate_en=True),
-        model_preflight=lambda: preflight(),
+        model_preflight=model_preflight,
         dual_mode=True,
         source_acquirer=acquisition,
     )

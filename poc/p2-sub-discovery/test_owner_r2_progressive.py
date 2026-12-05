@@ -45,6 +45,32 @@ MEDIA_KEY = p4_media_key(MEDIA, vlc_selected=True)
 
 
 class R2RollingTests(unittest.TestCase):
+    def test_composed_r2_recycles_authenticated_sessions_without_voice(self):
+        from types import SimpleNamespace
+        from unittest import mock
+        from p3_owner_state_wiring import OwnerP3StatusComposition
+        from p3_owner_state_wiring_r2 import compose_owner_redmi_status
+        base = OwnerP3StatusComposition(
+            handler=None, cache=None, current=SimpleNamespace(read_v3=lambda: self.current),
+            signal=None, owner_root=self.root, private_media_root=self.root,
+            locate_owner_pinned_files=lambda *_: None, p4_gateway=None, ingress=None)
+        with mock.patch("p3_owner_state_wiring_r2._compose_r0", return_value=base), \
+                mock.patch("p3_owner_state_wiring_r2.make_p3_p4_handler_r0"):
+            wiring = compose_owner_redmi_status(
+                paired_device_secret=KEY, enable_verified_vietsub_ready=True)
+        self.assertIsNone(wiring.voiceover_lane)
+        wiring.ready_registry.bind_existing_flow(self.flow)
+        gateway = wiring.p4_gateway
+        ids = []
+        for n in range(1, 19):
+            nonce = f"{n:032x}"
+            reply = gateway.activate(dict(
+                schema="TTV-P4-ACTIVATE-V1", media_key=MEDIA_KEY,
+                nonce=nonce, auth=activation_request_mac(KEY, MEDIA_KEY, nonce)))
+            ids.append(reply["session_id"])
+        self.assertTrue(gateway.refresh_for(ids[-1]))
+        self.assertFalse(gateway.refresh_for(ids[0]))
+
     def test_vi_only_dual_ready_is_never_mislabelled_as_v1_ai(self):
         raw = synthetic_source_srt().replace(b"_EN_", b"_VI_")
         asset = Asset(55, "vi", "srt", raw, hashlib.sha256(raw).hexdigest(), 240)

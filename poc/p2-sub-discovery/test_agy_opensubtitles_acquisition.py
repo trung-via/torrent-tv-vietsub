@@ -133,6 +133,48 @@ class AgyAcquisitionTests(unittest.TestCase):
         with self.assertRaisesRegex(AgyEnglishUnavailable, "RESULT_UNKNOWN"):
             self.acquire(FakeAgent(exit_code=7))
 
+    def test_production_preflight_retry_reuses_verified_en_and_never_retries_unknown(self):
+        from unittest import mock
+        from owner_session_bridge import PreProviderTransient
+        cache = self.root / "cache"
+        worker = AutomaticLean120Worker(
+            state_root=self.root / "state",
+            profile=ModelProfile("antigravity", "gemini-4-neon-low", "low"),
+            glossary={}, first_window_cues=50)
+        raw = srt()
+        asset = Asset(0, "en", "srt", raw, hashlib.sha256(raw).hexdigest(), 125)
+        fetch = mock.Mock(return_value=asset)
+        flow = AutomaticVietsubFlow(worker=worker, cache_root=cache,
+                                    permissions=AutoPermissions(True, True),
+                                    dual_mode=True, source_acquirer=fetch)
+        fp = _fingerprint(*MEDIA.key)
+        def selected():
+            return flow.selected_media(NAME, verified_media=MEDIA, source_fingerprint=fp)
+        with mock.patch("automatic_lean120_worker.preflight_provider",
+                        side_effect=ValueError("AGY_CLI_NOT_INSTALLED_FOR_OWNER")), \
+                mock.patch("automatic_lean120_worker.translate_window") as provider:
+            with self.assertRaisesRegex(PreProviderTransient, "AGY_OWNER_PREFLIGHT_UNAVAILABLE"):
+                selected()
+            provider.assert_not_called()
+        self.assertEqual(fetch.call_count, 1)
+        self.assertFalse(list(worker.state_root.rglob("batch-*.inflight")))
+        # A provider error with the same text AFTER a claim is not admission.
+        with mock.patch("automatic_lean120_worker.preflight_provider"), \
+                mock.patch("automatic_lean120_worker.translate_window",
+                           side_effect=ValueError("AGY_CLI_NOT_INSTALLED_FOR_OWNER")) as provider:
+            with self.assertRaises(ValueError) as err:
+                selected()
+            self.assertNotIsInstance(err.exception, PreProviderTransient)
+            self.assertEqual(provider.call_count, 1)
+        self.assertEqual(fetch.call_count, 1)
+        self.assertEqual(len(list(worker.state_root.rglob("batch-*.inflight"))), 1)
+        with mock.patch("automatic_lean120_worker.preflight_provider") as preflight, \
+                mock.patch("automatic_lean120_worker.translate_window") as provider:
+            with self.assertRaisesRegex(ValueError, "WINDOW_PLAN_UNCERTAIN"):
+                selected()
+            preflight.assert_not_called()
+            provider.assert_not_called()
+
     def test_owner_uses_single_agent_source_then_existing_lean120_and_cache(self):
         cache = self.root / "cache"
         translator = FakeAntigravity(text_prefix="Vietnamese fixture")
