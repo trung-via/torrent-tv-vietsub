@@ -9,6 +9,7 @@ from unittest.mock import Mock
 import sys
 # Keep P2-SOURCE first: the historical discovery package has a same-named handoff module.
 sys.path.append(str(Path(__file__).resolve().parent.parent / 'p2-sub-discovery'))
+sys.path.append(str(Path(__file__).resolve().parent.parent / 'p2-aisub'))
 
 from agy_owner_warm_session import OwnerAgyWarmSession, WarmSessionError, _source_page
 
@@ -123,6 +124,14 @@ class WarmTests(unittest.TestCase):
 
 
 class SessionPermissionTests(unittest.TestCase):
+    def test_shared_agy_preflight_is_canonical(self):
+        import owner_g2_support
+        import translator_gateway
+        self.assertIs(owner_g2_support.preflight_antigravity,
+                      translator_gateway.preflight_antigravity)
+        self.assertIs(owner_g2_support._validated_antigravity_alias,
+                      translator_gateway._validated_antigravity_alias)
+
     def test_movie_dialog_permission_is_scoped_and_respects_restrictions(self):
         from owner_g2_support import _session_settings
         grant = "mcp(ttv-browser/handle_dialog)"

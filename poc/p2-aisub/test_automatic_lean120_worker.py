@@ -113,6 +113,60 @@ class AutoLean120WorkerTests(unittest.TestCase):
         self.assertEqual([len(ids) for ids in self.provider.calls], [50, 120, 75])
         self.assertEqual(len(self.folders()), 1)
 
+    def test_completed_checkpoint_reopens_without_provider_preflight(self):
+        from unittest.mock import patch
+        source = handoff(122)
+        expected = self.worker(first_window_cues=50).run(source)
+        with patch("automatic_lean120_worker.preflight_provider",
+                   side_effect=ValueError("AGY_CLI_NOT_INSTALLED_FOR_OWNER")) as preflight, \
+             patch("automatic_lean120_worker.translate_window") as provider:
+            got = self.worker(first_window_cues=50, runner=None).run(source)
+        self.assertEqual(got.sha256, expected.sha256)
+        preflight.assert_not_called()
+        provider.assert_not_called()
+
+    def test_first_result_survives_checkpoint_write_failure(self):
+        from unittest.mock import patch
+        from automatic_lean120_worker import _commit_new
+        source = handoff(245)
+        worker = self.worker(first_window_cues=50)
+        def fail_checkpoint(path, data):
+            if path.name == "batch-0001.json":
+                raise OSError("synthetic checkpoint failure")
+            return _commit_new(path, data)
+        with patch("automatic_lean120_worker._commit_new", side_effect=fail_checkpoint):
+            with self.assertRaises(OSError):
+                worker.run(source, max_new_windows=1)
+        job = self.folders()[0]
+        self.assertTrue((job / "result-0001.json").is_file())
+        self.assertTrue((job / "batch-0001.inflight").is_file())
+        self.assertFalse((job / "batch-0001.json").exists())
+        with patch("automatic_lean120_worker.preflight_provider",
+                   side_effect=ValueError("AGY_CLI_NOT_INSTALLED_FOR_OWNER")) as preflight:
+            first = self.worker(first_window_cues=50, runner=None).run(
+                source, max_new_windows=1)
+        preflight.assert_not_called()
+        self.assertEqual(first.translated_count, 50)
+        self.assertEqual(len(self.provider.calls), 1)
+        self.assertFalse((job / "result-0001.json").exists())
+        self.assertFalse((job / "batch-0001.inflight").exists())
+        final = self.worker(first_window_cues=50).run(source)
+        self.assertTrue(final.complete)
+        self.assertEqual([len(ids) for ids in self.provider.calls], [50, 120, 75])
+
+    def test_new_batch_preflight_failure_never_claims_inflight(self):
+        from unittest.mock import patch
+        source = handoff(245)
+        self.worker(first_window_cues=50).run(source, max_new_windows=1)
+        seen = []
+        with patch("automatic_lean120_worker.preflight_provider",
+                   side_effect=ValueError("AGY_CLI_NOT_INSTALLED_FOR_OWNER")):
+            with self.assertRaisesRegex(ValueError, "AGY_CLI_NOT_INSTALLED_FOR_OWNER"):
+                self.worker(first_window_cues=50, runner=None).run(
+                    source, on_revision=seen.append)
+        self.assertEqual([r.translated_count for r in seen], [50])
+        self.assertFalse((self.folders()[0] / "batch-0002.inflight").exists())
+
     def test_prior_120_cue_checkpoint_resumes_with_no_duplicate_paid_batch(self):
         source = handoff(245)
         legacy = self.worker().run(source, max_new_windows=1)
