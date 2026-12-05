@@ -157,12 +157,17 @@ class V13EvidenceTests(unittest.TestCase):
         retained=replace(p,outcomes=(out(1,listing),out(3,chosen),p.outcomes[-1]))
         self.assertEqual(self.verify(retained).cues,125)
         self.assertEqual(self.verify(replace(retained,outcomes=(out(1,chosen),out(3,listing),p.outcomes[-1]))).cues,125)
+        observation = {}
+        runtime_detail = dict(chosen,fieldsetText="Visible download\nRuntime: 90 minutes")
+        self.assertEqual(verify_evidence(BrowserRequest(MEDIA),
+            replace(retained,outcomes=(out(1,listing),out(3,runtime_detail),p.outcomes[-1])),
+            observation=observation).cues,125)
+        self.assertIn("AGY_EN_EXPLICIT_RUNTIME_CONFLICT",observation["quality_warnings"])
         for bad_listing,bad_detail in (
             (dict(listing,url=URL+"/en/search/moviename-example"),chosen),
             (listing,dict(chosen,title="Example Film subtitles")),
             (dict(listing,rows=[dict(listing["rows"][0],lang="ru")]),chosen),
             (listing,dict(chosen,language="Russian")),
-            (listing,dict(chosen,fieldsetText="Visible download\nRuntime: 90 minutes")),
         ):
             with self.assertRaises(AgyEnglishUnavailable):
                 self.verify(replace(retained,outcomes=(out(1,bad_listing),out(3,bad_detail),p.outcomes[-1])))
@@ -185,8 +190,13 @@ class V13EvidenceTests(unittest.TestCase):
                 self.assertEqual(observation["sync"],"UNVERIFIED")
         with self.assertRaises(AgyEnglishUnavailable):
             self.verify(replace(retained,outcomes=(out(3,dict(chosen,title="Example Film (2017) Russian subtitles")),p.outcomes[-1])))
+        observation = {}
+        runtime_detail = dict(chosen,fieldsetText="Visible download\nRuntime: 90 minutes")
+        self.assertEqual(verify_evidence(BrowserRequest(MEDIA),
+            replace(retained,outcomes=(out(3,runtime_detail),p.outcomes[-1])),
+            observation=observation).cues,125)
+        self.assertIn("AGY_EN_EXPLICIT_RUNTIME_CONFLICT",observation["quality_warnings"])
         for detail in (dict(chosen,language="Russian"),
-                       dict(chosen,fieldsetText="Visible download\nRuntime: 90 minutes"),
                        dict(chosen,downloadHref="/en/subtitleserve/sub/222")):
             with self.assertRaises(AgyEnglishUnavailable):
                 self.verify(replace(retained,outcomes=(out(3,detail),p.outcomes[-1])))

@@ -139,14 +139,14 @@ def recover_comparison_rejected(run, media):
         _hold("PRIOR_ATTEMPT_REVIEW_REQUIRED")
     observation = {}
     proof, asset = _retained_proof(run, media, observation=observation)
+    receipt = run / "verified.json"
+    existing = receipt.exists()
+    if existing and not _receipt_matches(_json(receipt, 4096), proof.media, asset):
+        _hold("RETAINED_RECEIPT_MISMATCH")
     evidence = _json(run / "evidence.json")
     evidence["timeline_observation"] = observation
     _write(run / "evidence.json", evidence)
-    receipt = run / "verified.json"
-    if receipt.exists():
-        if not _receipt_matches(_json(receipt, 4096), proof.media, asset):
-            _hold("RETAINED_RECEIPT_MISMATCH")
-    else:
+    if not existing:
         _write(receipt, _receipt(proof.media, asset))
     return asset
 
