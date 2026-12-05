@@ -18,6 +18,22 @@ META = {"hash": H, "file_stats": [{"id": 7, "path": "fixture.mp4"},
                                   {"id": 8, "path": "sample.mp4"}]}
 
 class HandoffTests(unittest.TestCase):
+    def test_mixed_owner_paths_import_one_canonical_handoff(self):
+        # The Owner has several sibling module paths. A fresh process with
+        # discovery first must still import the maintained source implementation.
+        import subprocess
+        import sys
+        here = Path(__file__).resolve().parent
+        discovery = here.parent / "p2-sub-discovery"
+        code = ("import sys; sys.path[:0]=sys.argv[1:]; "
+                "import owner_movie_handoff as m; "
+                "assert callable(m.publish_observed_magnet); print(m.__file__)")
+        result = subprocess.run([sys.executable, "-I", "-B", "-c", code,
+                                 str(discovery), str(here)],
+                                capture_output=True, text=True, check=True)
+        self.assertEqual(Path(result.stdout.strip()).resolve(),
+                         here / "owner_movie_handoff.py")
+
     def test_transport_failure_names_action_without_private_details(self):
         cases = [
             (URLError(ConnectionRefusedError("private")), "CONNECT"),

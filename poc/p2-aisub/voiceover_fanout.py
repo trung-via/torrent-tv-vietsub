@@ -14,6 +14,11 @@ from voiceover_revision import TranslationRevision, plan_voiceover
 from voiceover_vieneu import DEFAULT_VOICE_CACHE_ID
 
 
+# Same bounded in-memory film history as the existing R2 registry.
+# Durable VI/WAV receipts, not this history, own completed audio.
+_HISTORY_FILMS = 16
+
+
 class DualSubtitleVoiceConsumer:
     def __init__(
         self, *, subtitle_sink: Callable[[object, TranslationRevision], object],
@@ -36,7 +41,7 @@ class DualSubtitleVoiceConsumer:
         self._pending: dict[tuple[str, str], TranslationRevision] = {}
         self._seen: dict[tuple[str, str], tuple[int, str]] = {}
         self._require_request = require_request
-        self._requested: set[tuple[str, str]] = set()
+        self._requested: dict[tuple[str, str], None] = {}
         self._running = False
         self._active_key: tuple[str, str] | None = None
         self._preferred: tuple[str, str] | None = None
@@ -75,11 +80,30 @@ class DualSubtitleVoiceConsumer:
         if self.voice_sink is not None:
             self._offer(revision)
 
+    def _trim_history(self) -> None:
+        # Called under the existing lock. Never evict current, queued or
+        # active work. An older film can be requested again from durable VI.
+        protected = set(self._pending) | {self._preferred, self._active_key}
+        history = dict.fromkeys((*self._requested, *self._seen))
+        excess = len(history) - _HISTORY_FILMS
+        for key in history:
+            if excess <= 0:
+                break
+            if key not in protected:
+                self._requested.pop(key, None)
+                self._seen.pop(key, None)
+                excess -= 1
+
     def request_media(self, media_key: str, source_sha256: str) -> None:
         """Remember explicit authenticated narration intent for this exact source."""
         with self._lock:
-            self._requested.add((media_key, source_sha256))
-            self._preferred = (media_key, source_sha256)
+            if self._closed:
+                return
+            key = (media_key, source_sha256)
+            self._requested.pop(key, None)
+            self._requested[key] = None
+            self._preferred = key
+            self._trim_history()
 
     def prioritize(self, media_key: str, source_sha256: str) -> None:
         """Called only after verifying the currently selected TV film."""
@@ -121,8 +145,10 @@ class DualSubtitleVoiceConsumer:
                 # revision; its durable VI and WAVs remain recoverable.
                 del self._pending[next(iter(self._pending))]
                 self._note("VOICEOVER_BACKGROUND_DEFERRED")
+            self._seen.pop(key, None)
             self._seen[key] = (revision.version, revision.sha256)
             self._pending[key] = revision
+            self._trim_history()
             if self._running:
                 return
             self._running = True
@@ -137,6 +163,7 @@ class DualSubtitleVoiceConsumer:
                 if not self._pending:
                     self._running = False
                     self._active_key = None
+                    self._trim_history()
                     return
                 key = self._preferred if self._preferred in self._pending else next(iter(self._pending))
                 revision = self._pending.pop(key)
@@ -181,7 +208,7 @@ class VieNeuBatchConsumer:
         # is installed by this class.
         self.on_audio_ready = on_audio_ready
         self.status = status
-        self._failures: dict[str, int] = {}
+        self._failures: dict[tuple[str, str], dict[str, int]] = {}
 
     def __call__(self, revision: TranslationRevision) -> tuple[object, ...]:
         receipts, _ = self.consume(revision)
@@ -191,6 +218,13 @@ class VieNeuBatchConsumer:
                 should_yield: Callable[[], bool] = lambda: False
                 ) -> tuple[tuple[object, ...], bool]:
         full = plan_voiceover(revision, voice_id=self.voice_id)
+        # Local TTS retry counters belong to the exact EN source; the sole
+        # consumer retains at most the same number of recent film histories.
+        key = (revision.media_key, revision.source_sha256)
+        failures = self._failures.pop(key, {})
+        self._failures[key] = failures
+        if len(self._failures) > _HISTORY_FILMS:
+            self._failures.pop(next(iter(self._failures)))
         receipts = []
         for cue in full.new_cues:
             if should_yield():
@@ -198,7 +232,7 @@ class VieNeuBatchConsumer:
             try:
                 present = self.wav_store.recover_local_attempt(cue)
                 if present is None:
-                    if self._failures.get(cue.tts_key, 0) >= 2:
+                    if failures.get(cue.tts_key, 0) >= 2:
                         continue
                     # SDK/cache initialization is not a WAV attempt. In particular
                     # a missing optional SDK must not leave an inflight WAV marker.
@@ -206,9 +240,9 @@ class VieNeuBatchConsumer:
                     if callable(prepare):
                         prepare()
                     present, _ = self.wav_store.synthesize(cue, self.tts.stream(cue))
-                self._failures.pop(cue.tts_key, None)
+                failures.pop(cue.tts_key, None)
             except Exception as exc:
-                self._failures[cue.tts_key] = self._failures.get(cue.tts_key, 0) + 1
+                failures[cue.tts_key] = failures.get(cue.tts_key, 0) + 1
                 self._note("VOICEOVER_CUE_FAILED_" + type(exc).__name__.upper())
                 continue
             receipts.append(present)
