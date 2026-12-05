@@ -65,7 +65,7 @@ class V13EvidenceTests(unittest.TestCase):
 
     def test_compact_recipe_keeps_verifier_contract_and_rollback(self):
         self.assertEqual(RECIPE_VERSION, "V13.5")
-        self.assertEqual(VERIFICATION_REVISION, "V13.5-FLAT-DETAIL-1")
+        self.assertEqual(VERIFICATION_REVISION, "V13.5-FLAT-ADVISORY-1")
         self.assertLess(len(RECIPE), len(RECIPE_V13_1) * 0.75)
         self.assertLess(len(RECIPE), len(RECIPE_V13_4))
         self.assertIn('Return ONLY compact JSON', RECIPE)
@@ -157,12 +157,24 @@ class V13EvidenceTests(unittest.TestCase):
         retained=replace(p,outcomes=(out(1,listing),out(3,chosen),p.outcomes[-1]))
         self.assertEqual(self.verify(retained).cues,125)
         self.assertEqual(self.verify(replace(retained,outcomes=(out(1,chosen),out(3,listing),p.outcomes[-1]))).cues,125)
+        observation = {}
+        runtime_detail = dict(chosen,fieldsetText="Visible download\nRuntime: 90 minutes")
+        self.assertEqual(verify_evidence(BrowserRequest(MEDIA),
+            replace(retained,outcomes=(out(1,listing),out(3,runtime_detail),p.outcomes[-1])),
+            observation=observation).cues,125)
+        self.assertIn("AGY_EN_EXPLICIT_RUNTIME_CONFLICT",observation["quality_warnings"])
+        # Independent English detail still binds the candidate when list
+        # filtering was not observed; missing year is advisory, not language proof.
+        observation = {}
+        unfiltered = dict(listing,url=URL+"/en/search/moviename-example")
+        self.assertEqual(verify_evidence(BrowserRequest(MEDIA),
+            replace(retained,outcomes=(out(1,unfiltered),out(3,chosen),p.outcomes[-1])),
+            observation=observation).cues,125)
+        self.assertIn("AGY_EN_MEDIA_RELEASE_MISMATCH",observation["quality_warnings"])
         for bad_listing,bad_detail in (
-            (dict(listing,url=URL+"/en/search/moviename-example"),chosen),
             (listing,dict(chosen,title="Example Film subtitles")),
             (dict(listing,rows=[dict(listing["rows"][0],lang="ru")]),chosen),
             (listing,dict(chosen,language="Russian")),
-            (listing,dict(chosen,fieldsetText="Visible download\nRuntime: 90 minutes")),
         ):
             with self.assertRaises(AgyEnglishUnavailable):
                 self.verify(replace(retained,outcomes=(out(1,bad_listing),out(3,bad_detail),p.outcomes[-1])))
@@ -174,33 +186,49 @@ class V13EvidenceTests(unittest.TestCase):
         self.assertEqual(self.verify(retained).cues,125)
         for title in ("Different Film (2017) English subtitles",
                       "Example Film (2018) English subtitles",
-                      "Example Film English subtitles",
-                      "Example Film (2017) Russian subtitles"):
-            with self.subTest(title=title), self.assertRaises(AgyEnglishUnavailable):
-                self.verify(replace(retained,outcomes=(out(3,dict(chosen,title=title)),p.outcomes[-1])))
+                      "Example Film English subtitles"):
+            with self.subTest(title=title):
+                observation = {}
+                asset = verify_evidence(BrowserRequest(MEDIA),
+                    replace(retained,outcomes=(out(3,dict(chosen,title=title)),p.outcomes[-1])),
+                    observation=observation)
+                self.assertEqual(asset.contents,p.download_bytes)
+                self.assertIn("AGY_EN_MEDIA_RELEASE_MISMATCH",observation["quality_warnings"])
+                self.assertEqual(observation["sync"],"UNVERIFIED")
+        with self.assertRaises(AgyEnglishUnavailable):
+            self.verify(replace(retained,outcomes=(out(3,dict(chosen,title="Example Film (2017) Russian subtitles")),p.outcomes[-1])))
+        observation = {}
+        runtime_detail = dict(chosen,fieldsetText="Visible download\nRuntime: 90 minutes")
+        self.assertEqual(verify_evidence(BrowserRequest(MEDIA),
+            replace(retained,outcomes=(out(3,runtime_detail),p.outcomes[-1])),
+            observation=observation).cues,125)
+        self.assertIn("AGY_EN_EXPLICIT_RUNTIME_CONFLICT",observation["quality_warnings"])
         for detail in (dict(chosen,language="Russian"),
-                       dict(chosen,fieldsetText="Visible download\nRuntime: 90 minutes"),
                        dict(chosen,downloadHref="/en/subtitleserve/sub/222")):
             with self.assertRaises(AgyEnglishUnavailable):
                 self.verify(replace(retained,outcomes=(out(3,detail),p.outcomes[-1])))
         with self.assertRaises(AgyEnglishUnavailable):
             self.verify(replace(retained,artifacts=(dict(p.artifacts[0],candidate_refs=["/en/download/sub/222"]),)))
 
-    def test_duration_overrun_is_rejected_without_retiming(self):
-        with self.assertRaisesRegex(AgyEnglishUnavailable, "OVERRUN"):
-            self.verify(replace(proof(), duration_seconds=1))
+    def test_duration_overrun_is_advisory_without_retiming(self):
+        p = replace(proof(), duration_seconds=1)
+        observation = {}
+        self.assertEqual(verify_evidence(BrowserRequest(MEDIA),p,observation=observation).contents,p.download_bytes)
+        self.assertIn("AGY_EN_ARTIFACT_OVERRUN",observation["quality_warnings"])
 
     def test_selected_release_does_not_require_second_family_detail(self):
         p = proof()
         incomplete = (p.outcomes[0], *p.outcomes[2:])
         self.assertEqual(self.verify(replace(p, outcomes=incomplete)).cues, 125)
 
-    def test_explicit_runtime_conflict_cannot_pass_same_release_match(self):
+    def test_explicit_runtime_conflict_is_advisory(self):
         p = proof()
         chosen = dict(p.outcomes[2]["output"], fieldsetText="Visible download\nRuntime: 01:30:00")
         events = (*p.outcomes[:2], out(3, chosen), p.outcomes[3])
-        with self.assertRaisesRegex(AgyEnglishUnavailable, "EXPLICIT_RUNTIME_CONFLICT"):
-            self.verify(replace(p, outcomes=events))
+        observation = {}
+        self.assertEqual(verify_evidence(BrowserRequest(MEDIA),replace(p,outcomes=events),
+                         observation=observation).contents,p.download_bytes)
+        self.assertIn("AGY_EN_EXPLICIT_RUNTIME_CONFLICT",observation["quality_warnings"])
         matching = dict(chosen, fieldsetText="Visible download\nRuntime: 120 minutes")
         self.assertEqual(self.verify(replace(p, outcomes=(*p.outcomes[:2], out(3, matching), p.outcomes[3]))).cues,125)
 
@@ -223,8 +251,11 @@ class V13EvidenceTests(unittest.TestCase):
                     "Example.Film.2160p.x264-OTHER.srt",
                     "Example.Film.2.2017.2160p.x264-OTHER.srt"):
             listing["rows"][0] = dict(listing["rows"][0], release=bad)
-            with self.assertRaisesRegex(AgyEnglishUnavailable, "RELEASE_MISMATCH"):
-                self.verify(replace(p, outcomes=(out(1, listing), *p.outcomes[1:])))
+            observation = {}
+            self.assertEqual(verify_evidence(BrowserRequest(MEDIA),
+                replace(p,outcomes=(out(1,listing),*p.outcomes[1:])),
+                observation=observation).contents,p.download_bytes)
+            self.assertIn("AGY_EN_MEDIA_RELEASE_MISMATCH",observation["quality_warnings"])
 
     def test_missing_release_year_uses_bound_detail_movie_year(self):
         p = proof()
@@ -254,23 +285,28 @@ class V13EvidenceTests(unittest.TestCase):
             chosen = dict(p.outcomes[2]["output"], fieldsetText=text)
             retained = replace(p, outcomes=(out(1, listing), out(2, chosen), p.outcomes[-1]))
             with self.subTest(text=text):
-                if accepted:
-                    self.assertEqual(self.verify(retained).cues, 125)
-                else:
-                    with self.assertRaisesRegex(AgyEnglishUnavailable, "RELEASE_MISMATCH"):
-                        self.verify(retained)
+                observation = {}
+                self.assertEqual(verify_evidence(BrowserRequest(MEDIA),retained,observation=observation).cues,125)
+                self.assertEqual("AGY_EN_MEDIA_RELEASE_MISMATCH" not in observation["quality_warnings"],accepted)
         listing["rows"][0] = dict(listing["rows"][0], release="Example.Film.2018.2160p.srt")
         chosen = dict(p.outcomes[2]["output"], fieldsetText="Example Film (2017)")
-        with self.assertRaisesRegex(AgyEnglishUnavailable, "RELEASE_MISMATCH"):
-            self.verify(replace(p, outcomes=(out(1, listing), out(2, chosen), p.outcomes[-1])))
+        observation = {}
+        self.assertEqual(verify_evidence(BrowserRequest(MEDIA),
+            replace(p,outcomes=(out(1,listing),out(2,chosen),p.outcomes[-1])),
+            observation=observation).cues,125)
+        self.assertIn("AGY_EN_MEDIA_RELEASE_MISMATCH",observation["quality_warnings"])
 
-    def test_existing_matcher_still_rejects_different_movie(self):
+    def test_release_label_conflict_is_advisory_not_media_binding_proof(self):
         p = proof()
         listing = dict(p.outcomes[0]["output"])
         listing["rows"] = [dict(listing["rows"][0], release="Different.Film.2017.1080p.BluRay.x265-GRP.srt"),
                            listing["rows"][1]]
-        with self.assertRaisesRegex(AgyEnglishUnavailable, "RELEASE_MISMATCH"):
-            self.verify(replace(p, outcomes=(out(1, listing), *p.outcomes[1:])))
+        observation = {}
+        self.assertEqual(verify_evidence(BrowserRequest(MEDIA),
+            replace(p,outcomes=(out(1,listing),*p.outcomes[1:])),
+            observation=observation).contents,p.download_bytes)
+        self.assertIn("AGY_EN_MEDIA_RELEASE_MISMATCH",observation["quality_warnings"])
+        self.assertEqual(observation["sync"],"UNVERIFIED")
 
     def test_owner_injection_is_lazy_and_default_unchanged(self):
         calls = []

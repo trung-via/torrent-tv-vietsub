@@ -24,7 +24,7 @@ from urllib.request import build_opener, ProxyHandler
 from agy_opensubtitles_acquisition import AgyEnglishUnavailable
 from agy_v13_browser_evidence import (
     BrowserEvidence, BrowserRequest, MAX_DOWNLOAD_BYTES, _valid_probe,
-    verify_evidence, timeline_observation, VERIFICATION_REVISION,
+    verify_evidence, VERIFICATION_REVISION,
 )
 from matcher import Media
 from owner_selected_file_resolver import _one_basename
@@ -96,7 +96,7 @@ def _receipt_matches(row, media, asset):
             {k: v for k, v in expected.items() if k != "verification_revision"})
 
 
-def _retained_proof(run, media):
+def _retained_proof(run, media, *, observation=None):
     evidence = _json(run / "evidence.json")
     original = Media(**evidence["media"])
     # P4 may only have exact file coordinates, not the optional release hint.
@@ -109,7 +109,7 @@ def _retained_proof(run, media):
         _hold("RETAINED_ARTIFACT_INVALID")
     proof = BrowserEvidence(original, evidence["duration"], evidence["fps"],
         tuple(evidence["outcomes"]), tuple(evidence["artifacts"]), artifact.read_bytes(), True)
-    return proof, verify_evidence(BrowserRequest(original), proof)
+    return proof, verify_evidence(BrowserRequest(original), proof, observation=observation)
 
 
 def _retained_verified(run, media):
@@ -131,16 +131,22 @@ def recover_comparison_rejected(run, media):
     if (terminal.get("status") != "SOURCE_REJECTED"
             or terminal.get("reason") not in {"AGY_EN_RELEASE_COMPARISON_MISSING",
                                               "AGY_EN_MEDIA_RELEASE_MISMATCH",
+                                              "AGY_EN_EXPLICIT_RUNTIME_CONFLICT",
+                                              "AGY_EN_ARTIFACT_OVERRUN",
                                               "AGY_EN_LIST_COVERAGE_UNVERIFIED",
                                               "AGY_EN_DOWNLOAD_BOUND_LIST_COVERAGE_HOLD"}
             or not (run / "provider.started.json").is_file()):
         _hold("PRIOR_ATTEMPT_REVIEW_REQUIRED")
-    proof, asset = _retained_proof(run, media)
+    observation = {}
+    proof, asset = _retained_proof(run, media, observation=observation)
     receipt = run / "verified.json"
-    if receipt.exists():
-        if not _receipt_matches(_json(receipt, 4096), proof.media, asset):
-            _hold("RETAINED_RECEIPT_MISMATCH")
-    else:
+    existing = receipt.exists()
+    if existing and not _receipt_matches(_json(receipt, 4096), proof.media, asset):
+        _hold("RETAINED_RECEIPT_MISMATCH")
+    evidence = _json(run / "evidence.json")
+    evidence["timeline_observation"] = observation
+    _write(run / "evidence.json", evidence)
+    if not existing:
         _write(receipt, _receipt(proof.media, asset))
     return asset
 
@@ -774,8 +780,9 @@ class NativeBrowserProducer:
             evidence = {"media": asdict(request.media), "duration": duration,
                 "fps": fps, "outcomes": proof.outcomes, "artifacts": proof.artifacts}
             _write(run / "evidence.json", evidence)
-            asset = verify_evidence(request, proof)
-            evidence["timeline_observation"] = timeline_observation(asset.contents, duration)
+            observation = {}
+            asset = verify_evidence(request, proof, observation=observation)
+            evidence["timeline_observation"] = observation
             _write(run / "evidence.json", evidence)
             _write(run / "verified.json", _receipt(request.media, asset))
             pending.unlink()
