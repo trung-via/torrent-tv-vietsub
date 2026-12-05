@@ -420,6 +420,7 @@ def main():
         request = movie_request(f.read_text(encoding="utf-8-sig"),nonce,source_commit,allow_play=(mode=="REQUEST_MOVIE"))
     elif mode != "SMOKE":
         return "E1_PRODUCTION_INGRESS_NOT_ENABLED"
+    sys.path.insert(0, str(root / "OwnerBridge/app/poc/p2-aisub"))
     sys.path.insert(0, str(root / "OwnerBridge/app/poc/p2-sub-discovery"))
     from owner_g2_support import preflight_antigravity, _ensure_browser_listener, _session_settings, wait_observed_cli, close_completed_browser
     from agy_owner_warm_session import _source_page, _page_argument
