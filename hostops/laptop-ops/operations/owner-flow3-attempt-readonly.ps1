@@ -9,9 +9,9 @@ $root=Join-Path $env:LOCALAPPDATA 'TorrentTVVietsub'
 $py=@'
 import pathlib,sys,json,re,hashlib,datetime
 root,spool=map(pathlib.Path,sys.argv[1:3])
-rid="000000000000000000000001babd9383"
-pin="ed3f499b9c19e3d9dde7840968a11c48f654ef9a"
-start=datetime.datetime.fromisoformat("2026-12-05T00:11:01+00:00").timestamp()
+rid="000000000000000000000001bac7f9b0"
+pin="45e465aba2ce9c3e78ec58c21b79724c065966fb"
+start=datetime.datetime.fromisoformat("2026-12-05T00:50:22+00:00").timestamp()
 def read(p,cap=65536):
     if p.is_symlink() or not p.is_file() or not 0<p.stat().st_size<=cap:raise ValueError()
     return json.loads(p.read_bytes())
@@ -27,38 +27,80 @@ def timing(p,key):
 def main():
     receipts=[spool/"History"/("receipt-"+rid+".json"),spool/"Receipts"/("receipt-"+rid+".json")]
     if not any(exists(p) and (lambda q:q.get("schema")=="TTV-LAPTOP-HOSTOPS-RECEIPT-V1" and q.get("nonce")==rid and q.get("source_commit")==pin and q.get("operation")=="owner-agy-movie" and q.get("result")=="SUCCESS")(read(p)) for p in receipts):return "W_ORIGINAL_UNBOUND"
-    from urllib.parse import urlsplit
-    run=root/"LaptopHostOps"/("agy-movie-"+rid)
-    x=read(run/"result.json",131072)
-    if x.get("request_id")!=rid or x.get("cli_exit")!=0 or x.get("site_evidence")!="SITE_UNVERIFIED":return "W_AF8_RESULT_UNBOUND"
-    f=x.get("model_final") or {}
-    c=f.get("candidate") or {}
-    label=c.get("release");magnet=c.get("magnet")
-    label=" ".join(label.casefold().split()) if isinstance(label,str) else ""
-    magnet=magnet if isinstance(magnet,str) and magnet.startswith("magnet:?") else ""
-    trace=run/"agy-stdout.jsonl"
-    if flag(trace)!=1 or trace.stat().st_size>16*1024*1024:return "W_AF8_TRACE_UNBOUND"
-    raw=trace.read_bytes().decode("utf-8-sig").splitlines()
-    try:doc=read(run/"cli-event-timing.json",2097152)
-    except (OSError,ValueError):doc={}
-    stamps=doc.get("observed_ms",[])
-    ok=(doc.get("schema")=="TTV-CLI-EVENT-OBSERVATION-V1" and doc.get("complete") is True and isinstance(stamps,list) and len(stamps)==len(raw) and all(type(v)is int and 0<=v<=10000000 for v in stamps) and stamps==sorted(stamps))
-    records=[q for line in raw if isinstance((q:=json.loads(line)),dict)]
-    if len(records)!=78 or not ok or not label or not magnet or f.get("request_id")!=rid:return "W_RECHECK_UNBOUND"
-    env={"re":re,"json":json,"urlsplit":urlsplit}
-    exec("def _page_argument(params):\n    \"\"\"AGY emits MCP args either as objects or JSON strings.\"\"\"\n    if not isinstance(params, dict):\n        return None\n    values = [params]\n    for key in (\"Arguments\", \"arguments\", \"ToolArguments\", \"toolArguments\", \"Args\", \"args\", \"Parameters\", \"parameters\"):\n        value = params.get(key)\n        if isinstance(value, str):\n            try:\n                value = json.loads(value)\n            except ValueError:\n                continue\n        if isinstance(value, dict):\n            values.append(value)\n    for value in values:\n        p = value.get(\"pageId\")\n        if type(p) is int and p >= 0:\n            return p\n    return None\ndef _source_page(output, host):\n    \"\"\"Native list_pages has optional label/title text before the URL.\"\"\"\n    if not isinstance(output, str):\n        return None\n    matches = []\n    for line in output.splitlines():\n        row = re.match(r\"^\\s*(\\d+):\\s*(.*)$\", line)\n        if not row:\n            continue\n        # Require exactly one HTTP(S) URL in the numbered row; a title\n        # containing a second URL is ambiguous, not additional evidence.\n        urls = re.findall(r\"https?://[^\\s\\]\\)<>\\\"']+\", row[2], re.I)\n        if len(urls) != 1:\n            continue\n        try:\n            u = urlsplit(urls[0])\n            if (u.scheme == \"https\" and u.hostname == host\n                    and not u.username and not u.password and u.port in (None, 443)):\n                matches.append(int(row[1]))\n        except ValueError:\n            continue\n    return matches[0] if len(matches) == 1 else None\n",env)
-    exec("def site_evidence(records, source_page, page_argument, selected_release=None, selected_magnet=None):\n    \"\"\"Observe a bound browser read; never authorize acquisition.\"\"\"\n    pending = None\n    by_id = {}\n    selected = None\n    bound_read = False\n    denial = re.compile(r\"access denied|403 forbidden|verify (?:you are|that you are) human|making sure you.re not a bot|anti.bot challenge|just a moment|captcha\",re.I)\n\n    def identity(event, step, info):\n        for obj in (info, step, event):\n            for key in (\"tool_call_id\",\"toolCallId\",\"step_id\",\"stepId\",\"call_id\",\"callId\"):\n                value = obj.get(key)\n                if type(value) in (str,int) and value != \"\":\n                    return key, str(value)\n        return None\n\n    def normalize(text):\n        return \" \".join(text.casefold().split())\n\n    label = normalize(selected_release) if isinstance(selected_release,str) else \"\"\n    for event in records:\n        step = event.get(\"step_update\")\n        if not isinstance(step,dict) or step.get(\"tool_name\") != \"call_mcp_tool\":\n            continue\n        info = step.get(\"tool_info\")\n        if not isinstance(info,dict):\n            continue\n        key = identity(event,step,info)\n        params = info.get(\"parameters\")\n        if isinstance(params,dict) and params.get(\"ToolName\"):\n            pending = (params[\"ToolName\"],next((params[k] for k in (\"ServerName\",\"Server\",\"serverName\",\"server\") if k in params),None),page_argument(params))\n            if key is not None:\n                by_id[key] = pending\n        if \"output\" not in info and not info.get(\"error\") and not step.get(\"error\"):\n            continue\n        pair = by_id.pop(key,None) if key is not None else pending\n        if pair and pair[1] == \"ttv-browser\" and not info.get(\"error\") and not step.get(\"error\"):\n            output = info.get(\"output\")\n            if pair[0] == \"list_pages\":\n                pages = [source_page(output,h) for h in (\"ext.to\",\"www.ext.to\")]\n                pages = [p for p in pages if p is not None]\n                selected = pages[0] if len(pages)==1 else None\n            elif pair[0] in (\"take_snapshot\",\"evaluate_script\") and selected is not None and pair[2] == selected and isinstance(output,str) and output.strip():\n                if denial.search(output):\n                    return \"ACCESS_BLOCKED\"\n                # The native CLI may return a DOM read via evaluate_script,\n                # rather than a snapshot. For that path require the model's\n                # selected release label in the actual bound read output.\n                if selected_magnet is not None:\n                    if label and label in normalize(output) and selected_magnet in output:\n                        bound_read = True\n                elif pair[0] == \"take_snapshot\" or (label and label in normalize(output)):\n                    bound_read = True\n        if pair == pending:\n            pending = None\n    return \"SITE_READ\" if bound_read else \"SITE_UNVERIFIED\"\n",env)
-    before=env["site_evidence"](records,env["_source_page"],env["_page_argument"],c["release"],magnet)
-    exec("def site_evidence(records, source_page, page_argument, selected_release=None, selected_magnet=None):\n    \"\"\"Observe a bound browser read; never authorize acquisition.\"\"\"\n    pending = None\n    by_id = {}\n    selected = None\n    bound_read = False\n    release_seen = magnet_seen = False\n    page_epoch = 0\n    denial = re.compile(r\"access denied|403 forbidden|verify (?:you are|that you are) human|making sure you.re not a bot|anti.bot challenge|just a moment|captcha\",re.I)\n\n    def identity(event, step, info):\n        for obj in (info, step, event):\n            for key in (\"tool_call_id\",\"toolCallId\",\"step_id\",\"stepId\",\"call_id\",\"callId\"):\n                value = obj.get(key)\n                if type(value) in (str,int) and value != \"\":\n                    return key, str(value)\n        return None\n\n    def normalize(text):\n        return \" \".join(text.casefold().split())\n\n    label = normalize(selected_release) if isinstance(selected_release,str) else \"\"\n    for event in records:\n        step = event.get(\"step_update\")\n        if not isinstance(step,dict) or step.get(\"tool_name\") != \"call_mcp_tool\":\n            continue\n        info = step.get(\"tool_info\")\n        if not isinstance(info,dict):\n            continue\n        key = identity(event,step,info)\n        params = info.get(\"parameters\")\n        if isinstance(params,dict) and params.get(\"ToolName\") and (key is None or key not in by_id):\n            name, server, page = params[\"ToolName\"], next((params[k] for k in (\"ServerName\",\"Server\",\"serverName\",\"server\") if k in params),None), page_argument(params)\n            # Keep separate reads in one page epoch, even if a response arrives late.\n            if server == \"ttv-browser\" and (name == \"navigate_page\" or\n                    (name == \"select_page\" and page != selected)):\n                release_seen = magnet_seen = False\n                page_epoch += 1\n            pending = (name,server,page,page_epoch)\n            if key is not None:\n                by_id[key] = pending\n        if \"output\" not in info and not info.get(\"error\") and not step.get(\"error\"):\n            continue\n        pair = by_id.pop(key,None) if key is not None else pending\n        if pair and pair[1] == \"ttv-browser\" and not info.get(\"error\") and not step.get(\"error\"):\n            output = info.get(\"output\")\n            if pair[0] == \"list_pages\":\n                pages = [source_page(output,h) for h in (\"ext.to\",\"www.ext.to\")]\n                pages = [p for p in pages if p is not None]\n                next_page = pages[0] if len(pages)==1 else None\n                if next_page != selected:\n                    release_seen = magnet_seen = False\n                    page_epoch += 1\n                selected = next_page\n            elif pair[0] == \"navigate_page\":\n                release_seen = magnet_seen = False\n                page_epoch += 1\n            elif pair[0] in (\"take_snapshot\",\"evaluate_script\") and selected is not None and pair[2] == selected and isinstance(output,str) and output.strip():\n                if denial.search(output):\n                    return \"ACCESS_BLOCKED\"\n                # Preserve exact label/link evidence, but accept separate\n                # successful reads within the same bound page/navigation.\n                if selected_magnet is not None:\n                    if pair[3] == page_epoch:\n                        release_seen = release_seen or bool(label and label in normalize(output))\n                        magnet_seen = magnet_seen or bool(selected_magnet and selected_magnet in output)\n                        if release_seen and magnet_seen:\n                            bound_read = True\n                elif pair[0] == \"take_snapshot\" or (label and label in normalize(output)):\n                    bound_read = True\n        if pair == pending:\n            pending = None\n    return \"SITE_READ\" if bound_read else \"SITE_UNVERIFIED\"\n",env)
-    after=env["site_evidence"](records,env["_source_page"],env["_page_argument"],c["release"],magnet)
-    return "W_RECHECK_"+before+"_"+after
-
+    inbox=root/"OwnerBridge/inbox"
+    r=read(inbox/("g2-"+rid+".library.json"));s=read(inbox/("g2-"+rid+".selected.json"))
+    h=r.get("torrent_hash");idx=r.get("file_id")
+    if r.get("schema")!="TTV-G2-LIBRARY-RECEIPT-V1" or r.get("request_id")!=rid or r.get("status")!="LIBRARY_READY" or r.get("play") is not True or s.get("schema")!="TTV-G2-SELECTED-RELEASE-V1" or s.get("request_id")!=rid or s.get("selection",{}).get("expected_hash")!=h or r.get("selection_digest")!=hashlib.sha256(json.dumps(s,sort_keys=True,separators=(",",":")).encode()).hexdigest() or not isinstance(h,str) or not re.fullmatch("[a-f0-9]{40}",h) or type(idx) is not int:return "W_LIBRARY_UNBOUND"
+    g2=root/"LaptopHostOps"/("agy-movie-"+rid)
+    x=read(g2/"result.json",131072);f=x.get("model_final") or {}
+    if x.get("request_id")!=rid or x.get("cli_exit")!=0 or x.get("site_evidence")!="SITE_READ" or f.get("request_id")!=rid or f.get("status")!="CANDIDATE_SELECTED" or not str(f.get("candidate",{}).get("magnet","")).startswith("magnet:?"):return "W_G2_RESULT_UNBOUND"
+    def summary(run):
+        vals=[timing(run/"cli-timing.json",k) for k in ("pre_cli_ms","cli_ms","parse_ms","artifact_observation_ms","learning_ms","owner_handoff_ms","total_observed_ms")]
+        raw=[];stamps=[];complete=False
+        p=run/"agy-stdout.jsonl"
+        if exists(p) and p.stat().st_size<=16*1024*1024:
+            raw=p.read_bytes().decode("utf-8-sig",errors="replace").splitlines()
+        try:d=read(run/"cli-event-timing.json",2097152)
+        except (ValueError,OSError):d={}
+        stamps=d.get("observed_ms",[])
+        if not isinstance(stamps,list):stamps=[]
+        complete=d.get("complete") is True and d.get("schema")=="TTV-CLI-EVENT-OBSERVATION-V1"
+        aligned=complete and len(stamps)==len(raw) and bool(raw) and all(type(v)is int and 0<=v<=10000000 for v in stamps) and stamps==sorted(stamps)
+        parsed=bad=errs=0;first=lastfinal=None;outs=[]
+        for i,line in enumerate(raw):
+            try:q=json.loads(line)
+            except ValueError:bad+=1;continue
+            if not isinstance(q,dict):bad+=1;continue
+            parsed+=1
+            if q.get("event")=="result":lastfinal=i
+            step=q.get("step_update")
+            if not isinstance(step,dict) or step.get("tool_name")!="call_mcp_tool":continue
+            if first is None:first=i
+            info=step.get("tool_info")
+            if not isinstance(info,dict) or not ("output" in info or "error" in info):continue
+            outs.append(i)
+            if info.get("error") or step.get("error"):errs+=1
+        def stamp(i):return stamps[i] if aligned and i is not None else "X"
+        return vals+[len(raw),parsed,len(stamps),int(complete),int(aligned),stamp(0),stamp(first),stamp(outs[0] if outs else None),stamp(outs[-1] if outs else None),max((stamps[b]-stamps[a] for a,b in zip(outs,outs[1:])),default=0) if aligned else "X",stamp(lastfinal),len(outs),errs,bad]
+    events=[]
+    for p in inbox.glob("event-*"):
+        if p.suffix not in (".json",".done",".blocked",".review") or p.is_symlink() or not p.is_file() or p.stat().st_mtime<start:continue
+        try:q=read(p,4096)
+        except (ValueError,OSError):continue
+        a=q.get("authorized_selection")
+        if not isinstance(a,dict) or a.get("torrent_hash")!=h or a.get("file_index")!=idx:continue
+        server=a.get("server_id");fp=q.get("source_fingerprint")
+        if q.get("schema")!="TTV-OWNER-VIDEO-EVENT-V4" or not isinstance(server,str) or not isinstance(fp,str) or not re.fullmatch("[a-f0-9]{64}",fp) or hashlib.sha256("\0".join((server,h,str(idx))).encode()).hexdigest()!=fp or p.stem!="event-"+str(q.get("event_id")):continue
+        events.append((p,fp))
+    fps={fp for _,fp in events}
+    if len(fps)>1:return "W_EVENT_FINGERPRINT_AMBIGUOUS"
+    counts=[sum(p.suffix==suffix for p,_ in events) for suffix in (".json",".done",".blocked",".review")]
+    job=root/"subtitle-trials"/".native-v13"/next(iter(fps)) if fps else None
+    if job is not None and job.is_symlink():return "W_NATIVE_UNBOUND"
+    flags=[flag(job/n) for n in ("provider.started.json","download.bin","evidence.json","verified.json","terminal.json")] if job is not None else [0]*5
+    term=0
+    if job is not None and flags[-1]:
+        try:term={"PRE_PROVIDER_BLOCKED":1,"ACCESS_BLOCKED":2,"NO_SOURCE":3,"SOURCE_REJECTED":4,"RESULT_UNKNOWN_REVIEW_REQUIRED":5}.get(read(job/"terminal.json",4096).get("status"),9)
+        except (OSError,ValueError):term=9
+    g1=summary(job) if job is not None and flags[0] else ["X"]*21
+    # 21 timing fields + 3 status fields per lane, fixed-width numeric receipt.
+    # G2 status: learning revision, candidate, library; G1 status: encoded event counts,
+    # artifact freshness flags, terminal class. No private locators or text.
+    if any(v>99 for v in counts):return "W_EVENT_COUNT_EXCESS"
+    g2m=summary(g2)+[int(x.get("learning",{}).get("revision") or 0),1,1]
+    g1m=g1+[sum(v*100**i for i,v in enumerate(counts)),sum(v*10**i for i,v in enumerate(flags)),term]
+    return "W_AF8_COMPLETE|"+"_".join(map(str,g2m))+"|"+"_".join(map(str,g1m))
 try:print(main())
 except Exception:print("W_READ_UNAVAILABLE")
 '@
 $lines=@(& py -3 -I -B -c $py $root $spool 2>$null)
 $code='W_READ_UNAVAILABLE'
-if($LASTEXITCODE -eq 0 -and $lines.Count -eq 1 -and [string]$lines[0] -cmatch '^W_[A-Z0-9_]{3,86}$'){$code=[string]$lines[0]}
 $doc=@{schema='TTV-ODYSSEY-STAGE-V1';nonce=$rq.nonce;reason=$code}
+if($LASTEXITCODE -eq 0 -and $lines.Count -eq 1){
+    $parts=([string]$lines[0]).Split('|')
+    if($parts.Count -eq 3 -and $parts[0] -ceq 'W_AF8_COMPLETE' -and $parts[1] -cmatch '^[0-9X]{1,10}(_[0-9X]{1,10}){23}$' -and $parts[2] -cmatch '^[0-9X]{1,10}(_[0-9X]{1,10}){23}$'){
+        $code=$parts[0];$doc.reason=$code;$doc.metrics=$parts[1];$doc.binding=$parts[2]
+    }elseif($parts.Count -eq 1 -and $parts[0] -cmatch '^W_[A-Z0-9_]{3,86}$'){$code=$parts[0];$doc.reason=$code}
+}
 [IO.File]::WriteAllText((Join-Path $spool ('Receipts\odyssey-stage-'+$rq.nonce+'.json')),($doc|ConvertTo-Json -Compress),[Text.UTF8Encoding]::new($false))
 Write-Output $code
