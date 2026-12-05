@@ -5,7 +5,7 @@ $spool=Join-Path $env:ProgramData 'TorrentTVVietsub\LaptopHostOps'
 $request=Get-Content -LiteralPath (Join-Path $spool 'Requests\request.json') -Raw|ConvertFrom-Json
 if($request.schema -cne 'TTV-LAPTOP-HOSTOPS-REQUEST-V1' -or $request.nonce -cnotmatch '^[0-9a-f]{32}$'){throw 'EF_R03_REQUEST_INVALID'}
 $code=@'
-import os, sys, re, json, time, hashlib, shutil, subprocess, tempfile
+import os, sys, re, json, time, hashlib, shutil, subprocess, tempfile, secrets
 from pathlib import Path
 from urllib.request import Request, build_opener, ProxyHandler, HTTPRedirectHandler
 from urllib.error import HTTPError, URLError
@@ -134,6 +134,72 @@ def version(exe):
         return m[1].decode("ascii") if p.returncode==0 and m else "LAUNCH_FAILED"
     except (OSError,subprocess.TimeoutExpired):return "LAUNCH_FAILED"
 
+# Reuse exact LEAN120 checkpoint primitives from main 2135b0b67c06f34c33c23cf2f97b683d24206f1f.
+def _json_bytes(value: object) -> bytes:
+    return json.dumps(value, sort_keys=True, ensure_ascii=False,
+                      separators=(",", ":")).encode("utf-8")
+
+
+def _write_new_synced(path: Path, payload: bytes) -> None:
+    fd = os.open(str(path), os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    with os.fdopen(fd, "wb") as f:
+        f.write(payload)
+        f.flush()
+        os.fsync(f.fileno())
+
+
+def _commit_new(path: Path, data: bytes) -> None:
+    """Never replace another artifact or a previously committed batch."""
+    temporary = path.with_name(path.name + "." + secrets.token_hex(8) + ".tmp")
+    try:
+        _write_new_synced(temporary, data)
+        # With the per-job exclusive lock, destination cannot be created by
+        # another cooperative worker. Use hard link to enforce no-clobber even
+        # against a second process; the same directory is one filesystem.
+        os.link(temporary, path)
+    finally:
+        temporary.unlink(missing_ok=True)
+
+
+
+def load_prefix(folder,descriptor,rows,scale,target):
+    # Research namespace only, never write or interpret LEAN120 translation batches.
+    if not folder.is_dir():return [],{},0
+    candidates=[]
+    for path in folder.glob("prefix-*.json"):
+        m=re.fullmatch(r"prefix-(\d{3})\.json",path.name)
+        if m:candidates.append((int(m[1]),path))
+    if not candidates:return [],{},0
+    count,path=max(candidates,key=lambda x:x[0])
+    if not 1<=count<=target or path.stat().st_size>2097152:raise DiagnosticStop("RESUME_CHECKPOINT_INVALID")
+    try:
+        doc=json.loads(path.read_bytes())
+        payload=doc["payload"]
+        if hashlib.sha256(_json_bytes(payload)).hexdigest()!=doc["sha256"]:raise ValueError()
+        if payload["schema"]!="TTV-EF-EN-PREFIX-V1" or payload["source"]!=descriptor:raise ValueError()
+        cues=payload["cues"];elapsed=payload["active_ms"];marks=payload["marks"]
+        if not isinstance(cues,list) or len(cues)!=count or type(elapsed) is not int or elapsed<0:raise ValueError()
+        for n,cue in enumerate(cues):
+            if not isinstance(cue,list) or len(cue)!=3:raise ValueError()
+            a,b,text=cue
+            if type(a) is not int or type(b) is not int or a!=round(rows[n][0]*scale/1000000) or b<=a or not isinstance(text,str) or not text.strip() or len(text.encode("utf-8"))>65536:raise ValueError()
+            if n and a<cues[n-1][0]:raise ValueError()
+        required={str(n) for n in (1,50,120) if n<=count}
+        if not isinstance(marks,dict) or set(marks)!=required or any(type(v) is not int or not 0<=v<=elapsed for v in marks.values()):raise ValueError()
+        times={int(k):v for k,v in marks.items()}
+        if list(times.values())!=sorted(times.values()):raise ValueError()
+        return [tuple(c) for c in cues],times,elapsed
+    except (OSError,ValueError,TypeError,KeyError,UnicodeError):raise DiagnosticStop("RESUME_CHECKPOINT_INVALID") from None
+
+def commit_prefix(folder,descriptor,cues,marks,elapsed):
+    payload=dict(schema="TTV-EF-EN-PREFIX-V1",source=descriptor,cues=cues,marks={str(k):v for k,v in marks.items()},active_ms=elapsed)
+    encoded=_json_bytes(dict(payload=payload,sha256=hashlib.sha256(_json_bytes(payload)).hexdigest()))
+    if len(encoded)>2097152:raise DiagnosticStop("RESUME_CHECKPOINT_TOO_LARGE")
+    try:
+        folder.mkdir(mode=0o700,parents=True,exist_ok=True)
+        _commit_new(folder/("prefix-%03d.json"%len(cues)),encoded)
+    except OSError:raise DiagnosticStop("RESUME_CHECKPOINT_COMMIT_FAILED") from None
+
 class Reader:
     # One aligned read window; skip payload by element length, not by Cues.
     def __init__(self,size,url=None,file=None):
@@ -222,7 +288,7 @@ class Reader:
 
 def scan(reader,target):
     track_ids=[];data={};marks={};clusters=0;scale=1000000;state="NOT_RUN";segment=0;cue_at=None
-    reader.track_diag=dict(en_tracks=0,en_utf8_tracks=0,en_text_other=0,en_forced=0,en_eligible=0,en_default=0,track_choice="NOT_RUN",sub_tracks=0,sub_utf8=0,sub_other_text=0,sub_bitmap=0,sub_unknown_lang=0,sub_default_lang=0,en_name_only=0,sub_langs="NONE",method="NOT_RUN",cue_cache="NOT_CHECKED",indexed_state="NOT_RUN",indexed_a=0,indexed_b=0,index_entries_a=0,index_entries_b=0,cluster_first_ms=-1,cluster_last_ms=-1,cluster_complete_ms=-1,track_a_cues=0,track_b_cues=0,track_a_first_ms=-1,track_a_50_ms=-1,track_a_120_ms=-1,track_b_first_ms=-1,track_b_50_ms=-1,track_b_120_ms=-1,track_a_first_pts_ms=-1,track_b_first_pts_ms=-1,index_payload_bytes=0,index_requests=0,cold_pieces=0,cold_piece_nominal=0,cold_payload_bytes=0,warm_payload_bytes=0,cache_refreshes=0,window_hits=0,target_last_pts_ms=-1,target_missing_relative=0,target_duplicate_points=0,target_unique_index_points=0,target_kind="NOT_RUN",index_first_ms=-1)
+    reader.track_diag=dict(en_tracks=0,en_utf8_tracks=0,en_text_other=0,en_forced=0,en_eligible=0,en_default=0,track_choice="NOT_RUN",sub_tracks=0,sub_utf8=0,sub_other_text=0,sub_bitmap=0,sub_unknown_lang=0,sub_default_lang=0,en_name_only=0,sub_langs="NONE",method="NOT_RUN",cue_cache="NOT_CHECKED",indexed_state="NOT_RUN",indexed_a=0,indexed_b=0,index_entries_a=0,index_entries_b=0,cluster_first_ms=-1,cluster_last_ms=-1,cluster_complete_ms=-1,track_a_cues=0,track_b_cues=0,track_a_first_ms=-1,track_a_50_ms=-1,track_a_120_ms=-1,track_b_first_ms=-1,track_b_50_ms=-1,track_b_120_ms=-1,track_a_first_pts_ms=-1,track_b_first_pts_ms=-1,index_payload_bytes=0,index_requests=0,cold_pieces=0,cold_piece_nominal=0,cold_payload_bytes=0,warm_payload_bytes=0,cache_refreshes=0,window_hits=0,target_last_pts_ms=-1,target_missing_relative=0,target_duplicate_points=0,target_unique_index_points=0,target_kind="NOT_RUN",index_first_ms=-1,resume_loaded=0,resume_new=0,resume_saved=0,resume_active_ms=0,resume_first_ms=-1,resume_50_ms=-1,resume_120_ms=-1,resume_next_index=1,checkpoint_state="NOT_RUN")
     diag=reader.track_diag
     def stop(code):raise DiagnosticStop(code)
     def boundary(q,n,end):
@@ -274,11 +340,12 @@ def scan(reader,target):
         if cue_at is None:return "NO_SEEKHEAD_CUES"
         if len(track_ids)!=2:return "EXPECTED_TWO_EN_TRACKS"
         t=track_ids[1];diag["target_kind"]="TRACK_B_SAMPLE"
-        diag["method"]="WARM_SMART_SEEK"
+        diag["method"]="WARM_RESUME"
         diag["cue_cache"]=reader.cache_status(cue_at,min(cue_at+11,reader.size-1))
         if diag["cue_cache"]!="READY":return "WARM_CUES_NOT_CACHED"
         reader.index_guard=True;reader.index_start=time.monotonic();reader.index_bytes=reader.bytes;reader.index_requests=reader.requests
         reader.window=65536
+        folder=None;descriptor=None;previous=0;prior_ms=0;prior_marks={};checkpoint_valid=False
         try:
             eid,q,n=reader.header(cue_at)
             if eid!=0x1C53BB6B or n is None or not 0<n<=2097152:stop("INDEX_INVALID_OR_LARGE")
@@ -301,10 +368,21 @@ def scan(reader,target):
             diag["target_missing_relative"]=sum(rel is None for _,_,rel in rows)
             diag["target_duplicate_points"]=len(rows)-len(set(rows))
             diag["target_unique_index_points"]=len(set(rows))
-            seen=set();cluster_headers={}
-            for ct,co,rel in rows:
-                if (ct,co,rel) in seen:continue
-                seen.add((ct,co,rel))
+            rows=list(dict.fromkeys(rows))
+            if len(rows)<target:stop("INDEX_TARGET_TOO_SHORT")
+            if reader.url:
+                if not reader.cache_hash or type(reader.file_index) is not int:stop("RESUME_MEDIA_IDENTITY_UNVERIFIED")
+                descriptor=dict(hash=reader.cache_hash.lower(),file_index=reader.file_index,size=reader.size,track=t,scale=scale,segment=segment,index_sha256=hashlib.sha256(raw).hexdigest())
+                key=hashlib.sha256(_json_bytes(descriptor)).hexdigest()
+                folder=Path(os.environ["LOCALAPPDATA"])/"TorrentTVVietsub"/"OwnerBridge"/"Diagnostics"/"EF-R03-EN"/key
+                prefix,prior_marks,prior_ms=load_prefix(folder,descriptor,rows,scale,target)
+                data[t]=prefix;previous=len(prefix);checkpoint_valid=True
+                diag["resume_loaded"]=previous;diag["resume_saved"]=previous;diag["resume_next_index"]=previous+1
+                diag["checkpoint_state"]="REUSED" if previous else "EMPTY"
+                if previous:diag["target_last_pts_ms"]=prefix[-1][0]
+                if previous>=target:return "TARGET_REACHED"
+            cluster_headers={}
+            for ct,co,rel in rows[previous:target]:
                 if rel is None:stop("INDEX_RELATIVE_POSITION_MISSING")
                 if co in cluster_headers:cq,ce,stamp=cluster_headers[co]
                 else:
@@ -332,6 +410,15 @@ def scan(reader,target):
         except DiagnosticStop as e:return e.code
         except (ValueError,TypeError,KeyError,UnicodeError):return "INDEX_UNSUPPORTED"
         finally:
+            diag["resume_new"]=len(data[t])-previous if checkpoint_valid else 0
+            if checkpoint_valid:
+                merged=dict(prior_marks)
+                for n,ms in marks[t].items():merged[n]=prior_ms+ms
+                elapsed=prior_ms+reader.elapsed()
+                diag.update(resume_active_ms=elapsed,resume_first_ms=merged.get(1,-1),resume_50_ms=merged.get(50,-1),resume_120_ms=merged.get(120,-1),resume_next_index=len(data[t])+1)
+                if len(data[t])>previous:
+                    commit_prefix(folder,descriptor,data[t],merged,elapsed)
+                    diag["resume_saved"]=len(data[t]);diag["checkpoint_state"]="COMMITTED"
             diag["indexed_a"]=len(data[track_ids[0]]) if track_ids else 0
             diag["indexed_b"]=len(data[t])
             diag["index_payload_bytes"]=reader.bytes-reader.index_bytes
@@ -343,7 +430,7 @@ def scan(reader,target):
         pos=boundary(q,n,reader.size);eid,q,n=reader.header(pos)
         if eid!=0x18538067:stop("SEGMENT_INVALID")
         end=reader.size if n is None else boundary(q,n,reader.size);segment=q;pos=q
-        diag["method"]="WARM_SMART_SEEK"
+        diag["method"]="WARM_RESUME"
         tried=False
         while pos<end:
             eid,q,n=reader.header(pos);nxt=boundary(q,n,end)
@@ -427,7 +514,9 @@ def scan(reader,target):
                 if stamp is not None:diag["cluster_complete_ms"]=round(stamp*scale/1000000)
             pos=nxt
         state="EOF_COMPLETE"
-    except DiagnosticStop as e:state=e.code
+    except DiagnosticStop as e:
+        state=e.code
+        if state.startswith("RESUME_CHECKPOINT"):diag["checkpoint_state"]=state
     except (ValueError,KeyError,TypeError,UnicodeError):state="PARSER_UNSUPPORTED"
     return finish(state)
 
@@ -447,12 +536,12 @@ def result():
     row=dict(state="NOT_RUN",identity="UNVERIFIED",ffmpeg=version(ff),ffprobe=version(fp),fixture="NOT_RUN",fixture_cues=0,fixture_bytes=0,fixture_size=0,fixture_ms=0,
              live_cues=0,first_ms=-1,fifty_ms=-1,one20_ms=-1,live_ms=0,live_bytes=0,requests=0,clusters=0,piece_bytes=-1,piece_addresses=-1,
              readers_before=-1,readers_after=-1,torrent_data_delta=-1,loaded_before=-1,loaded_after=-1,
-             en_tracks=0,en_utf8_tracks=0,en_text_other=0,en_forced=0,en_eligible=0,en_default=0,track_choice="NOT_RUN",sub_tracks=0,sub_utf8=0,sub_other_text=0,sub_bitmap=0,sub_unknown_lang=0,sub_default_lang=0,en_name_only=0,sub_langs="NONE",ffp_state="NOT_RUN",ffp_sub_tracks=-1,ffp_en_tracks=-1,ffp_en_text=-1,ffp_en_bitmap=-1,fixture_b_cues=0,method="NOT_RUN",cue_cache="NOT_CHECKED",indexed_state="NOT_RUN",indexed_a=0,indexed_b=0,index_entries_a=0,index_entries_b=0,cluster_first_ms=-1,cluster_last_ms=-1,cluster_complete_ms=-1,track_a_cues=0,track_b_cues=0,track_a_first_ms=-1,track_a_50_ms=-1,track_a_120_ms=-1,track_b_first_ms=-1,track_b_50_ms=-1,track_b_120_ms=-1,track_a_first_pts_ms=-1,track_b_first_pts_ms=-1,index_payload_bytes=0,index_requests=0,cold_pieces=0,cold_piece_nominal=0,cold_payload_bytes=0,warm_payload_bytes=0,cache_refreshes=0,window_hits=0,target_last_pts_ms=-1,target_missing_relative=0,target_duplicate_points=0,target_unique_index_points=0,target_kind="NOT_RUN",index_first_ms=-1)
+             en_tracks=0,en_utf8_tracks=0,en_text_other=0,en_forced=0,en_eligible=0,en_default=0,track_choice="NOT_RUN",sub_tracks=0,sub_utf8=0,sub_other_text=0,sub_bitmap=0,sub_unknown_lang=0,sub_default_lang=0,en_name_only=0,sub_langs="NONE",ffp_state="NOT_RUN",ffp_sub_tracks=-1,ffp_en_tracks=-1,ffp_en_text=-1,ffp_en_bitmap=-1,fixture_b_cues=0,method="NOT_RUN",cue_cache="NOT_CHECKED",indexed_state="NOT_RUN",indexed_a=0,indexed_b=0,index_entries_a=0,index_entries_b=0,cluster_first_ms=-1,cluster_last_ms=-1,cluster_complete_ms=-1,track_a_cues=0,track_b_cues=0,track_a_first_ms=-1,track_a_50_ms=-1,track_a_120_ms=-1,track_b_first_ms=-1,track_b_50_ms=-1,track_b_120_ms=-1,track_a_first_pts_ms=-1,track_b_first_pts_ms=-1,index_payload_bytes=0,index_requests=0,cold_pieces=0,cold_piece_nominal=0,cold_payload_bytes=0,warm_payload_bytes=0,cache_refreshes=0,window_hits=0,target_last_pts_ms=-1,target_missing_relative=0,target_duplicate_points=0,target_unique_index_points=0,target_kind="NOT_RUN",index_first_ms=-1,resume_loaded=0,resume_new=0,resume_saved=0,resume_active_ms=0,resume_first_ms=-1,resume_50_ms=-1,resume_120_ms=-1,resume_next_index=1,checkpoint_state="NOT_RUN")
     try:
         row["fixture"]="REUSED_R03D_NOT_REPEATED"
         h,idx,size,single=selected();row["identity"]="HUMAN_WHALEFALL_METADATA_MATCH"
         before=snapshot(h);row.update(piece_bytes=before["piece"],readers_before=before["readers"],loaded_before=before["loaded"])
-        rd=Reader(size,url=BASE+"/play/"+h+"/"+str(idx))
+        rd=Reader(size,url=BASE+"/play/"+h+"/"+str(idx));rd.file_index=idx
         if single:
             rd.cache_hash=h
             try:
