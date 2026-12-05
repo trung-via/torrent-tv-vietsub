@@ -1,13 +1,66 @@
 $ErrorActionPreference='Stop'
 $py=Get-Command python -ErrorAction SilentlyContinue
 if (-not $py) { $py=Get-Command py -ErrorAction SilentlyContinue }
-$ff=Get-Command ffmpeg -ErrorAction SilentlyContinue
-$fp=Get-Command ffprobe -ErrorAction SilentlyContinue
-Write-Host ('EF_INVENTORY='+(@{utc=[DateTime]::UtcNow.ToString('o');runner=$env:RUNNER_NAME;python=[bool]$py;ffmpeg=[bool]$ff;ffprobe=[bool]$fp;ownerTask=(Get-ScheduledTask -TaskName 'TorrentTV-Vietsub-OwnerAgent' -ErrorAction SilentlyContinue | Select-Object -ExpandProperty State)}|ConvertTo-Json -Compress))
-if (-not $py -or -not $ff) { Write-Host 'EF_LAB_PARTIAL=TOOLS_UNAVAILABLE'; exit 0 }
-$ports=@(Get-Process -ErrorAction SilentlyContinue | Where-Object {$_.ProcessName -like '*TorrServer*'} | ForEach-Object { $procId=$_.Id; Get-NetTCPConnection -State Listen -OwningProcess $procId -ErrorAction SilentlyContinue | Where-Object {$_.LocalAddress -in @('127.0.0.1','0.0.0.0','::','::1')} | Select-Object -ExpandProperty LocalPort } | Sort-Object -Unique)
-$portsArg=($ports -join ',')
-if (-not $portsArg) { $portsArg='none' }
+$task=Get-ScheduledTask -TaskName 'TorrentTV-Vietsub-OwnerAgent' -ErrorAction SilentlyContinue
+$ownerLocal=$null
+try {
+    if ($task -and $task.Principal.UserId) {
+        $sid=([Security.Principal.NTAccount]::new($task.Principal.UserId)).Translate([Security.Principal.SecurityIdentifier]).Value
+        $prof=Get-ItemProperty -LiteralPath "HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\ProfileList\$sid" -ErrorAction Stop
+        $ownerLocal=Join-Path ([Environment]::ExpandEnvironmentVariables($prof.ProfileImagePath)) 'AppData\Local'
+    }
+} catch {}
+function Resolve-MediaExe([string]$name) {
+    $candidates=[Collections.Generic.List[string]]::new()
+    foreach ($cmd in @(Get-Command "$name.exe" -All -CommandType Application -ErrorAction SilentlyContinue)) {
+        if ($cmd.Path) { $candidates.Add($cmd.Path) }
+        try {
+            $item=Get-Item -LiteralPath $cmd.Path -ErrorAction Stop
+            foreach ($target in @($item.Target)) { if ($target -and [IO.Path]::IsPathRooted($target)) { $candidates.Add($target) } }
+        } catch {}
+    }
+    foreach ($root in @($env:LOCALAPPDATA,$ownerLocal)|Where-Object {$_}|Select-Object -Unique) {
+        $packages=Join-Path $root 'Microsoft\WinGet\Packages'
+        foreach ($pkg in @(Get-ChildItem -LiteralPath $packages -Directory -ErrorAction SilentlyContinue | Where-Object {$_.Name -match 'FFmpeg'})) {
+            foreach ($exe in @(Get-ChildItem -LiteralPath $pkg.FullName -Recurse -File -Filter "$name.exe" -ErrorAction SilentlyContinue)) { $candidates.Add($exe.FullName) }
+        }
+    }
+    foreach ($dir in @(([Environment]::GetEnvironmentVariable('Path','Machine') -split ';')) ) {
+        if ($dir -and [IO.Path]::IsPathRooted($dir)) { $candidates.Add((Join-Path $dir "$name.exe")) }
+    }
+    foreach ($p in @($candidates|Select-Object -Unique)) {
+        try {
+            if (-not (Test-Path -LiteralPath $p -PathType Leaf)) {continue}
+            $v=& $p -version 2>$null
+            if ($LASTEXITCODE -eq 0 -and ($v|Select-Object -First 1) -match "^$name version ") {return $p}
+        } catch {}
+    }
+    return $null
+}
+$ff=Resolve-MediaExe 'ffmpeg'
+$fp=Resolve-MediaExe 'ffprobe'
+$env:EF_FFPROBE_EXE=$fp
+Write-Host ('EF_INVENTORY='+(@{utc=[DateTime]::UtcNow.ToString('o');runner=$env:RUNNER_NAME;python=[bool]$py;ffmpeg_executable=[bool]$ff;ffprobe_executable=[bool]$fp;ownerTask=$task.State;owner_profile_path_resolved=[bool]$ownerLocal}|ConvertTo-Json -Compress))
+$ports=[Collections.Generic.List[int]]::new()
+$procIds=@(Get-Process -ErrorAction SilentlyContinue|Where-Object {$_.ProcessName -like '*TorrServer*'}|Select-Object -ExpandProperty Id)
+foreach ($procId in $procIds) {
+    foreach ($p in @(Get-NetTCPConnection -State Listen -OwningProcess $procId -ErrorAction SilentlyContinue|Select-Object -ExpandProperty LocalPort)) { if ($p) {$ports.Add([int]$p)} }
+}
+foreach ($line in @(& netstat.exe -ano -p TCP)) {
+    if ($line -match '^\s*TCP\s+\S+:(\d+)\s+\S+\s+LISTENING\s+(\d+)\s*$' -and [int]$Matches[2] -in $procIds) {$ports.Add([int]$Matches[1])}
+}
+if ($ownerLocal) {
+    try {
+        $policy=Get-Content -LiteralPath (Join-Path $ownerLocal 'TorrentTVVietsub\OwnerBridge\p3-p4-policy.json') -Raw -ErrorAction Stop|ConvertFrom-Json
+        if ($policy.torrserver_port -ge 1024 -and $policy.torrserver_port -le 65535) {$ports.Add([int]$policy.torrserver_port)}
+    } catch {}
+}
+# Official default is a probe candidate only; Python verifies a TorrServer-shaped response.
+$ports.Add(8090)
+$portsArg=(@($ports|Sort-Object -Unique) -join ',')
+Write-Host ('EF_SERVER_DISCOVERY='+(@{process_count=$procIds.Count;port_candidates=@($ports|Sort-Object -Unique).Count}|ConvertTo-Json -Compress))
+if (-not $py) { Write-Host 'EF_LAB_PARTIAL=PYTHON_UNAVAILABLE'; exit 0 }
+if (-not $ff) { $ff='FFMPEG_UNAVAILABLE' }
 $lab=Join-Path $env:RUNNER_TEMP ('ef-lab-01-'+[guid]::NewGuid().ToString('N'))
 New-Item -ItemType Directory -Path $lab | Out-Null
 try {
@@ -224,7 +277,7 @@ def run_compare(label,url,size,track,base=None,h=None,piece=None,offset=None,loc
         report("EF_METHOD",{"scope":label,"method":method,**m,**reader.metrics(piece,offset),"before":before,"after":after,"torrent_counter_delta":delta(before,after) if base else None})
     f=outputs["full"]; p=outputs["progressive"]; s=outputs["smart"]
     report("EF_COMPARE",{"scope":label,"full_cues":len(f),"progressive_cues":len(p),"smart_cues":len(s),"progressive_prefix_equal":bool(p) and len(p)<=len(f) and f[:len(p)]==p,"smart_prefix_equal":bool(s) and len(s)<=len(f) and f[:len(s)]==s,"smart_full_equal":bool(f) and f==s})
-report("EF_TOOLS",{"python":sys.version.split()[0],"ffmpeg":version(FF),"ffprobe":version("ffprobe")})
+report("EF_TOOLS",{"python":sys.version.split()[0],"ffmpeg":version(FF),"ffprobe":version(os.environ.get("EF_FFPROBE_EXE") or "ffprobe")})
 # Live scope: only a uniquely identified already-working torrent with a single MKV;
 # no add/start/remove/clear/TV command. Read budget per method is capped.
 base=None;rows=None
@@ -232,7 +285,7 @@ for p in PORTS.split(","):
     if not p.isdecimal(): continue
     candidate="http://127.0.0.1:"+p
     found=safe_obj(candidate+"/torrents",{"action":"list"})
-    if isinstance(found,list):
+    if isinstance(found,list) and all(isinstance(x,dict) and ("hash" in x or "stat" in x) for x in found):
         if base is not None: base=None;rows=None;break
         base=candidate;rows=found
 if base is None:
@@ -265,12 +318,15 @@ else:
                 probe=safe_obj(base+"/ffp/"+h+"/"+str(idx))
                 choices=[v for v in (probe or {}).get("streams",[]) if v.get("codec_type")=="subtitle" and v.get("codec_name")=="subrip" and str(v.get("tags",{}).get("language","")).lower() in ("eng","en","english") and type(v.get("index")) is int]
                 report("EF_TRACK",{"english_subrip_count":len(choices)})
-                if len(choices)==1: run_compare("TORRSERVER_LIVE",url,size,choices[0]["index"],base,h,piece,offset)
+                if len(choices)==1 and FF!="FFMPEG_UNAVAILABLE": run_compare("TORRSERVER_LIVE",url,size,choices[0]["index"],base,h,piece,offset)
+                elif len(choices)==1:
+                    reader=Reader(url,size); before=snapshot(base,h); cues,m=smart(reader);after=snapshot(base,h);report("EF_METHOD",{"scope":"TORRSERVER_LIVE","method":"smart",**m,**reader.metrics(piece,offset),"before":before,"after":after,"torrent_counter_delta":delta(before,after)})
                 else: report("EF_LIVE",{"status":"EN_SUBRIP_NOT_UNIQUE"})
             else: report("EF_LIVE",{"status":"RANGE_UNVERIFIED"})
         except Exception as e: report("EF_LIVE",{"status":"LIVE_PROBE_"+type(e).__name__})
 # Reproducible local synthetic control, not a TorrServer claim.
 try:
+    if FF=="FFMPEG_UNAVAILABLE": raise ValueError("FFMPEG_UNAVAILABLE")
     srt=ROOT/"lab.srt";mkv=ROOT/"lab.mkv"
     def fmt(s): return f"{s//3600:02}:{s%3600//60:02}:{s%60:02},000"
     srt.write_text("".join(f"{i}\n{fmt(i-1)} --> {fmt(i)}\nSynthetic cue {i:03}\n\n" for i in range(1,141)),encoding="utf-8")
@@ -284,6 +340,6 @@ report("EF_LAB_END",{"production_changes":False,"provider_calls":0,"tv_commands"
 '@
 $file=Join-Path $lab 'ef_lab.py'
 [IO.File]::WriteAllText($file,$script,[Text.UTF8Encoding]::new($false))
-& $py.Source $file $ff.Source $portsArg $lab
+& $py.Source $file $ff $portsArg $lab
 if ($LASTEXITCODE -ne 0) { throw 'EF_LAB_PYTHON_FAILED' }
 } finally { Remove-Item -LiteralPath $lab -Recurse -Force -ErrorAction SilentlyContinue }
