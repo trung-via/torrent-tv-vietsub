@@ -1635,6 +1635,20 @@ for ($i=0; $i -lt $waitSeconds; $i++) {
             Write-Output ('AGY_WEBSITE_DIAG_' + $field.ToUpperInvariant() + '=' + $value)
         }
     }
+    if ($receipt.operation -ceq 'owner-ef-r04a-offline') {
+        $f=Join-Path $outbox ('ef-r04a-'+$nonce+'.json')
+        $item=Get-Item -LiteralPath $f -Force -ErrorAction Stop
+        if($item.Length -le 0 -or $item.Length -gt 4096 -or ($item.Attributes -band [IO.FileAttributes]::ReparsePoint)){throw 'EF_R04_SUMMARY_INVALID'}
+        $v=Get-Content -LiteralPath $f -Raw|ConvertFrom-Json
+        $strings=@('state','scope')
+        $nums=@('checkpoint_count','window_count','start_ordinal','end_ordinal','start_ms','end_ms','source_roundtrip','initial_count','initial_batches','extension_count','total_translated','mock_calls','unique_ordinals','first_batch','last_batch','timeline_match','reopen_no_calls','segment_complete','film_complete','p4_applied','p4_duplicate_noop','changed_source_rejected','elapsed_ms','real_provider_calls','media_http_requests')
+        $expected=@('schema','nonce')+$strings+$nums
+        if($v.schema -cne 'TTV-EF-R04A-V1' -or $v.nonce -cne $nonce -or (@($v.PSObject.Properties.Name|Sort-Object)-join ',') -cne (@($expected|Sort-Object)-join ',')){throw 'EF_R04_FIELDS_INVALID'}
+        foreach($k in $strings){if([string]$v.$k -cnotmatch '^[A-Za-z0-9._+\-]{1,100}$'){throw 'EF_R04_STRING_INVALID'}}
+        foreach($k in $nums){if($v.$k -isnot [ValueType] -or [long]$v.$k -lt -1 -or [long]$v.$k -gt 1000000000000){throw 'EF_R04_METRIC_INVALID'}}
+        if($v.real_provider_calls -ne 0 -or $v.media_http_requests -ne 0 -or $v.film_complete -ne 0 -or $v.total_translated -gt 200){throw 'EF_R04_BUDGET_INVALID'}
+        foreach($k in ($strings+$nums)){Write-Output ('HOSTOPS_EF_R04A_'+$k.ToUpperInvariant()+'='+$v.$k)}
+    }
     if ($receipt.operation -ceq 'owner-ef-r03-readonly') {
         $f=Join-Path $outbox ('ef-r03-'+$nonce+'.json')
         $item=Get-Item -LiteralPath $f -Force -ErrorAction Stop
