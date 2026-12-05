@@ -10,7 +10,7 @@ from concurrent.futures import ThreadPoolExecutor
 from threading import Lock
 from typing import Callable
 
-from voiceover_revision import TranslationRevision, plan_voiceover, assess_voice_fit
+from voiceover_revision import TranslationRevision, plan_voiceover
 from voiceover_vieneu import DEFAULT_VOICE_CACHE_ID
 
 
@@ -215,16 +215,12 @@ class VieNeuBatchConsumer:
             # Release each verified cue as soon as its WAV is committed,
             # without waiting for the complete 50/120-cue batch.
             # Sink failures never discard successful audio or rerun AGY.
-            if (self.on_audio_ready is not None
-                    and assess_voice_fit(
-                        cue_duration_ms=cue.end_ms - cue.start_ms,
-                        audio_duration_ms=present.duration_ms) in ("PLAY_AS_IS", "TIME_STRETCH")):
+            # Subtitle display duration is not a voice playback budget.
+            if self.on_audio_ready is not None:
                 try:
                     self.on_audio_ready(revision, cue, present)
                 except Exception:
                     self._note("VOICEOVER_AUDIO_REGISTRATION_FAILED")
-            elif self.on_audio_ready is not None:
-                self._note("VOICEOVER_CUE_TOO_LONG_ORIGINAL_AUDIO")
         if len(receipts) != full.translated_count:
             self._note("VOICEOVER_COVERAGE_PARTIAL")
         return tuple(receipts), False

@@ -31,6 +31,7 @@ internal class P4VoiceoverController(
     private var inflight = false
     private var lastFetchAt = 0L
     private var lastPosition: Long? = null
+    private var epochStartMs: Long? = null
     private var failures = 0
     private var failedCue = -1
     private var failedCueAttempts = 0
@@ -48,6 +49,7 @@ internal class P4VoiceoverController(
             player.reset()
             receiver.resetForSeek(sid, mediaKey)
             cursor = 0
+            epochStartMs = null
         }
         failures = 0
         failedCue = -1
@@ -77,6 +79,7 @@ internal class P4VoiceoverController(
             player.reset()
             return false
         }
+        if (epochStartMs == null && playing && !buffering) epochStartMs = positionMs
         val speaking = player.tick(positionMs, playing, buffering)
         val now = SystemClock.uptimeMillis()
         val fetchIntervalMs = if (failures > 0) 5_000L else 1_800L
@@ -99,9 +102,7 @@ internal class P4VoiceoverController(
                     failures++
                     // A stale heartbeat or interrupted LAN is not permanent.
                     if (failures == 3) {
-                        player.reset()
-                        receiver.resetForSeek(sid, mediaKey)
-                        cursor = 0
+                        // Network errors must not interrupt an already prepared WAV.
                         onUnavailable("P4_VOICE_OWNER_AUDIO_UNAVAILABLE")
                     }
                 }
@@ -130,9 +131,10 @@ internal class P4VoiceoverController(
                 }
                 receiver.verify(offer, sid, mediaKey)
                 previous = offer.cueNumber
-                // A late title can have many already-spoken captions. Advance
-                // only AFTER verifying their per-cue signatures.
-                if (offer.endMs < sampledPosition - 250L) {
+                // Only exclude history predating this enable/seek epoch.
+                // A queued or late-produced cue within the epoch must finish.
+                val epoch = epochStartMs ?: sampledPosition
+                if (P4VoiceoverTimeline.beforeEpoch(offer.endMs, epoch)) {
                     cursor = offer.cueNumber
                     continue
                 }
@@ -208,6 +210,7 @@ internal class P4VoiceoverController(
         player.reset()
         receiver.resetForSeek(sid, mediaKey)
         lastPosition = null
+        epochStartMs = null
         failures = 0
         failedCue = -1
         failedCueAttempts = 0

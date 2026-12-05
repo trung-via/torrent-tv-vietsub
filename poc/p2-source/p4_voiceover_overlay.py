@@ -32,20 +32,27 @@ CANCEL_BODY = """                handler.removeCallbacks(p3ActivationTick)
 
 VOICE_FIELDS = """    private var p4VoiceController: P4VoiceoverController? = null
     private var p4VoiceMode = "SUBS"
-    private var p4VoiceDucked = false
+    private var p4VoiceSpeaking = false
+    private var p4ReadySession: String? = null
+    private var p4ReadyCount = 0
+    private var p4ReadyTotal = 0
 
-    private fun p4VoiceDuck(on: Boolean) {
-        if (p4VoiceDucked != on) {
-            (engine as? VlcEngine)?.p4VoiceoverDuck(on)
-            p4VoiceDucked = on
+    private fun p4ReadyLabel(): String {
+        val sid = p4LanScope?.sessionId
+        if (sid != null && p4ReadySession == sid) {
+            return "Tắt Vietsub AI · Sẵn sàng (${p4ReadyCount}/${p4ReadyTotal})"
         }
+        return "Tắt Vietsub AI · Đang chờ bản dịch"
     }
 
     private fun stopP4Voice() {
         handler.removeCallbacks(p4VoiceTick)
         p4VoiceController?.close()
         p4VoiceController = null
-        p4VoiceDuck(false)
+        p4VoiceSpeaking = false
+        p4ReadySession = null
+        p4ReadyCount = 0
+        p4ReadyTotal = 0
         p4VoiceMode = "SUBS"
     }
 
@@ -63,7 +70,7 @@ VOICE_FIELDS = """    private var p4VoiceController: P4VoiceoverController? = nu
             val speaking = p4VoiceController?.tick(scope.sessionId, media,
                 engine.positionMs, engine.playWhenReady && session.firstFrame,
                 engine.isBuffering) == true
-            p4VoiceDuck(speaking)
+            p4VoiceSpeaking = speaking
             handler.postDelayed(this, 150L)
         }
     }
@@ -73,7 +80,7 @@ VOICE_FIELDS = """    private var p4VoiceController: P4VoiceoverController? = nu
         val r = if (::session.isInitialized) session.request else null
         val media = if (r == null) null else P1ProductionSubtitles.mediaKey(r, index())
         if (media != null) p4VoiceController?.seeked(scope.sessionId, media)
-        p4VoiceDuck(false)
+        p4VoiceSpeaking = false
     }
 
     private fun setP4VoiceMode(next: String) {
@@ -84,7 +91,7 @@ VOICE_FIELDS = """    private var p4VoiceController: P4VoiceoverController? = nu
         val controller = p4VoiceController ?: return
         p4VoiceMode = next
         controller.setMode(next)
-        if (next == "SUBS") p4VoiceDuck(false)
+        if (next == "SUBS") p4VoiceSpeaking = false
     }
 
     private fun cancelP3ViewerAndP4(current: PlayRequest?) {
@@ -108,28 +115,6 @@ MENU = """        if (p4LanScope != null) {
         }
 """
 
-DUCK = """    private var p4VoiceOriginalVolume: Int? = null
-
-    internal fun p4VoiceoverDuck(on: Boolean) {
-        if (released) return
-        call {
-            if (on) {
-                if (p4VoiceOriginalVolume == null) {
-                    val original = mp.volume
-                    if (original >= 0) {
-                        p4VoiceOriginalVolume = original
-                        mp.setVolume(original * 30 / 100)
-                    }
-                }
-            } else {
-                p4VoiceOriginalVolume?.let { mp.setVolume(it) }
-                p4VoiceOriginalVolume = null
-            }
-        }
-    }
-
-"""
-
 def once(text: str, old: str, new: str) -> str:
     if text.count(old) != 1:
         raise ValueError("P4_VOICE_CURRENT_ANCHOR_DRIFT " + old.strip()[:80])
@@ -144,13 +129,24 @@ def patch_activity(text: str) -> str:
     text = once(text, "    private fun unbindP4Session() {",
                 "    private fun unbindP4Session() {\n        stopP4Voice()")
     text = once(text, CANCEL_BODY, "                cancelP3ViewerAndP4(current)")
+    # This anchor follows the durable import, receiver ACK and live-session check.
+    text = once(text, '                                android.util.Log.i("TorrentTV-Vietsub", "P4_TV_OVERLAY_INSTALLED")',
+                '''                                val firstReady = p4ReadySession != sid
+                                p4ReadySession = sid
+                                p4ReadyCount = offer.translatedCount
+                                p4ReadyTotal = offer.totalCount
+                                if (firstReady) showMessage(
+                                    "Vietsub AI đã sẵn sàng", false)
+                                android.util.Log.i("TorrentTV-Vietsub", "P4_TV_OVERLAY_INSTALLED")''')
+    text = once(text, '"Tắt Vietsub AI" else "Bật Vietsub AI", "AD01.10")',
+                'p4ReadyLabel() else "Bật Vietsub AI", "AD01.10")')
     text = once(text, '        add(if (p4BackgroundEnabled()) "Nền mờ phụ đề: Bật"',
                 MENU + '        add(if (p4BackgroundEnabled()) "Nền mờ phụ đề: Bật"')
     # Suppress only current AI overlay while the cue is actually speaking.
     # No native track changes, no lost G1 cursor or persistent OFF on VOICE.
     text = once(text, 'val text = if (nativeSelected || session.error != null) "" else',
                 'val text = if (nativeSelected || session.error != null ||\n' +
-                '                (p4VoiceMode == "VOICE" && p4VoiceDucked)) "" else')
+                '                (p4VoiceMode == "VOICE" && p4VoiceSpeaking)) "" else')
     if text.count("engine.seekTo(t)") != 2:
         raise ValueError("P4_VOICE_SEEK_ANCHOR_DRIFT")
     text = text.replace("engine.seekTo(t)", "p4ResetVoiceOnSeek(); engine.seekTo(t)")
@@ -159,10 +155,8 @@ def patch_activity(text: str) -> str:
     return text
 
 def patch_vlc(text: str) -> str:
-    if "p4VoiceoverDuck(" in text:
-        raise ValueError("P4_VOICE_VLC_ALREADY_APPLIED")
-    return once(text, "    private fun setAudio(es: Int) {",
-                DUCK + "    private fun setAudio(es: Int) {")
+    # The upstream VLC engine remains untouched by narration.
+    return text
 
 def apply(root: Path) -> None:
     package = root / "android/app/src/main/java/com/spacesarmat/omp/player"

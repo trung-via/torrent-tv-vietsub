@@ -13,6 +13,8 @@ class VoiceCurrentOverlayTests(unittest.TestCase):
             START.splitlines()[0],
             "    private fun unbindP4Session() {",
             CANCEL_BODY,
+            '                                android.util.Log.i("TorrentTV-Vietsub", "P4_TV_OVERLAY_INSTALLED")',
+            '"Tắt Vietsub AI" else "Bật Vietsub AI", "AD01.10")',
             '        add(if (p4BackgroundEnabled()) "Nền mờ phụ đề: Bật"',
             'val text = if (nativeSelected || session.error != null) "" else',
             "engine.seekTo(t)", "engine.seekTo(t)",
@@ -23,11 +25,17 @@ class VoiceCurrentOverlayTests(unittest.TestCase):
         out = patch_activity(source)
         self.assertIn("scope.certPinSha256, appliedRevision)", out)
         self.assertIn("requestVietsubForCurrent(current)", out)
-        self.assertIn('p4VoiceMode == "VOICE" && p4VoiceDucked', out)
+        self.assertIn('p4VoiceMode == "VOICE" && p4VoiceSpeaking', out)
+        self.assertIn("p4ReadySession != sid", out)
+        self.assertIn("p4ReadyCount = offer.translatedCount", out)
+        self.assertIn("p4ReadyLabel() else", out)
+        self.assertEqual(out.count("Vietsub AI đã sẵn sàng"), 1)
+        self.assertNotIn("p4VoiceDuck", out)
         self.assertIn("cancelP3ViewerAndP4(current)", out)
         self.assertEqual(out.count("P3SelectedMediaPublisher.cancelViewer("), 1)
         self.assertEqual(out.count("p4ResetVoiceOnSeek(); engine.seekTo(t)"), 2)
         self.assertIn("stopP4Voice()", out)
-        self.assertIn("mp.setVolume(it)", patch_vlc("    private fun setAudio(es: Int) {"))
+        vlc = "    private fun setAudio(es: Int) {"
+        self.assertEqual(vlc, patch_vlc(vlc))
         with self.assertRaises(ValueError):
             patch_activity(out)
