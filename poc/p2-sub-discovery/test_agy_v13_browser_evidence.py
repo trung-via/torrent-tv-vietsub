@@ -163,8 +163,15 @@ class V13EvidenceTests(unittest.TestCase):
             replace(retained,outcomes=(out(1,listing),out(3,runtime_detail),p.outcomes[-1])),
             observation=observation).cues,125)
         self.assertIn("AGY_EN_EXPLICIT_RUNTIME_CONFLICT",observation["quality_warnings"])
+        # Independent English detail still binds the candidate when list
+        # filtering was not observed; missing year is advisory, not language proof.
+        observation = {}
+        unfiltered = dict(listing,url=URL+"/en/search/moviename-example")
+        self.assertEqual(verify_evidence(BrowserRequest(MEDIA),
+            replace(retained,outcomes=(out(1,unfiltered),out(3,chosen),p.outcomes[-1])),
+            observation=observation).cues,125)
+        self.assertIn("AGY_EN_MEDIA_RELEASE_MISMATCH",observation["quality_warnings"])
         for bad_listing,bad_detail in (
-            (dict(listing,url=URL+"/en/search/moviename-example"),chosen),
             (listing,dict(chosen,title="Example Film subtitles")),
             (dict(listing,rows=[dict(listing["rows"][0],lang="ru")]),chosen),
             (listing,dict(chosen,language="Russian")),
