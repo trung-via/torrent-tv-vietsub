@@ -321,6 +321,8 @@ def site_evidence(records, source_page, page_argument, selected_release=None, se
     by_id = {}
     selected = None
     bound_read = False
+    release_seen = magnet_seen = False
+    page_epoch = 0
     denial = re.compile(r"access denied|403 forbidden|verify (?:you are|that you are) human|making sure you.re not a bot|anti.bot challenge|just a moment|captcha",re.I)
 
     def identity(event, step, info):
@@ -344,8 +346,14 @@ def site_evidence(records, source_page, page_argument, selected_release=None, se
             continue
         key = identity(event,step,info)
         params = info.get("parameters")
-        if isinstance(params,dict) and params.get("ToolName"):
-            pending = (params["ToolName"],next((params[k] for k in ("ServerName","Server","serverName","server") if k in params),None),page_argument(params))
+        if isinstance(params,dict) and params.get("ToolName") and (key is None or key not in by_id):
+            name, server, page = params["ToolName"], next((params[k] for k in ("ServerName","Server","serverName","server") if k in params),None), page_argument(params)
+            # Keep separate reads in one page epoch, even if a response arrives late.
+            if server == "ttv-browser" and (name == "navigate_page" or
+                    (name == "select_page" and page != selected)):
+                release_seen = magnet_seen = False
+                page_epoch += 1
+            pending = (name,server,page,page_epoch)
             if key is not None:
                 by_id[key] = pending
         if "output" not in info and not info.get("error") and not step.get("error"):
@@ -356,16 +364,25 @@ def site_evidence(records, source_page, page_argument, selected_release=None, se
             if pair[0] == "list_pages":
                 pages = [source_page(output,h) for h in ("ext.to","www.ext.to")]
                 pages = [p for p in pages if p is not None]
-                selected = pages[0] if len(pages)==1 else None
+                next_page = pages[0] if len(pages)==1 else None
+                if next_page != selected:
+                    release_seen = magnet_seen = False
+                    page_epoch += 1
+                selected = next_page
+            elif pair[0] == "navigate_page":
+                release_seen = magnet_seen = False
+                page_epoch += 1
             elif pair[0] in ("take_snapshot","evaluate_script") and selected is not None and pair[2] == selected and isinstance(output,str) and output.strip():
                 if denial.search(output):
                     return "ACCESS_BLOCKED"
-                # The native CLI may return a DOM read via evaluate_script,
-                # rather than a snapshot. For that path require the model's
-                # selected release label in the actual bound read output.
+                # Preserve exact label/link evidence, but accept separate
+                # successful reads within the same bound page/navigation.
                 if selected_magnet is not None:
-                    if label and label in normalize(output) and selected_magnet in output:
-                        bound_read = True
+                    if pair[3] == page_epoch:
+                        release_seen = release_seen or bool(label and label in normalize(output))
+                        magnet_seen = magnet_seen or bool(selected_magnet and selected_magnet in output)
+                        if release_seen and magnet_seen:
+                            bound_read = True
                 elif pair[0] == "take_snapshot" or (label and label in normalize(output)):
                     bound_read = True
         if pair == pending:
