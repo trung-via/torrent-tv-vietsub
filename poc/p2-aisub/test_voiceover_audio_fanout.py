@@ -227,6 +227,22 @@ class FanoutTests(unittest.TestCase):
                 flow.close()
             self.assertEqual(events, keys_a[:1] + keys_b + keys_a[1:])
 
+    def test_long_natural_wav_is_registered_without_timing_veto(self):
+        class LongTts:
+            def stream(self, cue):
+                # Valid five-second speech exceeds the fixture's display window.
+                yield [0.1] * (48_000 * 5)
+        with tempfile.TemporaryDirectory() as root:
+            store = VoiceoverWavStore(Path(root))
+            ready = []
+            sink = VieNeuBatchConsumer(
+                wav_store=store, tts=LongTts(), voice_id="v3turbo_test",
+                on_audio_ready=lambda rev, cue, receipt:
+                    ready.append((cue.number, receipt.duration_ms, cue.end_ms - cue.start_ms)))
+            self.assertEqual(len(sink(mkrev(cues=2))), 2)
+            self.assertEqual([row[0] for row in ready], [1, 2])
+            self.assertTrue(all(ms > span * 1.25 for _, ms, span in ready))
+
     def test_real_audio_consumer_uses_only_one_source_revision(self):
         class FakeTts:
             def __init__(self):
