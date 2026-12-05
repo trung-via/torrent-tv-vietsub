@@ -716,7 +716,7 @@ def build_owner_auto_flow(*, enabled: bool, cache_root: Path, state_root: Path,
         raise ValueError("AUTO_LEAN120_PARALLEL_LIMIT_INVALID")
     worker = AutomaticLean120Worker(
         state_root=state_root, profile=profile, glossary={},
-        first_window_cues=50, parallel_batches=int(parallel),
+        first_window_cues=20, parallel_batches=int(parallel),
         preserve_hydrogen_jobs=True,
     )
 

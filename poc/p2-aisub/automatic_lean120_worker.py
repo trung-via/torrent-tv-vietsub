@@ -153,55 +153,56 @@ class AutomaticLean120Worker:
 
     def progressive_session(self, source: AssumedEnglishSubtitle
                             ) -> ProgressiveSubtitleSession:
-        """Use 50-first for new jobs; continue an existing 120-first job.
+        """Use the configured layout for new jobs, preserve 20/50/120 layouts.
 
-        The fingerprint stays unchanged, so old completed/uncertain work is
-        never treated as an unrelated job eligible for a second provider call.
-        A committed first batch or retained result identifies its window
-        layout. An inflight marker without a result remains unknown: HOLD it.
+        The fingerprint stays unchanged. A durable first checkpoint or retained
+        result identifies the exact first-window IDs, never merely its length.
+        An inflight marker without a result remains unknown and is not replayed.
         """
-        session = ProgressiveSubtitleSession(
-            source.source_bytes, source.fmt, source.media_key,
-            first_window_cues=self.first_window_cues)
-        if self.first_window_cues is None:
-            return session
-        legacy = ProgressiveSubtitleSession(
-            source.source_bytes, source.fmt, source.media_key)
-        if session.windows[0].ids == legacy.windows[0].ids:
-            return session
+        def plan(limit):
+            return ProgressiveSubtitleSession(
+                source.source_bytes, source.fmt, source.media_key,
+                first_window_cues=limit)
+
+        session = plan(self.first_window_cues)
         folder = self.state_root / self.job_fingerprint(source)
         first = folder / "batch-0001.json"
         inflight = folder / "batch-0001.inflight"
-        if first.is_symlink() or inflight.is_symlink():
+        ready = folder / "result-0001.json"
+        if any(p.is_symlink() for p in (first, inflight, ready)):
             raise ValueError("AUTO_LEAN120_WINDOW_PLAN_UNVERIFIED")
         if not first.exists():
-            ready = folder / "result-0001.json"
-            if ready.is_symlink():
-                raise ValueError("AUTO_LEAN120_WINDOW_PLAN_UNVERIFIED")
             if inflight.exists():
                 if not ready.is_file():
                     raise ValueError("AUTO_LEAN120_WINDOW_PLAN_UNCERTAIN")
-                # The retained result identifies the original 50/120 window.
-                # Its full schema, job, ids and digest are checked before commit.
                 first = ready
             elif ready.exists():
                 raise ValueError("AUTO_LEAN120_WINDOW_PLAN_UNVERIFIED")
             else:
                 return session
         try:
-            if not first.is_file() or first.stat().st_size > 256 * 1024:
+            if not first.is_file() or not 0 < first.stat().st_size <= 256 * 1024:
                 raise ValueError("INVALID")
             record = json.loads(first.read_bytes())
-            if not isinstance(record, dict) or not isinstance(
-                    record.get("translations"), list):
+            rows = record["translations"]
+            if (not isinstance(rows, list) or not rows
+                    or any(not isinstance(row, dict)
+                           or type(row.get("id")) is not int for row in rows)):
                 raise ValueError("INVALID")
-            count = len(record["translations"])
-        except (OSError, ValueError, UnicodeError):
+            ids = tuple(row["id"] for row in rows)
+        except (OSError, ValueError, UnicodeError, TypeError, KeyError):
             raise ValueError("AUTO_LEAN120_WINDOW_PLAN_UNVERIFIED") from None
-        if count == len(legacy.windows[0].ids):
-            return legacy
-        if count == len(session.windows[0].ids):
+        # Layouts can coincide for short or character-limited sources.
+        # If their first IDs match, the subsequent 120-cue windows coincide.
+        # Full record/job/digest validation remains in run() and R2 restore.
+        if ids == session.windows[0].ids:
             return session
+        for limit in (20, 50, None):
+            if limit == self.first_window_cues:
+                continue
+            prior = plan(limit)
+            if ids == prior.windows[0].ids:
+                return prior
         raise ValueError("AUTO_LEAN120_WINDOW_PLAN_UNVERIFIED")
 
     def run(self, handoff: AssumedEnglishSubtitle, *,
