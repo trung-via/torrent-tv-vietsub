@@ -114,7 +114,7 @@ def make_integrated_https_server(*, wiring: OwnerP3StatusComposition,
 
 
 def _native_owner_factory(wiring):
-    """Opt-in source candidate; no provider or Chrome operation at startup."""
+    """Native production acquisition; no provider or Chrome operation at startup."""
     from p3_owner_state_wiring_r2 import R2OwnerP3StatusComposition
     from agy_v13_native_producer import owner_native_runner
     from agy_v13_browser_evidence import make_v13_acquirer
@@ -133,10 +133,12 @@ def _serve_and_consume(*, server: HTTPServer, wiring: OwnerP3StatusComposition,
                        agent: Callable[..., object]) -> None:
     """Lifecycle seam tested with fake server/agent; no extra queue/worker."""
     _validate_wiring(wiring)
-    # Wire the exact Owner cache before listening: a missing Brain SRT
-    # must not be consumed into a terminal REVIEW_REQUIRED event.
+    # Integrated R2 uses native G1 by default; explicit 0 remains the
+    # historical staged-EN rollback. Non-R2 callers keep their old default.
     from p3_signed_signal_to_owner import SignedP3ToOwner
-    native = os.environ.get("TTV_NATIVE_V13") == "1"
+    from p3_owner_state_wiring_r2 import R2OwnerP3StatusComposition
+    default = "1" if isinstance(wiring, R2OwnerP3StatusComposition) else "0"
+    native = os.environ.get("TTV_NATIVE_V13", default) == "1"
     listener = Thread(target=server.serve_forever,
                       kwargs={"poll_interval": 0.2},
                       name="torrent-tv-owner-p3-p4-https", daemon=True)

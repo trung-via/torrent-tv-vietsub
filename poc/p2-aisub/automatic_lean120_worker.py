@@ -69,6 +69,23 @@ def _job_fingerprint(handoff: AssumedEnglishSubtitle,
     return hashlib.sha256(_json_bytes(descriptor)).hexdigest()
 
 
+RETRYABLE_PREFLIGHT_REASONS = frozenset({
+    "AGY_OWNER_HOME_UNAVAILABLE",
+    "AGY_CLI_NOT_INSTALLED_FOR_OWNER",
+    "AGY_ACCOUNT_SETTINGS_UNREADABLE",
+    "AGY_ACCOUNT_SETTINGS_INVALID",
+    "AGY_ACCOUNT_REQUIRED_API_KEY_MODE_REFUSED",
+    "AGY_PERSONAL_ACCOUNT_MODE_REQUIRED",
+    "AGY_APP_ACCOUNT_SETTINGS_UNREADABLE",
+    "AGY_APP_ACCOUNT_SETTINGS_INVALID",
+    "AGY_ACCOUNT_REQUIRED_ADC_MODE_REFUSED",
+})
+
+
+class Lean120PreflightUnavailable(ValueError):
+    """Local admission failed before this invocation claimed new provider work."""
+
+
 class AutomaticLean120Worker:
     """Close EN -> verified progressive VI -> private output + P4 callback.
 
@@ -237,6 +254,24 @@ class AutomaticLean120Worker:
         # returning to the ordered commit loop. P4 sees only contiguous revisions.
         futures: dict[int, Future[dict[int, str]]] = {}
         pool = None
+        preflight_done = False
+
+        def ensure_new_provider(version: int) -> None:
+            # Called only by the ordered coordinator, before any new batch
+            # marker or parallel submission. Retained results are read offline.
+            nonlocal preflight_done
+            if (self.runner is not None or preflight_done
+                    or (folder / f"batch-{version:04d}.inflight").exists()
+                    or (folder / f"result-{version:04d}.json").exists()):
+                return
+            try:
+                preflight_provider(selected_profile)
+            except ValueError as exc:
+                if (len(exc.args) == 1 and isinstance(exc.args[0], str)
+                        and exc.args[0] in RETRYABLE_PREFLIGHT_REASONS):
+                    raise Lean120PreflightUnavailable(exc.args[0]) from None
+                raise
+            preflight_done = True
 
         def provider(window: TranslationWindow) -> dict[int, str]:
             if self.runner is None:
@@ -272,10 +307,6 @@ class AutomaticLean120Worker:
                 return translations
             if inflight.exists():
                 raise ValueError("AUTO_LEAN120_UNCERTAIN_BATCH_MANUAL_RECONCILE")
-            # Check the provider only for new work, before claiming any effect.
-            # Durable checkpoints and retained results never need a live CLI.
-            if self.runner is None:
-                preflight_provider(selected_profile)
             _write_new_synced(inflight, _json_bytes({
                 "schema": "TTV-P2-INFLIGHT-V1", "job": digest, "version": version}))
             translations = provider(window)
@@ -327,6 +358,7 @@ class AutomaticLean120Worker:
                     if version == 1 or pool is None:
                         # First window stays serial, but uses the same durable
                         # result-before-checkpoint path as all later windows.
+                        ensure_new_provider(version)
                         translations = translated_result(window)
                     else:
                         if version not in futures:
@@ -339,6 +371,7 @@ class AutomaticLean120Worker:
                                 ready = folder / f"result-{n:04d}.json"
                                 if cp.exists() or (marker.exists() and not ready.is_file()):
                                     break
+                                ensure_new_provider(n)
                                 futures[n] = pool.submit(translated_result, planned)
                             if version not in futures:
                                 raise ValueError("AUTO_LEAN120_UNCERTAIN_BATCH_MANUAL_RECONCILE")
