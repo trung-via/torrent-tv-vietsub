@@ -187,7 +187,8 @@ def load_prefix(folder,descriptor,rows,scale,target):
         required={str(n) for n in (1,50,120) if n<=count}
         if not isinstance(marks,dict) or set(marks)!=required or any(type(v) is not int or not 0<=v<=elapsed for v in marks.values()):raise ValueError()
         times={int(k):v for k,v in marks.items()}
-        if list(times.values())!=sorted(times.values()):raise ValueError()
+        ordered=[times[n] for n in sorted(times)]
+        if ordered!=sorted(ordered):raise ValueError()
         return [tuple(c) for c in cues],times,elapsed
     except (OSError,ValueError,TypeError,KeyError,UnicodeError):raise DiagnosticStop("RESUME_CHECKPOINT_INVALID") from None
 
@@ -538,7 +539,24 @@ def result():
              readers_before=-1,readers_after=-1,torrent_data_delta=-1,loaded_before=-1,loaded_after=-1,
              en_tracks=0,en_utf8_tracks=0,en_text_other=0,en_forced=0,en_eligible=0,en_default=0,track_choice="NOT_RUN",sub_tracks=0,sub_utf8=0,sub_other_text=0,sub_bitmap=0,sub_unknown_lang=0,sub_default_lang=0,en_name_only=0,sub_langs="NONE",ffp_state="NOT_RUN",ffp_sub_tracks=-1,ffp_en_tracks=-1,ffp_en_text=-1,ffp_en_bitmap=-1,fixture_b_cues=0,method="NOT_RUN",cue_cache="NOT_CHECKED",indexed_state="NOT_RUN",indexed_a=0,indexed_b=0,index_entries_a=0,index_entries_b=0,cluster_first_ms=-1,cluster_last_ms=-1,cluster_complete_ms=-1,track_a_cues=0,track_b_cues=0,track_a_first_ms=-1,track_a_50_ms=-1,track_a_120_ms=-1,track_b_first_ms=-1,track_b_50_ms=-1,track_b_120_ms=-1,track_a_first_pts_ms=-1,track_b_first_pts_ms=-1,index_payload_bytes=0,index_requests=0,cold_pieces=0,cold_piece_nominal=0,cold_payload_bytes=0,warm_payload_bytes=0,cache_refreshes=0,window_hits=0,target_last_pts_ms=-1,target_missing_relative=0,target_duplicate_points=0,target_unique_index_points=0,target_kind="NOT_RUN",index_first_ms=-1,resume_loaded=0,resume_new=0,resume_saved=0,resume_active_ms=0,resume_first_ms=-1,resume_50_ms=-1,resume_120_ms=-1,resume_next_index=1,checkpoint_state="NOT_RUN")
     try:
-        row["fixture"]="REUSED_R03D_NOT_REPEATED"
+        # New checkpoint contract only: local, synthetic 25 -> 120 round trip.
+        test_start=time.monotonic()
+        with tempfile.TemporaryDirectory(prefix="ttv-ef-resume-") as temp:
+            f=Path(temp)/"fixture";descriptor={"sample":"resume-control"}
+            rows=[(i*1000,i*10,0) for i in range(120)]
+            expected=[(i*1000,i*1000+500,"Synthetic cue "+str(i+1)) for i in range(120)]
+            commit_prefix(f,descriptor,expected[:25],{1:1},25)
+            prefix,marks,elapsed=load_prefix(f,descriptor,rows,1000000,120)
+            if prefix!=expected[:25] or marks!={1:1} or elapsed!=25:raise DiagnosticStop("RESUME_FIXTURE_PREFIX_MISMATCH")
+            commit_prefix(f,descriptor,prefix+expected[25:],{1:1,50:50,120:120},120)
+            final,marks,elapsed=load_prefix(f,descriptor,rows,1000000,120)
+            if final!=expected or marks!={1:1,50:50,120:120} or elapsed!=120:raise DiagnosticStop("RESUME_FIXTURE_FINAL_MISMATCH")
+            try:
+                load_prefix(f,{"sample":"different"},rows,1000000,120)
+            except DiagnosticStop as e:
+                if e.code!="RESUME_CHECKPOINT_INVALID":raise
+            else:raise DiagnosticStop("RESUME_FIXTURE_IDENTITY_MISMATCH")
+        row.update(fixture="RESUME_CHECKPOINT_MATCH",fixture_cues=120,fixture_ms=int((time.monotonic()-test_start)*1000))
         h,idx,size,single=selected();row["identity"]="HUMAN_WHALEFALL_METADATA_MATCH"
         before=snapshot(h);row.update(piece_bytes=before["piece"],readers_before=before["readers"],loaded_before=before["loaded"])
         rd=Reader(size,url=BASE+"/play/"+h+"/"+str(idx));rd.file_index=idx
