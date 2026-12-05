@@ -1604,8 +1604,8 @@ for ($i=0; $i -lt $waitSeconds; $i++) {
         $item=Get-Item -LiteralPath $f -Force -ErrorAction Stop
         if($item.Length -le 0 -or $item.Length -gt 4096 -or ($item.Attributes -band [IO.FileAttributes]::ReparsePoint)){throw 'EF_R03_SUMMARY_INVALID'}
         $v=Get-Content -LiteralPath $f -Raw|ConvertFrom-Json
-        $strings=@('state','identity','ffmpeg','ffprobe','fixture','track_choice')
-        $nums=@('fixture_cues','fixture_bytes','fixture_size','fixture_ms','live_cues','first_ms','fifty_ms','one20_ms','live_ms','live_bytes','requests','clusters','piece_bytes','piece_addresses','readers_before','readers_after','torrent_data_delta','loaded_before','loaded_after','en_tracks','en_utf8_tracks','en_text_other','en_forced','en_eligible','en_default')
+        $strings=@('state','identity','ffmpeg','ffprobe','fixture','track_choice','sub_langs','ffp_state')
+        $nums=@('fixture_cues','fixture_bytes','fixture_size','fixture_ms','live_cues','first_ms','fifty_ms','one20_ms','live_ms','live_bytes','requests','clusters','piece_bytes','piece_addresses','readers_before','readers_after','torrent_data_delta','loaded_before','loaded_after','en_tracks','en_utf8_tracks','en_text_other','en_forced','en_eligible','en_default','sub_tracks','sub_utf8','sub_other_text','sub_bitmap','sub_unknown_lang','sub_default_lang','en_name_only','ffp_sub_tracks','ffp_en_tracks','ffp_en_text','ffp_en_bitmap')
         $expected=@('schema','nonce')+$strings+$nums
         if($v.schema -cne 'TTV-EF-R03-V1' -or $v.nonce -cne $nonce -or (@($v.PSObject.Properties.Name|Sort-Object)-join ',') -cne (@($expected|Sort-Object)-join ',')){throw 'EF_R03_FIELDS_INVALID'}
         foreach($k in $strings){if([string]$v.$k -cnotmatch '^[A-Za-z0-9._+\-]{1,100}$'){throw 'EF_R03_STRING_INVALID'}}

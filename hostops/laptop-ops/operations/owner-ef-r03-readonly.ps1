@@ -181,7 +181,7 @@ class Reader:
 
 def scan(reader,target):
     cues=[]; marks={}; clusters=0; track=None; scale=1000000; state="NOT_RUN"
-    reader.track_diag=dict(en_tracks=0,en_utf8_tracks=0,en_text_other=0,en_forced=0,en_eligible=0,en_default=0,track_choice="NOT_RUN")
+    reader.track_diag=dict(en_tracks=0,en_utf8_tracks=0,en_text_other=0,en_forced=0,en_eligible=0,en_default=0,track_choice="NOT_RUN",sub_tracks=0,sub_utf8=0,sub_other_text=0,sub_bitmap=0,sub_unknown_lang=0,sub_default_lang=0,en_name_only=0,sub_langs="NONE")
     def stop(code):raise DiagnosticStop(code)
     def boundary(q,n,end):
         if n is None or q+n>end:stop("ELEMENT_SIZE_UNSUPPORTED")
@@ -212,10 +212,27 @@ def scan(reader,target):
                 for ident,data,_ in children(reader.payload(q,n)):
                     if ident!=0xAE:continue
                     f=fields(data)
-                    lang=f.get(0x22B59D,f.get(0x22B59C,b"und")).decode("utf-8","replace").lower()
-                    if number(f.get(0x83,b"\0"))!=17 or lang not in EN:continue
-                    diag["en_tracks"]+=1
+                    if number(f.get(0x83,b"\0"))!=17:continue
+                    diag["sub_tracks"]+=1
                     codec=f.get(0x86,b"")
+                    if codec==b"S_TEXT/UTF8":diag["sub_utf8"]+=1
+                    elif codec in (b"S_TEXT/ASS",b"S_TEXT/SSA",b"S_TEXT/WEBVTT"):diag["sub_other_text"]+=1
+                    elif codec in (b"S_HDMV/PGS",b"S_VOBSUB",b"S_DVBSUB"):diag["sub_bitmap"]+=1
+                    if 0x22B59D not in f and 0x22B59C not in f:diag["sub_default_lang"]+=1
+                    lang=f.get(0x22B59D,f.get(0x22B59C,b"eng")).decode("utf-8","replace").strip().lower()
+                    primary=lang.split("-",1)[0]
+                    # Only language codes, never track titles or subtitle payloads, in receipts.
+                    code=primary.upper() if re.fullmatch(r"[a-z]{2,3}",primary) else "OTHER"
+                    langs=set(diag["sub_langs"].split("."))-{"NONE"}
+                    langs.add(code)
+                    diag["sub_langs"]=".".join(sorted(langs))[:96]
+                    if not lang or primary in ("und","zxx","mul"):diag["sub_unknown_lang"]+=1
+                    name=f.get(0x536E,b"").decode("utf-8","replace")
+                    title_en=bool(re.search(r"(?i)(?<![A-Za-z])english(?![A-Za-z])",name))
+                    if primary not in ("en","eng") and lang!="english":
+                        if title_en:diag["en_name_only"]+=1
+                        if not (title_en and (not lang or primary=="und")):continue
+                    diag["en_tracks"]+=1
                     if codec!=b"S_TEXT/UTF8":
                         if codec in (b"S_TEXT/ASS",b"S_TEXT/SSA",b"S_TEXT/WEBVTT"):diag["en_text_other"]+=1
                         continue
@@ -224,7 +241,7 @@ def scan(reader,target):
                         diag["en_forced"]+=1;continue
                     if number(f.get(0xB9,b"\1"))!=1 or 0x6D80 in f or 0x23314F in f or number(f.get(0x56AA,b"\0"))!=0:continue
                     if 0xD7 not in f:continue
-                    tracks.append((number(f[0xD7]),number(f.get(0x88,b"\1"))==1,number(f.get(0x55AB,b"\0"))==1))
+                    tracks.append((number(f[0xD7]),number(f.get(0x88,b"\1"))==1,number(f.get(0x55AB,b"\0"))==1,primary not in ("en","eng") and lang!="english"))
                 diag["en_eligible"]=len(tracks)
                 diag["en_default"]=sum(t[1] for t in tracks)
                 if not tracks:
@@ -240,6 +257,7 @@ def scan(reader,target):
                 else:
                     # Measurement only, never a translation-source decision.
                     choice=min(pool,key=lambda t:t[0]);diag["track_choice"]="SAMPLE_ONLY"
+                if choice[3]:diag["track_choice"]="SAMPLE_NAME_ONLY"
                 track=choice[0]
             elif eid==0x1F43B675:
                 if track is None:stop("TRACKS_NOT_BEFORE_CLUSTER")
@@ -289,7 +307,7 @@ def result():
     row=dict(state="NOT_RUN",identity="UNVERIFIED",ffmpeg=version(ff),ffprobe=version(fp),fixture="NOT_RUN",fixture_cues=0,fixture_bytes=0,fixture_size=0,fixture_ms=0,
              live_cues=0,first_ms=-1,fifty_ms=-1,one20_ms=-1,live_ms=0,live_bytes=0,requests=0,clusters=0,piece_bytes=-1,piece_addresses=-1,
              readers_before=-1,readers_after=-1,torrent_data_delta=-1,loaded_before=-1,loaded_after=-1,
-             en_tracks=0,en_utf8_tracks=0,en_text_other=0,en_forced=0,en_eligible=0,en_default=0,track_choice="NOT_RUN")
+             en_tracks=0,en_utf8_tracks=0,en_text_other=0,en_forced=0,en_eligible=0,en_default=0,track_choice="NOT_RUN",sub_tracks=0,sub_utf8=0,sub_other_text=0,sub_bitmap=0,sub_unknown_lang=0,sub_default_lang=0,en_name_only=0,sub_langs="NONE",ffp_state="NOT_RUN",ffp_sub_tracks=-1,ffp_en_tracks=-1,ffp_en_text=-1,ffp_en_bitmap=-1)
     try:
         if row["ffmpeg"] in ("UNAVAILABLE","LAUNCH_FAILED"):raise DiagnosticStop("OWNER_FFMPEG_UNAVAILABLE")
         with tempfile.TemporaryDirectory(prefix="ttv-ef-r03-") as temp:
@@ -306,6 +324,13 @@ def result():
                 row.update(fixture_cues=len(c),fixture_bytes=rd.bytes,fixture_ms=rd.elapsed(),fixture="MATCH" if st=="EOF_COMPLETE" and c==expected else "MISMATCH_"+st)
             if row["fixture"]!="MATCH":raise DiagnosticStop("FIXTURE_NOT_VERIFIED")
         h,idx,size,single=selected();row["identity"]="HUMAN_WHALEFALL_METADATA_MATCH"
+        try:
+            ffp=api("/ffp/"+h+"/"+str(idx),cap=131072,timeout=4)
+            if not isinstance(ffp,dict) or not isinstance(ffp.get("streams"),list):raise DiagnosticStop("FFP_SCHEMA")
+            subs=[s for s in ffp["streams"] if isinstance(s,dict) and s.get("codec_type")=="subtitle"]
+            ens=[s for s in subs if isinstance(s.get("tags"),dict) and str(s["tags"].get("language","")).lower().split("-",1)[0] in ("eng","en","english")]
+            row.update(ffp_state="HTTP_200",ffp_sub_tracks=len(subs),ffp_en_tracks=len(ens),ffp_en_text=sum(s.get("codec_name") in ("subrip","ass","ssa","webvtt","mov_text","text") for s in ens),ffp_en_bitmap=sum(s.get("codec_name") in ("hdmv_pgs_subtitle","dvd_subtitle","dvb_subtitle") for s in ens))
+        except DiagnosticStop as e:row["ffp_state"]=e.code
         before=snapshot(h);row.update(piece_bytes=before["piece"],readers_before=before["readers"],loaded_before=before["loaded"])
         rd=Reader(size,url=BASE+"/play/"+h+"/"+str(idx))
         c,m,clusters,state=scan(rd,120);parse_ms=rd.elapsed();row.update(rd.track_diag);after=snapshot(h)
