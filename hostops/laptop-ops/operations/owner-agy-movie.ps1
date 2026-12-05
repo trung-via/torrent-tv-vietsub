@@ -421,7 +421,7 @@ def main():
     elif mode != "SMOKE":
         return "E1_PRODUCTION_INGRESS_NOT_ENABLED"
     sys.path.insert(0, str(root / "OwnerBridge/app/poc/p2-sub-discovery"))
-    from owner_g2_support import preflight_antigravity, _ensure_browser_listener, _session_settings, wait_observed_cli
+    from owner_g2_support import preflight_antigravity, _ensure_browser_listener, _session_settings, wait_observed_cli, close_completed_browser
     from agy_owner_warm_session import _source_page, _page_argument
     cli = preflight_antigravity()
     ps = shutil.which("pwsh")
@@ -457,6 +457,7 @@ def main():
     target = tab.get("id")
     if not isinstance(target,str) or not target:
         return "E1_TASK_TAB_UNVERIFIED"
+    browser_complete = False
     try:
         env = dict(os.environ)
         for k in ("GEMINI_API_KEY","GOOGLE_API_KEY","GOOGLE_GEMINI_BASE_URL","AGY_ADC_AUTH","GOOGLE_CLOUD_PROJECT","GOOGLE_CLOUD_QUOTA_PROJECT"):
@@ -521,6 +522,7 @@ def main():
             return "E1_CLI_FAILED"
         if request is not None:
             if site == "ACCESS_BLOCKED" or (final and final.get("status")=="ACCESS_BLOCKED"):
+                browser_complete = site == "ACCESS_BLOCKED" and status == "ACCESS_BLOCKED"
                 return "E1_EXTTO_ACCESS_BLOCKED"
             failure=terminal_failure(diagnostics,final)
             if failure:
@@ -529,6 +531,8 @@ def main():
                 return "E1_EXTTO_SITE_UNVERIFIED"
             if status is None:
                 return "E1_EXTTO_DYNAMIC_RESULT_UNVERIFIED"
+            # Only a verified terminal browser result permits graceful close.
+            browser_complete = status in ("CANDIDATE_SELECTED", "NO_MATCH")
             learning_started=time.monotonic()
             learning_status=update_learning(root/"LaptopHostOps",run,memory,memory_digest,memory_state,learning_proposal,nonce,status=="CANDIDATE_SELECTED" and not diagnostics["faults"])
             timing["learning_ms"]=round((time.monotonic()-learning_started)*1000)
@@ -547,6 +551,7 @@ def main():
             return "E1_EXTTO_MODEL_"+status
         if not observed or not final or final.get("status")!="SMOKE_OK" or final.get("title")!=marker:
             return "E1_SMOKE_EVIDENCE_MISSING"
+        browser_complete = True
         return "E1_SINGLE_COLD_9556_SMOKE_PASS"
     finally:
         # Private, best-effort phase telemetry; never change a terminal result.
@@ -557,16 +562,10 @@ def main():
             write(run/"cli-timing.json",{"schema":"TTV-CLI-PHASE-TIMING-V1",**timing})
         except OSError:
             pass
-        # Keep the real site tab persistent; close only the historical local smoke tab.
-        try:
-            if request is not None or not created:
-                return_close = False
-            else:
-                return_close = True
-            if return_close:
-                opener.open("http://127.0.0.1:9556/json/close/"+urllib.parse.quote(target,safe=""),timeout=5).close()
-        except Exception:
-            pass
+        # The browser result and any selected handoff are already retained.
+        # Keep ambiguous/timeout evidence; do not touch another profile.
+        if browser_complete:
+            close_completed_browser(ps, PROFILE, PORT, run)
 try:
     print(main())
 except Exception:
