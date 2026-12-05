@@ -153,6 +153,26 @@ class NativeProducerTests(unittest.TestCase):
             probe_selected(reader, MEDIA, mock.Mock(side_effect=TorrServerProbeBlocked("UNAVAILABLE")), fallback)
         fallback.assert_not_called()
 
+    def test_completed_browser_close_is_scoped_and_best_effort(self):
+        import owner_g2_support as support
+        with TemporaryDirectory() as temp:
+            root = Path(temp)
+            fake_os = mock.Mock(wraps=os)
+            fake_os.name = "nt"
+            with mock.patch.object(support, "os", fake_os), mock.patch.object(
+                    support.subprocess, "run", return_value=SimpleNamespace(returncode=0)) as invoke:
+                self.assertEqual(support.close_completed_browser("pwsh", root, 9555, root), "CLOSED")
+                args, kwargs = invoke.call_args
+                self.assertIn("Browser.close", args[0][-1])
+                self.assertNotIn("Stop-Process", args[0][-1])
+                self.assertEqual(kwargs["env"]["TTV_NATIVE_PORT"], "9555")
+                self.assertEqual(kwargs["env"]["TTV_NATIVE_PROFILE"], str(root))
+                invoke.return_value = SimpleNamespace(returncode=3)
+                self.assertEqual(support.close_completed_browser("pwsh", root, 9556, root), "IDENTITY_UNVERIFIED")
+                with self.assertRaises(ValueError):
+                    support.close_completed_browser("pwsh", root, 9444, root)
+                self.assertEqual(invoke.call_count, 2)
+
     def test_browser_recovery_uses_single_bounded_owner_command(self):
         with mock.patch("agy_v13_native_producer.subprocess.run", return_value=SimpleNamespace(returncode=0)) as run:
             _ensure_browser_listener("pwsh", Path("existing-profile"))
