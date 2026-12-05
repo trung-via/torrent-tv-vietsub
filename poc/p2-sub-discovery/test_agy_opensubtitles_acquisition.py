@@ -149,14 +149,11 @@ class AgyAcquisitionTests(unittest.TestCase):
             acquisitions.append((media, folder))
             return asset
 
-        def forbidden_network(*args):
-            raise AssertionError("OLD_DISCOVERY_PATH_MUST_NOT_RUN")
-
         flow = AutomaticVietsubFlow(
-            client=OpenSubtitles(api_key="disabled", transport=forbidden_network),
             worker=worker, cache_root=cache,
             permissions=AutoPermissions(True, True), dual_mode=True,
             model_preflight=lambda: None, source_acquirer=fetch)
+        self.assertIsNone(flow.client)
         fp = _fingerprint(*MEDIA.key)
         first = flow.selected_media(NAME, verified_media=MEDIA,
                                     source_fingerprint=fp)

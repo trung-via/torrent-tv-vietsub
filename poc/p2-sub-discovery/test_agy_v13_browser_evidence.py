@@ -65,7 +65,7 @@ class V13EvidenceTests(unittest.TestCase):
 
     def test_compact_recipe_keeps_verifier_contract_and_rollback(self):
         self.assertEqual(RECIPE_VERSION, "V13.5")
-        self.assertEqual(VERIFICATION_REVISION, "V13.5-FLAT-ADVISORY-1")
+        self.assertEqual(VERIFICATION_REVISION, "V13.5-FLAT-ADVISORY-2")
         self.assertLess(len(RECIPE), len(RECIPE_V13_1) * 0.75)
         self.assertLess(len(RECIPE), len(RECIPE_V13_4))
         self.assertIn('Return ONLY compact JSON', RECIPE)
@@ -210,6 +210,23 @@ class V13EvidenceTests(unittest.TestCase):
         with self.assertRaises(AgyEnglishUnavailable):
             self.verify(replace(retained,artifacts=(dict(p.artifacts[0],candidate_refs=["/en/download/sub/222"]),)))
 
+    def test_missing_measured_metadata_is_advisory_only_for_bound_artifact(self):
+        p = replace(proof(), duration_seconds=None, fps=None)
+        observation = {}
+        prompt = BrowserRequest(MEDIA).prompt(duration_seconds=None, fps=None)
+        self.assertIn('"duration": null', prompt)
+        self.assertIn('"fps": null', prompt)
+        self.assertEqual(verify_evidence(BrowserRequest(MEDIA), p,
+                         observation=observation).contents, p.download_bytes)
+        self.assertIsNone(observation["timeline_span_fraction"])
+        self.assertIn("AGY_EN_VIDEO_METADATA_UNAVAILABLE", observation["quality_warnings"])
+        self.assertEqual(observation["sync"], "UNVERIFIED")
+        for bad in (replace(p, fps=24), replace(p, duration_seconds=0),
+                    replace(p, fresh_download_verified=False),
+                    replace(p, media=replace(MEDIA, file_index=MEDIA.file_index+1))):
+            with self.assertRaises(AgyEnglishUnavailable):
+                self.verify(bad)
+
     def test_duration_overrun_is_advisory_without_retiming(self):
         p = replace(proof(), duration_seconds=1)
         observation = {}
@@ -322,6 +339,8 @@ class V13EvidenceTests(unittest.TestCase):
                                               state_root=root / "state",
                                               native_browser_runner=runner)
             self.assertIs(default.source_acquirer, acquire_brain_english)
+            self.assertIsNone(default.client)
+            self.assertIsNone(candidate.client)
             self.assertEqual(candidate.worker.first_window_cues, 50)
             self.assertEqual(candidate.worker.profile, default.worker.profile)
             self.assertEqual(calls, [])
