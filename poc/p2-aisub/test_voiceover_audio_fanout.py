@@ -138,6 +138,55 @@ class FanoutTests(unittest.TestCase):
             flow.close(wait=True)
         self.assertEqual([r.media_key for r in audio], [KEY])
 
+    def test_old_voice_history_is_bounded_and_exact_request_restores_work(self):
+        old = mkrev()
+        audio = []
+        flow = DualSubtitleVoiceConsumer(subtitle_sink=lambda *_: None,
+                                        voice_sink=audio.append, require_request=True)
+        try:
+            flow.request_media(old.media_key, old.source_sha256)
+            # No model work merely because authenticated intent is remembered.
+            for n in range(20):
+                key = "media." + f"{n:064x}"
+                flow.request_media(key, SRC)
+            self.assertLessEqual(len(flow._requested), 16)
+            self.assertNotIn((old.media_key, SRC), flow._requested)
+            flow.offer(old)
+            self.assertIsNone(flow._executor)
+            flow.request_media(old.media_key, SRC)
+            flow.offer(old)
+        finally:
+            flow.close(wait=True)
+        self.assertEqual(audio, [old])
+
+    def test_active_and_pending_history_survive_unrelated_requests(self):
+        started, release = Event(), Event()
+        audio = []
+        first = mkrev()
+        second = mkrev(media_key="media."+"c"*64)
+        def voice(rev):
+            audio.append(rev)
+            if rev == first:
+                started.set()
+                release.wait(3)
+        flow = DualSubtitleVoiceConsumer(subtitle_sink=lambda *_: None,
+                                        voice_sink=voice, require_request=True)
+        try:
+            flow.request_media(first.media_key, SRC)
+            flow.offer(first)
+            self.assertTrue(started.wait(2))
+            flow.request_media(second.media_key, SRC)
+            flow.offer(second)
+            for n in range(20):
+                flow.request_media("media."+f"{n:064x}", SRC)
+            self.assertIn((first.media_key, SRC), flow._requested)
+            self.assertIn((second.media_key, SRC), flow._requested)
+            self.assertLessEqual(len(set(flow._requested)|set(flow._seen)), 16)
+        finally:
+            release.set()
+            flow.close(wait=True)
+        self.assertEqual(audio, [first, second])
+
     def test_no_voice_sink_means_no_thread_or_model(self):
         subtitles = []
         flow = DualSubtitleVoiceConsumer(
@@ -195,6 +244,25 @@ class FanoutTests(unittest.TestCase):
             self.assertEqual(tts.calls, [1, 2, 1])
             self.assertEqual(len(sink(mkrev())), 2)
             self.assertEqual(tts.calls, [1, 2, 1])
+
+    def test_local_retry_history_is_bounded_and_good_wav_reused_after_return(self):
+        class Tts:
+            def __init__(self):
+                self.calls = []
+            def stream(self, cue):
+                self.calls.append(cue.tts_key)
+                yield [0.0, 0.25]
+        with tempfile.TemporaryDirectory() as root:
+            tts = Tts()
+            sink = VieNeuBatchConsumer(wav_store=VoiceoverWavStore(Path(root)), tts=tts)
+            original = mkrev()
+            self.assertEqual(len(sink(original)), 2)
+            for n in range(17):
+                sink(mkrev(media_key="media."+f"{n:064x}"))
+            self.assertLessEqual(len(sink._failures), 16)
+            before = len(tts.calls)
+            self.assertEqual(len(sink(original)), 2)
+            self.assertEqual(len(tts.calls), before)
 
     def test_current_film_preempts_at_cue_boundary_and_old_film_resumes(self):
         started, release = Event(), Event()
