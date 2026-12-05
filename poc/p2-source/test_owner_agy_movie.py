@@ -78,7 +78,7 @@ class MovieColdReceiptTests(unittest.TestCase):
         self.assertEqual(read(listing+snapshot(1,"verify you are human"),page,arg),"ACCESS_BLOCKED")
 
 
-    def test_selection_prompt_uses_student_v2_steps_and_soft_preferences(self):
+    def test_selection_prompt_uses_flexible_guidance_and_soft_preferences(self):
         make=self.ns["selection_prompt"]
         request={"title":"Synthetic Film A","year":2026}
         check=make(request,"abc")
@@ -88,7 +88,8 @@ class MovieColdReceiptTests(unittest.TestCase):
                              "pageId","evaluate_script","1080p hoặc 4K","4–12 GB",
                              "ưu tiên mềm","ACCESS_BLOCKED","Synthetic Film A"):
                 self.assertIn(fragment,prompt)
-            self.assertEqual(re.findall(r"(?m)^([1-8])\. ",prompt),list("12345678"))
+            for fragment in ("không bắt buộc thứ tự hoặc số lần gọi MCP", "select_page chỉ khi cần", "không bỏ pageId dù đã select_page", "gộp các dữ liệu độc lập", "Không đọc lại thông tin đã xác nhận"):
+                self.assertIn(fragment,prompt)
             self.assertNotIn("Trả báo cáo kết quả",prompt)
             self.assertNotIn("CDP 9555",prompt)
             self.assertNotIn("5000-12000",prompt)
