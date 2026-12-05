@@ -1048,6 +1048,23 @@ for ($i=0; $i -lt $waitSeconds; $i++) {
         }
         if($v.status -cne 'COMPLETE'){throw 'AV_LAB_RUN_FAILED'}
     }
+    if ($receipt.operation -ceq 'owner-av04-adaptive-demo' -and $receipt.result -ceq 'SUCCESS') {
+        $f=Join-Path $outbox ('av04-'+$nonce+'.json')
+        $v=Get-Content -LiteralPath $f -Raw|ConvertFrom-Json
+        if($v.nonce -cne $nonce -or $v.status -cnotin @('COMPLETE','PARTIAL','FAILED') -or $v.error -cnotmatch '^(NONE|AV04_[A-Z_]+)$'){throw 'AV04_RECEIPT_INVALID'}
+        Write-Output ('AV04_STATUS='+$v.status)
+        Write-Output ('AV04_ERROR='+$v.error)
+        foreach($key in @('video','fit','rewritten','unresolved','reused')){
+            if($v.$key -isnot [ValueType] -or [int]$v.$key -lt 0 -or [int]$v.$key -gt 16){throw 'AV04_COUNT_INVALID'}
+            Write-Output ('AV04_'+$key.ToUpperInvariant()+'='+[int]$v.$key)
+        }
+        foreach($r in @($v.rows)){
+            if($r.ref -cnotmatch '^(TVHay|Thu-Hien)-[12]$' -or $r.cue -notin @(1,2,3,4) -or $r.action -cnotin @('REWRITE_FIT','UNRESOLVED')){throw 'AV04_ROW_INVALID'}
+            foreach($key in @('before','budget','after','attempts','rate')){if($r.$key -isnot [ValueType] -or $r.$key -lt 0 -or $r.$key -gt 60000){throw 'AV04_VALUE_INVALID'}}
+            Write-Output ('AV04_CUE='+($r|ConvertTo-Json -Compress))
+        }
+        if($v.status -ceq 'FAILED'){throw 'AV04_RUN_FAILED'}
+    }
     Write-Output 'HOSTOPS_OWNER_OPS=SUCCESS_OWNER_PRIVATE_LOG'
     Write-Output ('HOSTOPS_OWNER_OPS_OPERATION=' + $receipt.operation)
     if (($movieIngress -and $movieMode -ceq 'play' -and $receipt.operation -ceq 'owner-agy-movie') -or $receipt.operation -cin @('owner-breeder-handoff-resume','owner-r05-handoff-delta-resume')) {
