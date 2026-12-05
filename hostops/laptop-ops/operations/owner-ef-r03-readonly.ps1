@@ -181,6 +181,7 @@ class Reader:
 
 def scan(reader,target):
     cues=[]; marks={}; clusters=0; track=None; scale=1000000; state="NOT_RUN"
+    reader.track_diag=dict(en_tracks=0,en_utf8_tracks=0,en_text_other=0,en_forced=0,en_eligible=0,en_default=0,track_choice="NOT_RUN")
     def stop(code):raise DiagnosticStop(code)
     def boundary(q,n,end):
         if n is None or q+n>end:stop("ELEMENT_SIZE_UNSUPPORTED")
@@ -207,15 +208,39 @@ def scan(reader,target):
                 if not 0<scale<=1000000000:stop("TIMESTAMP_SCALE_INVALID")
             elif eid==0x1654AE6B:
                 tracks=[]
+                diag=reader.track_diag
                 for ident,data,_ in children(reader.payload(q,n)):
                     if ident!=0xAE:continue
                     f=fields(data)
                     lang=f.get(0x22B59D,f.get(0x22B59C,b"und")).decode("utf-8","replace").lower()
-                    if number(f.get(0x83,b"\0"))==17 and f.get(0x86)==b"S_TEXT/UTF8" and lang in EN and number(f.get(0x55AA,b"\0"))==0 and number(f.get(0xB9,b"\1"))==1:
-                        if 0x6D80 in f or 0x23314F in f or number(f.get(0x56AA,b"\0"))!=0:stop("TRACK_ENCODING_OR_TIMING_UNSUPPORTED")
-                        tracks.append(number(f[0xD7]))
-                if len(tracks)!=1:stop("EN_UTF8_TRACK_NOT_UNIQUE")
-                track=tracks[0]
+                    if number(f.get(0x83,b"\0"))!=17 or lang not in EN:continue
+                    diag["en_tracks"]+=1
+                    codec=f.get(0x86,b"")
+                    if codec!=b"S_TEXT/UTF8":
+                        if codec in (b"S_TEXT/ASS",b"S_TEXT/SSA",b"S_TEXT/WEBVTT"):diag["en_text_other"]+=1
+                        continue
+                    diag["en_utf8_tracks"]+=1
+                    if number(f.get(0x55AA,b"\0"))!=0:
+                        diag["en_forced"]+=1;continue
+                    if number(f.get(0xB9,b"\1"))!=1 or 0x6D80 in f or 0x23314F in f or number(f.get(0x56AA,b"\0"))!=0:continue
+                    if 0xD7 not in f:continue
+                    tracks.append((number(f[0xD7]),number(f.get(0x88,b"\1"))==1,number(f.get(0x55AB,b"\0"))==1))
+                diag["en_eligible"]=len(tracks)
+                diag["en_default"]=sum(t[1] for t in tracks)
+                if not tracks:
+                    if not diag["en_tracks"]:stop("EN_TRACK_NOT_FOUND")
+                    if not diag["en_utf8_tracks"]:stop("EN_UTF8_TRACK_NOT_FOUND")
+                    stop("EN_UTF8_NO_ELIGIBLE_TRACK")
+                normal=[t for t in tracks if not t[2]]
+                pool=normal or tracks
+                defaults=[t for t in pool if t[1]]
+                if len(tracks)==1:choice=tracks[0];diag["track_choice"]="UNIQUE_ELIGIBLE"
+                elif len(defaults)==1:choice=defaults[0];diag["track_choice"]="UNIQUE_DEFAULT"
+                elif len(pool)==1:choice=pool[0];diag["track_choice"]="UNIQUE_NON_HI"
+                else:
+                    # Measurement only, never a translation-source decision.
+                    choice=min(pool,key=lambda t:t[0]);diag["track_choice"]="SAMPLE_ONLY"
+                track=choice[0]
             elif eid==0x1F43B675:
                 if track is None:stop("TRACKS_NOT_BEFORE_CLUSTER")
                 clusters+=1;cp=q;stamp=None
@@ -263,7 +288,8 @@ def result():
     ff=shutil.which("ffmpeg");fp=shutil.which("ffprobe")
     row=dict(state="NOT_RUN",identity="UNVERIFIED",ffmpeg=version(ff),ffprobe=version(fp),fixture="NOT_RUN",fixture_cues=0,fixture_bytes=0,fixture_size=0,fixture_ms=0,
              live_cues=0,first_ms=-1,fifty_ms=-1,one20_ms=-1,live_ms=0,live_bytes=0,requests=0,clusters=0,piece_bytes=-1,piece_addresses=-1,
-             readers_before=-1,readers_after=-1,torrent_data_delta=-1,loaded_before=-1,loaded_after=-1)
+             readers_before=-1,readers_after=-1,torrent_data_delta=-1,loaded_before=-1,loaded_after=-1,
+             en_tracks=0,en_utf8_tracks=0,en_text_other=0,en_forced=0,en_eligible=0,en_default=0,track_choice="NOT_RUN")
     try:
         if row["ffmpeg"] in ("UNAVAILABLE","LAUNCH_FAILED"):raise DiagnosticStop("OWNER_FFMPEG_UNAVAILABLE")
         with tempfile.TemporaryDirectory(prefix="ttv-ef-r03-") as temp:
@@ -282,8 +308,8 @@ def result():
         h,idx,size,single=selected();row["identity"]="HUMAN_WHALEFALL_METADATA_MATCH"
         before=snapshot(h);row.update(piece_bytes=before["piece"],readers_before=before["readers"],loaded_before=before["loaded"])
         rd=Reader(size,url=BASE+"/play/"+h+"/"+str(idx))
-        c,m,clusters,state=scan(rd,120);after=snapshot(h)
-        row.update(state=state,live_cues=len(c),first_ms=m.get(1,-1),fifty_ms=m.get(50,-1),one20_ms=m.get(120,-1),live_ms=rd.elapsed(),live_bytes=rd.bytes,requests=rd.requests,clusters=clusters,readers_after=after["readers"],loaded_after=after["loaded"])
+        c,m,clusters,state=scan(rd,120);parse_ms=rd.elapsed();row.update(rd.track_diag);after=snapshot(h)
+        row.update(state=state,live_cues=len(c),first_ms=m.get(1,-1),fifty_ms=m.get(50,-1),one20_ms=m.get(120,-1),live_ms=parse_ms,live_bytes=rd.bytes,requests=rd.requests,clusters=clusters,readers_after=after["readers"],loaded_after=after["loaded"])
         if before["data"]>=0 and after["data"]>=before["data"]:row["torrent_data_delta"]=after["data"]-before["data"]
         if single and before["piece"]>0:
             piece=before["piece"];row["piece_addresses"]=len({i for a,b in rd.spans for i in range(a//piece,b//piece+1)}) if piece>=16384 else -1
