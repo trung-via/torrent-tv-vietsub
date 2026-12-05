@@ -31,6 +31,14 @@ class MovieColdReceiptTests(unittest.TestCase):
         self.assertIn('subprocess.run(["taskkill.exe","/PID",str(proc.pid),"/T","/F"]', source)
         self.assertIn('return "E1_CLI_TIMEOUT_NO_REPLAY"', source)
 
+    def test_movie_browser_closes_only_after_known_terminal(self):
+        source = SOURCE.read_text(encoding="utf-8")
+        self.assertIn("browser_complete = False", source)
+        self.assertIn('browser_complete = status in ("CANDIDATE_SELECTED", "NO_MATCH")', source)
+        self.assertIn("if browser_complete:\n            close_completed_browser(ps, PROFILE, PORT, run)", source)
+        self.assertLess(source.index('write(run/"result.json",observation)'),
+                        source.index('browser_complete = status in'))
+
     def test_final_receipt_bound_to_request(self):
         row = {"request_id": "abc", "status": "SMOKE_OK", "title": "marker"}
         events = [{"event": "result", "result": {"response": json.dumps(row)}}]

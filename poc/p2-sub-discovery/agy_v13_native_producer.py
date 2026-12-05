@@ -31,7 +31,7 @@ from owner_selected_file_resolver import _one_basename
 from owner_torrserver_readonly import OwnerTorrServerReadError
 from owner_torrserver_ffp_tracks import TorrServerProbeBlocked, _read_local_ffp
 from translator_gateway import preflight_antigravity, _validated_antigravity_alias
-from owner_g2_support import run_observed_cli
+from owner_g2_support import run_observed_cli, close_completed_browser
 
 SITE = {"opensubtitles.org", "www.opensubtitles.org"}
 TOOLS = ("list_pages", "select_page", "navigate_page", "take_snapshot",
@@ -785,6 +785,8 @@ class NativeBrowserProducer:
             evidence["timeline_observation"] = observation
             _write(run / "evidence.json", evidence)
             _write(run / "verified.json", _receipt(request.media, asset))
+            if self.execute is run_windows:
+                close_completed_browser(shutil.which("pwsh"), self.profile, 9555, run)
             pending.unlink()
             return proof
         except Exception as exc:
@@ -801,6 +803,8 @@ class NativeBrowserProducer:
                 _write(run / "terminal.json", {"status": status,
                     "error_type": type(exc).__name__, "reason": code})
             if known:
+                if self.execute is run_windows and (completed_artifact or terminal_no_source or terminal_access_blocked):
+                    close_completed_browser(shutil.which("pwsh"), self.profile, 9555, run)
                 pending.unlink()
                 if pre_provider:
                     raise NativeNoCall("AGY_EN_NATIVE_PRE_PROVIDER_BLOCKED") from None
