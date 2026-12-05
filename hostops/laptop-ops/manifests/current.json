@@ -1,9 +1,9 @@
 {
   "schema": "TTV-LAPTOP-HOSTOPS-OPERATION-V1",
-  "operation": "owner-thai-son-demo",
-  "category": "owner-maintenance",
+  "operation": "owner-vieneu-clone-preflight",
+  "category": "diagnostics",
   "risk": "ROUTINE",
-  "script_path": "hostops/laptop-ops/operations/owner-thai-son-demo.ps1",
-  "script_sha256": "0bcaf612bd0ae9a12633ba73f8979b41048aa8f426fe27a53589b217787c6dd5",
+  "script_path": "hostops/laptop-ops/operations/owner-vieneu-clone-preflight.ps1",
+  "script_sha256": "38725f18c8643cf9ee69cb68f2dfef5af23de9da3c34a9089978eb9cdadaf08a",
   "arguments": []
 }
