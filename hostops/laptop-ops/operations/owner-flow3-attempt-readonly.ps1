@@ -35,33 +35,57 @@ def main():
     x=read(g2/"result.json",131072);f=x.get("model_final") or {}
     if x.get("request_id")!=rid or x.get("cli_exit")!=0 or x.get("site_evidence")!="SITE_READ" or f.get("request_id")!=rid or f.get("status")!="CANDIDATE_SELECTED" or not str(f.get("candidate",{}).get("magnet","")).startswith("magnet:?"):return "W_G2_RESULT_UNBOUND"
     def summary(run):
-        vals=[timing(run/"cli-timing.json",k) for k in ("pre_cli_ms","cli_ms","parse_ms","artifact_observation_ms","learning_ms","owner_handoff_ms","total_observed_ms")]
-        raw=[];stamps=[];complete=False
         p=run/"agy-stdout.jsonl"
-        if exists(p) and p.stat().st_size<=16*1024*1024:
-            raw=p.read_bytes().decode("utf-8-sig",errors="replace").splitlines()
-        try:d=read(run/"cli-event-timing.json",2097152)
-        except (ValueError,OSError):d={}
-        stamps=d.get("observed_ms",[])
-        if not isinstance(stamps,list):stamps=[]
-        complete=d.get("complete") is True and d.get("schema")=="TTV-CLI-EVENT-OBSERVATION-V1"
-        aligned=complete and len(stamps)==len(raw) and bool(raw) and all(type(v)is int and 0<=v<=10000000 for v in stamps) and stamps==sorted(stamps)
-        parsed=bad=errs=0;first=lastfinal=None;outs=[]
-        for i,line in enumerate(raw):
-            try:q=json.loads(line)
-            except ValueError:bad+=1;continue
-            if not isinstance(q,dict):bad+=1;continue
-            parsed+=1
-            if q.get("event")=="result":lastfinal=i
-            step=q.get("step_update")
-            if not isinstance(step,dict) or step.get("tool_name")!="call_mcp_tool":continue
+        if not exists(p) or p.stat().st_size>16*1024*1024:raise ValueError()
+        raw=p.read_bytes().decode("utf-8-sig").splitlines()
+        d=read(run/"cli-event-timing.json",2097152);stamps=d.get("observed_ms")
+        if d.get("schema")!="TTV-CLI-EVENT-OBSERVATION-V1" or d.get("complete") is not True or not isinstance(stamps,list) or len(stamps)!=len(raw) or not all(type(v)is int and 0<=v<=10000000 for v in stamps) or stamps!=sorted(stamps):raise ValueError()
+        records=[json.loads(line) for line in raw]
+        if not all(isinstance(q,dict) for q in records):raise ValueError()
+        tools=("list_pages","select_page","navigate_page","evaluate_script","take_snapshot","click","fill","press_key","wait_for")
+        def kind(params):
+            n=params.get("ToolName") if isinstance(params,dict) else None
+            return tools.index(n)+1 if n in tools else 0
+        first=None;outs=[];pending=0;byid={};errtype=errtool=0;request_only=[];pre_steps=0;init=0;listtools=0;first_plan=None
+        for i,q in enumerate(records):
+            step=q.get("step_update");step=step if isinstance(step,dict) else {}
+            info=step.get("tool_info");info=info if isinstance(info,dict) else {}
+            name=step.get("tool_name")
+            ev=q.get("event")
+            # Match only explicit structural markers, not text in model messages.
+            if first is None:
+                pre_steps+=bool(step)
+                if ev in ("mcp_initialize","mcp_initialized","mcp_server_started","mcp_server_ready") or name in ("mcp_initialize","mcp_server_start"):init+=1
+                if ev in ("tools_list","mcp_tools_list") or name in ("list_tools","mcp_list_tools"):listtools+=1
+                if first_plan is None and (ev in ("planner_response","PLANNER_RESPONSE","thinking") or step.get("type") in ("thinking","THOUGHT","planner_response")):first_plan=i
+            if name!="call_mcp_tool":continue
             if first is None:first=i
-            info=step.get("tool_info")
-            if not isinstance(info,dict) or not ("output" in info or "error" in info):continue
-            outs.append(i)
-            if info.get("error") or step.get("error"):errs+=1
-        def stamp(i):return stamps[i] if aligned and i is not None else "X"
-        return vals+[len(raw),parsed,len(stamps),int(complete),int(aligned),stamp(0),stamp(first),stamp(outs[0] if outs else None),stamp(outs[-1] if outs else None),max((stamps[b]-stamps[a] for a,b in zip(outs,outs[1:])),default=0) if aligned else "X",stamp(lastfinal),len(outs),errs,bad]
+            key=None
+            for obj in (info,step,q):
+                for k in ("tool_call_id","toolCallId","step_id","stepId","call_id","callId"):
+                    v=obj.get(k)
+                    if type(v) in (int,str) and v!="":key=(k,str(v));break
+                if key is not None:break
+            params=info.get("parameters")
+            if isinstance(params,dict) and params.get("ToolName"):
+                pending=kind(params)
+                if key is not None:byid[key]=pending
+            error=info.get("error") or step.get("error")
+            if "output" not in info and not error:
+                request_only.append(i);continue
+            n=byid.pop(key,0) if key is not None else pending
+            outs.append((i,n))
+            if error:
+                msg=str(error).lower();errtool=n
+                errtype=next((j for j,pat in enumerate((r"pageid.*(?:undefined|required|missing)",r"invalid argument|invalid params|pageid",r"timeout|timed out",r"permission|denied",r"dialog",r"navigation|net::err"),1) if re.search(pat,msg)),9)
+            if key is None:pending=0
+        if first is None or not outs:raise ValueError()
+        gaps=[(stamps[b[0]]-stamps[a[0]],a,b) for a,b in zip(outs,outs[1:])]
+        gap,ga,gb=max(gaps,key=lambda v:v[0]) if gaps else (0,(first,0),(first,0))
+        between=records[ga[0]+1:gb[0]]
+        between_steps=sum(isinstance(q.get("step_update"),dict) for q in between)
+        between_mcp=sum(isinstance(q.get("step_update"),dict) and q["step_update"].get("tool_name")=="call_mcp_tool" for q in between)
+        return [len(raw),first,stamps[0],stamps[first-1] if first else 0,stamps[first],stamps[outs[0][0]],len(request_only),stamps[request_only[0]] if request_only else "X",pre_steps,init,listtools,stamps[first_plan] if first_plan is not None else "X",len(outs),gap,ga[1],gb[1],stamps[ga[0]],stamps[gb[0]],between_steps,between_mcp,errtool*10+errtype]
     events=[]
     for p in inbox.glob("event-*"):
         if p.suffix not in (".json",".done",".blocked",".review") or p.is_symlink() or not p.is_file() or p.stat().st_mtime<start:continue
