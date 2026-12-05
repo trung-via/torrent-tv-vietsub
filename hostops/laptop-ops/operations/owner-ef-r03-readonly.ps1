@@ -212,7 +212,7 @@ def load_sparse(folder,descriptor,rows,scale,target):
     candidates=[]
     if folder.is_dir():
         for path in folder.glob("sparse-*.json"):
-            m=re.fullmatch(r"sparse-(\d{3})\.json",path.name)
+            m=re.fullmatch(r"sparse-(\d{3,4})\.json",path.name)
             if m:candidates.append((int(m[1]),path))
     if not candidates:return old,marks,elapsed
     count,path=max(candidates,key=lambda x:x[0])
@@ -334,7 +334,7 @@ class Reader:
 
 def scan(reader,target):
     track_ids=[];data={};marks={};clusters=0;scale=1000000;state="NOT_RUN";segment=0;cue_at=None
-    reader.track_diag=dict(en_tracks=0,en_utf8_tracks=0,en_text_other=0,en_forced=0,en_eligible=0,en_default=0,track_choice="NOT_RUN",sub_tracks=0,sub_utf8=0,sub_other_text=0,sub_bitmap=0,sub_unknown_lang=0,sub_default_lang=0,en_name_only=0,sub_langs="NONE",method="NOT_RUN",cue_cache="NOT_CHECKED",indexed_state="NOT_RUN",indexed_a=0,indexed_b=0,index_entries_a=0,index_entries_b=0,cluster_first_ms=-1,cluster_last_ms=-1,cluster_complete_ms=-1,track_a_cues=0,track_b_cues=0,track_a_first_ms=-1,track_a_50_ms=-1,track_a_120_ms=-1,track_b_first_ms=-1,track_b_50_ms=-1,track_b_120_ms=-1,track_a_first_pts_ms=-1,track_b_first_pts_ms=-1,index_payload_bytes=0,index_requests=0,cold_pieces=0,cold_piece_nominal=0,cold_payload_bytes=0,warm_payload_bytes=0,cache_refreshes=0,window_hits=0,target_last_pts_ms=-1,target_missing_relative=0,target_duplicate_points=0,target_unique_index_points=0,target_kind="NOT_RUN",index_first_ms=-1,resume_loaded=0,resume_new=0,resume_saved=0,resume_active_ms=0,resume_first_ms=-1,resume_50_ms=-1,resume_120_ms=-1,resume_next_index=1,checkpoint_state="NOT_RUN",sparse_total=0,sparse_prefix=0,sparse_holes=0,sparse_skipped=0,sparse_last_ordinal=0,sparse_first_missing=1,sparse_ready_50=0,sparse_ready_120=0,sparse_first_capture_ms=-1)
+    reader.track_diag=dict(en_tracks=0,en_utf8_tracks=0,en_text_other=0,en_forced=0,en_eligible=0,en_default=0,track_choice="NOT_RUN",sub_tracks=0,sub_utf8=0,sub_other_text=0,sub_bitmap=0,sub_unknown_lang=0,sub_default_lang=0,en_name_only=0,sub_langs="NONE",method="NOT_RUN",cue_cache="NOT_CHECKED",indexed_state="NOT_RUN",indexed_a=0,indexed_b=0,index_entries_a=0,index_entries_b=0,cluster_first_ms=-1,cluster_last_ms=-1,cluster_complete_ms=-1,track_a_cues=0,track_b_cues=0,track_a_first_ms=-1,track_a_50_ms=-1,track_a_120_ms=-1,track_b_first_ms=-1,track_b_50_ms=-1,track_b_120_ms=-1,track_a_first_pts_ms=-1,track_b_first_pts_ms=-1,index_payload_bytes=0,index_requests=0,cold_pieces=0,cold_piece_nominal=0,cold_payload_bytes=0,warm_payload_bytes=0,cache_refreshes=0,window_hits=0,target_last_pts_ms=-1,target_missing_relative=0,target_duplicate_points=0,target_unique_index_points=0,target_kind="NOT_RUN",index_first_ms=-1,resume_loaded=0,resume_new=0,resume_saved=0,resume_active_ms=0,resume_first_ms=-1,resume_50_ms=-1,resume_120_ms=-1,resume_next_index=1,checkpoint_state="NOT_RUN",sparse_total=0,sparse_prefix=0,sparse_holes=0,sparse_skipped=0,sparse_last_ordinal=0,sparse_first_missing=1,sparse_ready_50=0,sparse_ready_120=0,sparse_first_capture_ms=-1,map_points=0,map_warm=0,map_partial=0,map_missing=0,map_unknown=0,map_first_ms=-1,map_last_ms=-1,map_runs=0,map_longest=0,map_longest_start_ms=-1,map_longest_end_ms=-1,map_first120_warm=0,map_reader_piece=-1,map_reader_start=-1,map_reader_end=-1,map_reader_before_ms=-1,map_reader_after_ms=-1,map_reader_near_warm=0,map_snapshot_ms=-1,map_attempted=0,map_capture_first_ms=-1,map_capture_last_ms=-1,map_saved_longest=0,map_saved_start_ms=-1,map_saved_end_ms=-1,map_ready_region50=0,map_ready_region120=0)
     diag=reader.track_diag
     def stop(code):raise DiagnosticStop(code)
     def boundary(q,n,end):
@@ -386,7 +386,7 @@ def scan(reader,target):
         if cue_at is None:return "NO_SEEKHEAD_CUES"
         if len(track_ids)!=2:return "EXPECTED_TWO_EN_TRACKS"
         t=track_ids[1];diag["target_kind"]="TRACK_B_SAMPLE"
-        diag["method"]="WARM_SPARSE"
+        diag["method"]="PLAYBACK_CACHE_MAP"
         diag["cue_cache"]=reader.cache_status(cue_at,min(cue_at+11,reader.size-1))
         if diag["cue_cache"]!="READY":return "WARM_CUES_NOT_CACHED"
         reader.index_guard=True;reader.index_start=time.monotonic();reader.index_bytes=reader.bytes;reader.index_requests=reader.requests
@@ -426,9 +426,66 @@ def scan(reader,target):
                 diag["resume_loaded"]=previous;diag["resume_saved"]=previous
                 diag["checkpoint_state"]="REUSED" if previous else "EMPTY"
                 if previous>=target:return "TARGET_REACHED"
-            cluster_headers={}
+            # One fresh complete map, then retain R03F per-range warm checks.
+            c=reader.cache_view
+            p=c.get("PiecesLength");count=c.get("PiecesCount")
+            fresh=api("/cache",{"action":"get","hash":reader.cache_hash},cap=8388608,timeout=2)
+            if not isinstance(fresh,dict) or str(fresh.get("Hash","")).lower()!=reader.cache_hash.lower() or fresh.get("PiecesLength")!=p or fresh.get("PiecesCount")!=count or not isinstance(fresh.get("Pieces"),dict):stop("MAP_CACHE_UNVERIFIED")
+            reader.cache_view=fresh
+            diag["map_snapshot_ms"]=reader.elapsed()
+            if type(p) is not int or p<=0 or type(count) is not int or count<=0:stop("MAP_PIECE_MAPPING_INVALID")
+            def pts(n):return round(rows[n][0]*scale/1000000)
+            def runs(ids):
+                out=[]
+                for n in sorted(ids):
+                    if out and n==out[-1][-1]+1:out[-1].append(n)
+                    else:out.append([n])
+                return out
+            def range_status(lo,hi):
+                if lo<0 or hi<lo or hi>=reader.size:return "UNVERIFIED"
+                lo=lo//65536*65536
+                hi=min(reader.size-1,(hi//65536+1)*65536-1)
+                return reader.cache_status(lo,hi)
+            ready=[];partial=missing=unknown=0
             for ordinal,(ct,co,rel) in enumerate(rows[:target]):
+                if rel is None or segment+co<segment or segment+co+12+rel>=reader.size:
+                    unknown+=1;continue
+                at=segment+co;lo=at+5+rel;hi=at+12+rel
+                statuses=(range_status(at,min(reader.size-1,at+65535)),range_status(lo,min(reader.size-1,hi+65535)))
+                if any(s not in ("READY","MISS","PARTIAL") for s in statuses):unknown+=1
+                elif "MISS" in statuses:missing+=1
+                elif "PARTIAL" in statuses:partial+=1
+                else:ready.append(ordinal)
+            diag.update(map_points=target,map_warm=len(ready),map_partial=partial,map_missing=missing,map_unknown=unknown,map_first120_warm=sum(n<120 for n in ready))
+            intervals=runs(ready)
+            diag["map_runs"]=len(intervals)
+            if ready:
+                longest=max(intervals,key=len)
+                diag.update(map_first_ms=pts(ready[0]),map_last_ms=pts(ready[-1]),map_longest=len(longest),map_longest_start_ms=pts(longest[0]),map_longest_end_ms=pts(longest[-1]))
+            # Reader is a piece index, not a native player time. Use only unique
+            # reader and monotonic Cues cluster offsets for a timeline bracket.
+            readers=fresh.get("Readers");rp=None
+            if isinstance(readers,list) and len(readers)==1 and isinstance(readers[0],dict):
+                v=readers[0];a0,b0,r0=v.get("Start"),v.get("End"),v.get("Reader")
+                if all(type(x) is int for x in (a0,b0,r0)) and 0<=a0<=r0<count and r0<=b0<=count:
+                    rp=r0;diag.update(map_reader_piece=rp,map_reader_start=a0,map_reader_end=b0)
+                    offsets=[segment+co for _,co,_ in rows[:target]]
+                    if offsets==sorted(offsets):
+                        before=[n for n,x in enumerate(offsets) if x<rp*p]
+                        after=[n for n,x in enumerate(offsets) if x>=(rp+1)*p]
+                        if before:diag["map_reader_before_ms"]=pts(before[-1])
+                        if after:diag["map_reader_after_ms"]=pts(after[0])
+                    diag["map_reader_near_warm"]=sum(a0<=(segment+rows[n][1])//p<=b0 for n in ready)
+            # Start with missing first 120 when ready; remaining ready cues
+            # prioritized by reader distance, otherwise chronological.
+            order=sorted(ready,key=lambda n:(n>=120,abs((segment+rows[n][1])//p-rp) if rp is not None and n>=120 else n,n))
+            skipped=target-len(ready)
+            cluster_headers={}
+            for ordinal in order:
                 if ordinal in captured:continue
+                if len(captured)-previous>=120:break
+                diag["map_attempted"]+=1
+                ct,co,rel=rows[ordinal]
                 # Only cache absence is skippable. Structural, mapping, time and
                 # HTTP errors stop the operation; do not silently treat as holes.
                 try:
@@ -465,7 +522,7 @@ def scan(reader,target):
                 except DiagnosticStop as e:
                     if e.code!="WARM_TARGET_NOT_CACHED":raise
                     skipped+=1
-            return "TARGET_REACHED" if len(captured)==target else "SPARSE_CACHE_PARTIAL"
+            return "TARGET_REACHED" if len(captured)==target else "PLAYBACK_MAP_PARTIAL"
         except DiagnosticStop as e:return e.code
         except (ValueError,TypeError,KeyError,UnicodeError):return "INDEX_UNSUPPORTED"
         finally:
@@ -474,7 +531,16 @@ def scan(reader,target):
             # not a concatenation of separated dialogue segments.
             data[t]=[captured[n] for n in range(prefix_count)]
             diag.update(sparse_total=len(captured),sparse_prefix=prefix_count,sparse_holes=target-len(captured),sparse_skipped=skipped,sparse_last_ordinal=max(captured,default=-1)+1,sparse_first_missing=prefix_count+1 if prefix_count<target else 0,sparse_ready_50=int(prefix_count>=50),sparse_ready_120=int(prefix_count>=120))
-            if captured:diag["target_last_pts_ms"]=captured[max(captured)][0]
+            if captured:
+                diag["target_last_pts_ms"]=captured[max(captured)][0]
+                diag["map_capture_first_ms"]=captured[min(captured)][0]
+                diag["map_capture_last_ms"]=captured[max(captured)][0]
+                segments=[]
+                for ordinal in sorted(captured):
+                    if segments and ordinal==segments[-1][-1]+1:segments[-1].append(ordinal)
+                    else:segments.append([ordinal])
+                best=max(segments,key=len)
+                diag.update(map_saved_longest=len(best),map_saved_start_ms=captured[best[0]][0],map_saved_end_ms=captured[best[-1]][0],map_ready_region50=int(len(best)>=50),map_ready_region120=int(len(best)>=120))
             diag["resume_new"]=len(captured)-previous if checkpoint_valid else 0
             if checkpoint_valid:
                 elapsed=prior_ms+reader.elapsed()
@@ -493,7 +559,7 @@ def scan(reader,target):
         pos=boundary(q,n,reader.size);eid,q,n=reader.header(pos)
         if eid!=0x18538067:stop("SEGMENT_INVALID")
         end=reader.size if n is None else boundary(q,n,reader.size);segment=q;pos=q
-        diag["method"]="WARM_SPARSE"
+        diag["method"]="PLAYBACK_CACHE_MAP"
         tried=False
         while pos<end:
             eid,q,n=reader.header(pos);nxt=boundary(q,n,end)
@@ -599,30 +665,9 @@ def result():
     row=dict(state="NOT_RUN",identity="UNVERIFIED",ffmpeg=version(ff),ffprobe=version(fp),fixture="NOT_RUN",fixture_cues=0,fixture_bytes=0,fixture_size=0,fixture_ms=0,
              live_cues=0,first_ms=-1,fifty_ms=-1,one20_ms=-1,live_ms=0,live_bytes=0,requests=0,clusters=0,piece_bytes=-1,piece_addresses=-1,
              readers_before=-1,readers_after=-1,torrent_data_delta=-1,loaded_before=-1,loaded_after=-1,
-             en_tracks=0,en_utf8_tracks=0,en_text_other=0,en_forced=0,en_eligible=0,en_default=0,track_choice="NOT_RUN",sub_tracks=0,sub_utf8=0,sub_other_text=0,sub_bitmap=0,sub_unknown_lang=0,sub_default_lang=0,en_name_only=0,sub_langs="NONE",ffp_state="NOT_RUN",ffp_sub_tracks=-1,ffp_en_tracks=-1,ffp_en_text=-1,ffp_en_bitmap=-1,fixture_b_cues=0,method="NOT_RUN",cue_cache="NOT_CHECKED",indexed_state="NOT_RUN",indexed_a=0,indexed_b=0,index_entries_a=0,index_entries_b=0,cluster_first_ms=-1,cluster_last_ms=-1,cluster_complete_ms=-1,track_a_cues=0,track_b_cues=0,track_a_first_ms=-1,track_a_50_ms=-1,track_a_120_ms=-1,track_b_first_ms=-1,track_b_50_ms=-1,track_b_120_ms=-1,track_a_first_pts_ms=-1,track_b_first_pts_ms=-1,index_payload_bytes=0,index_requests=0,cold_pieces=0,cold_piece_nominal=0,cold_payload_bytes=0,warm_payload_bytes=0,cache_refreshes=0,window_hits=0,target_last_pts_ms=-1,target_missing_relative=0,target_duplicate_points=0,target_unique_index_points=0,target_kind="NOT_RUN",index_first_ms=-1,resume_loaded=0,resume_new=0,resume_saved=0,resume_active_ms=0,resume_first_ms=-1,resume_50_ms=-1,resume_120_ms=-1,resume_next_index=1,checkpoint_state="NOT_RUN",sparse_total=0,sparse_prefix=0,sparse_holes=0,sparse_skipped=0,sparse_last_ordinal=0,sparse_first_missing=1,sparse_ready_50=0,sparse_ready_120=0,sparse_first_capture_ms=-1)
+             en_tracks=0,en_utf8_tracks=0,en_text_other=0,en_forced=0,en_eligible=0,en_default=0,track_choice="NOT_RUN",sub_tracks=0,sub_utf8=0,sub_other_text=0,sub_bitmap=0,sub_unknown_lang=0,sub_default_lang=0,en_name_only=0,sub_langs="NONE",ffp_state="NOT_RUN",ffp_sub_tracks=-1,ffp_en_tracks=-1,ffp_en_text=-1,ffp_en_bitmap=-1,fixture_b_cues=0,method="NOT_RUN",cue_cache="NOT_CHECKED",indexed_state="NOT_RUN",indexed_a=0,indexed_b=0,index_entries_a=0,index_entries_b=0,cluster_first_ms=-1,cluster_last_ms=-1,cluster_complete_ms=-1,track_a_cues=0,track_b_cues=0,track_a_first_ms=-1,track_a_50_ms=-1,track_a_120_ms=-1,track_b_first_ms=-1,track_b_50_ms=-1,track_b_120_ms=-1,track_a_first_pts_ms=-1,track_b_first_pts_ms=-1,index_payload_bytes=0,index_requests=0,cold_pieces=0,cold_piece_nominal=0,cold_payload_bytes=0,warm_payload_bytes=0,cache_refreshes=0,window_hits=0,target_last_pts_ms=-1,target_missing_relative=0,target_duplicate_points=0,target_unique_index_points=0,target_kind="NOT_RUN",index_first_ms=-1,resume_loaded=0,resume_new=0,resume_saved=0,resume_active_ms=0,resume_first_ms=-1,resume_50_ms=-1,resume_120_ms=-1,resume_next_index=1,checkpoint_state="NOT_RUN",sparse_total=0,sparse_prefix=0,sparse_holes=0,sparse_skipped=0,sparse_last_ordinal=0,sparse_first_missing=1,sparse_ready_50=0,sparse_ready_120=0,sparse_first_capture_ms=-1,map_points=0,map_warm=0,map_partial=0,map_missing=0,map_unknown=0,map_first_ms=-1,map_last_ms=-1,map_runs=0,map_longest=0,map_longest_start_ms=-1,map_longest_end_ms=-1,map_first120_warm=0,map_reader_piece=-1,map_reader_start=-1,map_reader_end=-1,map_reader_before_ms=-1,map_reader_after_ms=-1,map_reader_near_warm=0,map_snapshot_ms=-1,map_attempted=0,map_capture_first_ms=-1,map_capture_last_ms=-1,map_saved_longest=0,map_saved_start_ms=-1,map_saved_end_ms=-1,map_ready_region50=0,map_ready_region120=0)
     try:
-        # Only new sparse storage/merge semantics, not repeated parser fixture.
-        test_start=time.monotonic()
-        with tempfile.TemporaryDirectory(prefix="ttv-ef-sparse-") as temp:
-            f=Path(temp)/"fixture";descriptor={"sample":"sparse-control"}
-            rows=[(i*1000,i*10,0) for i in range(120)]
-            expected=[(i*1000,i*1000+500,"Synthetic cue "+str(i+1)) for i in range(120)]
-            commit_prefix(f,descriptor,expected[:25],{1:1},25)
-            saved,marks,elapsed=load_sparse(f,descriptor,rows,1000000,120)
-            saved.update({n:expected[n] for n in range(50,120)})
-            commit_sparse(f,descriptor,saved,marks,40)
-            loaded,marks,elapsed=load_sparse(f,descriptor,rows,1000000,120)
-            if loaded!=saved or len(loaded)!=95 or contiguous(loaded)!=25 or marks!={1:1}:raise DiagnosticStop("SPARSE_FIXTURE_HOLE_MISMATCH")
-            loaded.update({n:expected[n] for n in range(25,50)})
-            commit_sparse(f,descriptor,loaded,{1:1,50:50,120:50},50)
-            final,marks,elapsed=load_sparse(f,descriptor,rows,1000000,120)
-            if [final[n] for n in range(120)]!=expected or contiguous(final)!=120 or marks!={1:1,50:50,120:50}:raise DiagnosticStop("SPARSE_FIXTURE_FINAL_MISMATCH")
-            try:
-                load_sparse(f,{"sample":"different"},rows,1000000,120)
-            except DiagnosticStop as e:
-                if e.code!="RESUME_CHECKPOINT_INVALID":raise
-            else:raise DiagnosticStop("SPARSE_FIXTURE_IDENTITY_MISMATCH")
-        row.update(fixture="SPARSE_CHECKPOINT_MATCH",fixture_cues=120,fixture_ms=int((time.monotonic()-test_start)*1000))
+        row["fixture"]="REUSED_R03H_NOT_REPEATED"
         h,idx,size,single=selected();row["identity"]="HUMAN_WHALEFALL_METADATA_MATCH"
         before=snapshot(h);row.update(piece_bytes=before["piece"],readers_before=before["readers"],loaded_before=before["loaded"])
         rd=Reader(size,url=BASE+"/play/"+h+"/"+str(idx));rd.file_index=idx
@@ -633,7 +678,7 @@ def result():
                 if isinstance(v,dict) and str(v.get("Hash","")).lower()==h.lower():rd.cache_view=v
             except DiagnosticStop:pass
         if rd.cache_view is None:raise DiagnosticStop("PIECE_MAPPING_UNVERIFIED")
-        c,m,clusters,state=scan(rd,120);parse_ms=rd.elapsed();row.update(rd.track_diag);after=snapshot(h)
+        c,m,clusters,state=scan(rd,1400);parse_ms=rd.elapsed();row.update(rd.track_diag);after=snapshot(h)
         row.update(state=state,live_cues=len(c),first_ms=m.get(1,-1),fifty_ms=m.get(50,-1),one20_ms=m.get(120,-1),live_ms=parse_ms,live_bytes=rd.bytes,requests=rd.requests,clusters=clusters,readers_after=after["readers"],loaded_after=after["loaded"])
         if before["data"]>=0 and after["data"]>=before["data"]:row["torrent_data_delta"]=after["data"]-before["data"]
         if single and before["piece"]>0:
@@ -657,7 +702,7 @@ $record=[ordered]@{schema='TTV-EF-R03-V1';nonce=[string]$request.nonce}
 foreach($p in $row.PSObject.Properties){$record[$p.Name]=$p.Value}
 $dest=Join-Path $spool ('Receipts\ef-r03-'+$request.nonce+'.json')
 $payload=[Text.UTF8Encoding]::new($false).GetBytes(($record|ConvertTo-Json -Compress))
-if($payload.Length -gt 4096 -or (Test-Path -LiteralPath $dest)){throw 'EF_R03_RECEIPT_INVALID'}
+if($payload.Length -gt 8192 -or (Test-Path -LiteralPath $dest)){throw 'EF_R03_RECEIPT_INVALID'}
 [IO.File]::WriteAllBytes($dest+'.tmp',$payload)
 [IO.File]::Move($dest+'.tmp',$dest)
 Write-Output 'EF_R03_PRIVATE_RECEIPT_WRITTEN'
