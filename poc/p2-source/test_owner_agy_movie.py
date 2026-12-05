@@ -173,7 +173,7 @@ class MovieColdReceiptTests(unittest.TestCase):
                                        play=True,auto_vietsub=True,source_authorized=True,
                                        media_authorized=True,release_matched=True)
 
-    def test_play_evidence_binds_label_and_link_to_same_read(self):
+    def test_play_evidence_binds_label_and_link_within_same_page(self):
         def event(info):
             return {"step_update":{"tool_name":"call_mcp_tool","tool_info":info}}
         def page(out,host):
@@ -188,6 +188,19 @@ class MovieColdReceiptTests(unittest.TestCase):
         read=self.ns["site_evidence"]
         self.assertEqual(read(listing+[start,event({"output":label})],page,arg,label,link),"SITE_UNVERIFIED")
         self.assertEqual(read(listing+[start,event({"output":label+" "+link})],page,arg,label,link),"SITE_READ")
+        # Actual production shape: navigation, release read, navigation,
+        # release read, then link read on the same bound page.
+        nav=event({"parameters":{"ToolName":"navigate_page","ServerName":"ttv-browser","pageId":1}})
+        moved=[nav,event({"output":"navigation complete"})]
+        release=[start,event({"output":label})]
+        magnet=[start,event({"output":link})]
+        self.assertEqual(read(listing+moved+release+moved+release+magnet,page,arg,label,link),"SITE_READ")
+        self.assertEqual(read(listing+release+moved+magnet,page,arg,label,link),"SITE_UNVERIFIED")
+        self.assertEqual(read(listing+magnet,page,arg,label,link),"SITE_UNVERIFIED")
+        wrong=event({"parameters":{"ToolName":"evaluate_script","ServerName":"ttv-browser","pageId":2}})
+        self.assertEqual(read(listing+release+[wrong,event({"output":link})],page,arg,label,link),"SITE_UNVERIFIED")
+        self.assertEqual(read(listing+release+[start,event({"output":link,"error":"failed"})],page,arg,label,link),"SITE_UNVERIFIED")
+        self.assertEqual(read(listing+release+[start,event({"output":"access denied "+link})],page,arg,label,link),"ACCESS_BLOCKED")
 
     def test_headless_empty_result_exposes_actual_terminal_failure(self):
         def event(tool, info, state="DONE"):
