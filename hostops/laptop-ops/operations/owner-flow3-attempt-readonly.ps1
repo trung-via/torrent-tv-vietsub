@@ -7,36 +7,129 @@ $rq=Get-Content -LiteralPath (Join-Path $spool 'Requests\request.json') -Raw|Con
 if($rq.schema -cne 'TTV-LAPTOP-HOSTOPS-REQUEST-V1' -or $rq.nonce -cnotmatch '^[a-f0-9]{32}$'){throw 'REQUEST_INVALID'}
 $root=Join-Path $env:LOCALAPPDATA 'TorrentTVVietsub'
 $py=@'
-import pathlib,sys,json
+import pathlib,sys,json,re,hashlib,datetime
 root,spool=map(pathlib.Path,sys.argv[1:3])
-rid="000000000000000000000001bad11db3"
-pin="3d7b1136d1868822284c9a2830952c6d06cd5b20"
-def read(p,cap=131072):
+rid="000000000000000000000001bac7f9b0"
+pin="45e465aba2ce9c3e78ec58c21b79724c065966fb"
+start=datetime.datetime.fromisoformat("2026-12-05T00:50:22+00:00").timestamp()
+def read(p,cap=65536):
     if p.is_symlink() or not p.is_file() or not 0<p.stat().st_size<=cap:raise ValueError()
     return json.loads(p.read_bytes())
+def exists(p):
+    return not p.is_symlink() and p.is_file() and p.stat().st_size>0
+def flag(p):
+    return 0 if not exists(p) else (1 if p.stat().st_mtime>=start else 2)
+def timing(p,key):
+    try:
+        r=read(p,4096);v=r.get(key)
+        return str(v) if r.get("schema")=="TTV-CLI-PHASE-TIMING-V1" and type(v) is int and 0<=v<=10000000 else "X"
+    except (ValueError,OSError):return "X"
 def main():
     receipts=[spool/"History"/("receipt-"+rid+".json"),spool/"Receipts"/("receipt-"+rid+".json")]
-    if not any(p.is_file() and not p.is_symlink() and (lambda q:q.get("nonce")==rid and q.get("source_commit")==pin and q.get("operation")=="owner-flow3-attempt-readonly" and q.get("result")=="SUCCESS")(read(p)) for p in receipts):return "W_AF93_ORIGINAL_UNBOUND"
-    base=root/"LaptopHostOps"/("af-r093-"+rid)
-    doc=read(base/"summary.json")
-    expected=[41118,3340,3385,3386,3387,"X","X",40524,1,1,0,0,6,0,0,0,1,0,0,0,0,0,0,0]
-    if doc.get("schema")!="TTV-AF93-AB-V1" or doc.get("model")!="gemini-4-neon-low" or doc.get("arms")!=[expected]:return "W_AF93_SUMMARY_UNBOUND"
-    f=base/"A"/"fixture-events.jsonl"
-    if f.is_symlink() or not f.is_file() or f.stat().st_size>131072:return "W_AF93_LOG_UNBOUND"
-    rows=[json.loads(line) for line in f.read_text(encoding="utf-8").splitlines()]
-    methods=[x.get("method") for x in rows]
-    if any(m not in ("started","initialize","tools/list","tools/call","ping","other","parse_error") for m in methods):return "W_AF93_LOG_UNBOUND"
-    if methods.count("initialize")!=1 or methods.count("tools/list")!=1 or methods.count("tools/call")!=0:return "W_AF93_LOG_UNBOUND"
-    first=next(x["ms"] for x in rows if x["method"]=="started")
-    other=next((x["ms"]-first for x in rows if x["method"]=="other"),0)
-    parse=next((x["ms"]-first for x in rows if x["method"]=="parse_error"),0)
-    return "W_AF93_A_"+"_".join(map(str,[len(rows),methods.count("other"),methods.count("parse_error"),methods.count("ping"),sum(x.get("ok") is False for x in rows),other,parse,int((base/"B").exists())]))
+    if not any(exists(p) and (lambda q:q.get("schema")=="TTV-LAPTOP-HOSTOPS-RECEIPT-V1" and q.get("nonce")==rid and q.get("source_commit")==pin and q.get("operation")=="owner-agy-movie" and q.get("result")=="SUCCESS")(read(p)) for p in receipts):return "W_ORIGINAL_UNBOUND"
+    inbox=root/"OwnerBridge/inbox"
+    r=read(inbox/("g2-"+rid+".library.json"));s=read(inbox/("g2-"+rid+".selected.json"))
+    h=r.get("torrent_hash");idx=r.get("file_id")
+    if r.get("schema")!="TTV-G2-LIBRARY-RECEIPT-V1" or r.get("request_id")!=rid or r.get("status")!="LIBRARY_READY" or r.get("play") is not True or s.get("schema")!="TTV-G2-SELECTED-RELEASE-V1" or s.get("request_id")!=rid or s.get("selection",{}).get("expected_hash")!=h or r.get("selection_digest")!=hashlib.sha256(json.dumps(s,sort_keys=True,separators=(",",":")).encode()).hexdigest() or not isinstance(h,str) or not re.fullmatch("[a-f0-9]{40}",h) or type(idx) is not int:return "W_LIBRARY_UNBOUND"
+    g2=root/"LaptopHostOps"/("agy-movie-"+rid)
+    x=read(g2/"result.json",131072);f=x.get("model_final") or {}
+    if x.get("request_id")!=rid or x.get("cli_exit")!=0 or x.get("site_evidence")!="SITE_READ" or f.get("request_id")!=rid or f.get("status")!="CANDIDATE_SELECTED" or not str(f.get("candidate",{}).get("magnet","")).startswith("magnet:?"):return "W_G2_RESULT_UNBOUND"
+    def summary(run):
+        p=run/"agy-stdout.jsonl"
+        if not exists(p) or p.stat().st_size>16*1024*1024:raise ValueError()
+        raw=p.read_bytes().decode("utf-8-sig").splitlines()
+        d=read(run/"cli-event-timing.json",2097152);stamps=d.get("observed_ms")
+        if d.get("schema")!="TTV-CLI-EVENT-OBSERVATION-V1" or d.get("complete") is not True or not isinstance(stamps,list) or len(stamps)!=len(raw) or not all(type(v)is int and 0<=v<=10000000 for v in stamps) or stamps!=sorted(stamps):raise ValueError()
+        records=[json.loads(line) for line in raw]
+        if not all(isinstance(q,dict) for q in records):raise ValueError()
+        tools=("list_pages","select_page","navigate_page","evaluate_script","take_snapshot","click","fill","press_key","wait_for")
+        def kind(params):
+            n=params.get("ToolName") if isinstance(params,dict) else None
+            return tools.index(n)+1 if n in tools else 0
+        outs=[];pending=None;byid={};seen=set();nav_targets=[];err_count=0;unknown=0
+        def unpack(params):
+            for key in ("Arguments","arguments","ToolArguments","toolArguments","Args","args","Parameters","parameters"):
+                v=params.get(key)
+                if isinstance(v,str):
+                    try:v=json.loads(v)
+                    except ValueError:continue
+                if isinstance(v,dict):return v
+            return {}
+        for i,q in enumerate(records):
+            step=q.get("step_update")
+            if not isinstance(step,dict) or step.get("tool_name")!="call_mcp_tool":continue
+            info=step.get("tool_info")
+            if not isinstance(info,dict):continue
+            key=None
+            for obj in (info,step,q):
+                for k in ("tool_call_id","toolCallId","step_id","stepId","call_id","callId"):
+                    v=obj.get(k)
+                    if type(v) in (str,int) and v!="":key=(k,str(v));break
+                if key is not None:break
+            params=info.get("parameters")
+            if isinstance(params,dict) and params.get("ToolName") and (key is None or key not in byid):
+                n=kind(params);args=unpack(params)
+                pending=(n,args)
+                if key is not None:byid[key]=pending
+            error=info.get("error") or step.get("error")
+            if "output" not in info and not error:continue
+            pair=byid.pop(key,None) if key is not None else pending
+            if pair is None:pair=(0,{})
+            n,args=pair
+            if n==0:unknown+=1
+            err_count+=bool(error)
+            sig=(n,json.dumps(args,sort_keys=True,separators=(",",":"))) if args else None
+            repeated=int(sig is not None and sig in seen)
+            if sig is not None:seen.add(sig)
+            if n==3 and isinstance(args.get("url"),str):nav_targets.append(args["url"])
+            error_class=0
+            if error:
+                msg=str(error).lower()
+                error_class=1 if re.search(r"pageid.*(?:undefined|required|missing)",msg) else 2
+            # Numeric tool identity, error class, repeat-argument flag. No arguments exported.
+            outs.append((stamps[i],100*n+10*error_class+repeated))
+            if pair==pending:pending=None
+        if not outs or len(outs)>9:raise ValueError()
+        return [len(outs),err_count,unknown]+[t for t,_ in outs]+["X"]*(9-len(outs))+[code for _,code in outs]+["X"]*(9-len(outs))
+    events=[]
+    for p in inbox.glob("event-*"):
+        if p.suffix not in (".json",".done",".blocked",".review") or p.is_symlink() or not p.is_file() or p.stat().st_mtime<start:continue
+        try:q=read(p,4096)
+        except (ValueError,OSError):continue
+        a=q.get("authorized_selection")
+        if not isinstance(a,dict) or a.get("torrent_hash")!=h or a.get("file_index")!=idx:continue
+        server=a.get("server_id");fp=q.get("source_fingerprint")
+        if q.get("schema")!="TTV-OWNER-VIDEO-EVENT-V4" or not isinstance(server,str) or not isinstance(fp,str) or not re.fullmatch("[a-f0-9]{64}",fp) or hashlib.sha256("\0".join((server,h,str(idx))).encode()).hexdigest()!=fp or p.stem!="event-"+str(q.get("event_id")):continue
+        events.append((p,fp))
+    fps={fp for _,fp in events}
+    if len(fps)>1:return "W_EVENT_FINGERPRINT_AMBIGUOUS"
+    counts=[sum(p.suffix==suffix for p,_ in events) for suffix in (".json",".done",".blocked",".review")]
+    job=root/"subtitle-trials"/".native-v13"/next(iter(fps)) if fps else None
+    if job is not None and job.is_symlink():return "W_NATIVE_UNBOUND"
+    flags=[flag(job/n) for n in ("provider.started.json","download.bin","evidence.json","verified.json","terminal.json")] if job is not None else [0]*5
+    term=0
+    if job is not None and flags[-1]:
+        try:term={"PRE_PROVIDER_BLOCKED":1,"ACCESS_BLOCKED":2,"NO_SOURCE":3,"SOURCE_REJECTED":4,"RESULT_UNKNOWN_REVIEW_REQUIRED":5}.get(read(job/"terminal.json",4096).get("status"),9)
+        except (OSError,ValueError):term=9
+    g1=summary(job) if job is not None and flags[0] else ["X"]*21
+    # 21 timing fields + 3 status fields per lane, fixed-width numeric receipt.
+    # G2 status: learning revision, candidate, library; G1 status: encoded event counts,
+    # artifact freshness flags, terminal class. No private locators or text.
+    if any(v>99 for v in counts):return "W_EVENT_COUNT_EXCESS"
+    g2m=summary(g2)+[int(x.get("learning",{}).get("revision") or 0),1,1]
+    g1m=g1+[sum(v*100**i for i,v in enumerate(counts)),sum(v*10**i for i,v in enumerate(flags)),term]
+    return "W_AF8_COMPLETE|"+"_".join(map(str,g2m))+"|"+"_".join(map(str,g1m))
 try:print(main())
-except Exception:print("W_AF93_READ_UNAVAILABLE")
+except Exception:print("W_READ_UNAVAILABLE")
 '@
 $lines=@(& py -3 -I -B -c $py $root $spool 2>$null)
 $code='W_READ_UNAVAILABLE'
-if($LASTEXITCODE -eq 0 -and $lines.Count -eq 1 -and [string]$lines[0] -cmatch '^W_[A-Z0-9_]{3,86}$'){$code=[string]$lines[0]}
 $doc=@{schema='TTV-ODYSSEY-STAGE-V1';nonce=$rq.nonce;reason=$code}
+if($LASTEXITCODE -eq 0 -and $lines.Count -eq 1){
+    $parts=([string]$lines[0]).Split('|')
+    if($parts.Count -eq 3 -and $parts[0] -ceq 'W_AF8_COMPLETE' -and $parts[1] -cmatch '^[0-9X]{1,10}(_[0-9X]{1,10}){23}$' -and $parts[2] -cmatch '^[0-9X]{1,10}(_[0-9X]{1,10}){23}$'){
+        $code=$parts[0];$doc.reason=$code;$doc.metrics=$parts[1];$doc.binding=$parts[2]
+    }elseif($parts.Count -eq 1 -and $parts[0] -cmatch '^W_[A-Z0-9_]{3,86}$'){$code=$parts[0];$doc.reason=$code}
+}
 [IO.File]::WriteAllText((Join-Path $spool ('Receipts\odyssey-stage-'+$rq.nonce+'.json')),($doc|ConvertTo-Json -Compress),[Text.UTF8Encoding]::new($false))
 Write-Output $code
