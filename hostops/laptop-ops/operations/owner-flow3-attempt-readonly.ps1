@@ -29,7 +29,20 @@ def main():
             if target.is_relative_to(p.parent.resolve()) and target.is_file():found.append(target)
         except (OSError,ValueError):continue
     found=list(dict.fromkeys(found))
-    if len(found)!=1:return "W_AF92_CACHE_COUNT_"+str(min(len(found),99))
+    if not found:return "W_AF92_CACHE_COUNT_0"
+    # Resolve the first Windows executable in npm's actual offline PATH.
+    # Do not select by mtime, arbitrary order, or version alone.
+    with tempfile.TemporaryDirectory(prefix="ttv-af92-resolve-") as tmp:
+        cp=subprocess.run([os.environ["COMSPEC"],"/d","/c","npx","--offline","--no","--package=chrome-devtools-mcp@1.14.0","-c","where.exe chrome-devtools-mcp"],cwd=tmp,env=env,capture_output=True,text=True,timeout=15)
+    if cp.returncode:return "W_AF92_RESOLVER_UNAVAILABLE"
+    shims=[pathlib.Path(line.strip()) for line in cp.stdout.splitlines() if line.strip().lower().endswith("\\chrome-devtools-mcp.cmd")]
+    if not shims:return "W_AF92_SHIM_MISSING"
+    shim=shims[0].resolve()
+    if shim.parent.name.lower()!=".bin":return "W_AF92_SHIM_UNBOUND"
+    package=(shim.parent.parent/"chrome-devtools-mcp").resolve()
+    selected=[target for target in found if target.is_relative_to(package)]
+    if len(selected)!=1:return "W_AF92_SHIM_UNBOUND"
+    found=selected
     # Unused loopback endpoint, no connection to production CDP; only protocol handshake/schema list.
     options=["--browser-url=http://127.0.0.1:1","--no-usage-statistics"]
     def arm(args,cwd):
