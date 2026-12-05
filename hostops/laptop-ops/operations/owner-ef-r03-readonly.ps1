@@ -201,6 +201,51 @@ def commit_prefix(folder,descriptor,cues,marks,elapsed):
         _commit_new(folder/("prefix-%03d.json"%len(cues)),encoded)
     except OSError:raise DiagnosticStop("RESUME_CHECKPOINT_COMMIT_FAILED") from None
 
+def contiguous(cues):
+    n=0
+    while n in cues:n+=1
+    return n
+
+def load_sparse(folder,descriptor,rows,scale,target):
+    prefix,marks,elapsed=load_prefix(folder,descriptor,rows,scale,target)
+    old=dict(enumerate(prefix))
+    candidates=[]
+    if folder.is_dir():
+        for path in folder.glob("sparse-*.json"):
+            m=re.fullmatch(r"sparse-(\d{3})\.json",path.name)
+            if m:candidates.append((int(m[1]),path))
+    if not candidates:return old,marks,elapsed
+    count,path=max(candidates,key=lambda x:x[0])
+    try:
+        if not 1<=count<=target or path.stat().st_size>2097152:raise ValueError()
+        doc=json.loads(path.read_bytes());payload=doc["payload"]
+        if hashlib.sha256(_json_bytes(payload)).hexdigest()!=doc["sha256"] or payload["schema"]!="TTV-EF-EN-SPARSE-V1" or payload["source"]!=descriptor:raise ValueError()
+        entries=payload["entries"];elapsed=payload["active_ms"];raw_marks=payload["marks"]
+        if not isinstance(entries,list) or len(entries)!=count or type(elapsed) is not int or elapsed<0:raise ValueError()
+        out={}
+        for entry in entries:
+            if not isinstance(entry,list) or len(entry)!=4:raise ValueError()
+            n,a,b,txt=entry
+            if type(n) is not int or not 0<=n<target or n in out or type(a) is not int or type(b) is not int or a!=round(rows[n][0]*scale/1000000) or a<0 or b<=a or not isinstance(txt,str) or not txt.strip() or len(txt.encode("utf-8"))>65536:raise ValueError()
+            out[n]=(a,b,txt)
+        if any(out.get(n)!=cue for n,cue in old.items()):raise ValueError()
+        required={str(n) for n in (1,50,120) if n<=contiguous(out)}
+        if not isinstance(raw_marks,dict) or set(raw_marks)!=required or any(type(v) is not int or not 0<=v<=elapsed for v in raw_marks.values()):raise ValueError()
+        marks={int(k):v for k,v in raw_marks.items()}
+        ordered=[marks[n] for n in sorted(marks)]
+        if ordered!=sorted(ordered):raise ValueError()
+        return out,marks,elapsed
+    except (OSError,ValueError,TypeError,KeyError,UnicodeError):raise DiagnosticStop("RESUME_CHECKPOINT_INVALID") from None
+
+def commit_sparse(folder,descriptor,cues,marks,elapsed):
+    payload=dict(schema="TTV-EF-EN-SPARSE-V1",source=descriptor,entries=[[n,*cues[n]] for n in sorted(cues)],marks={str(k):v for k,v in marks.items()},active_ms=elapsed)
+    encoded=_json_bytes(dict(payload=payload,sha256=hashlib.sha256(_json_bytes(payload)).hexdigest()))
+    if len(encoded)>2097152:raise DiagnosticStop("RESUME_CHECKPOINT_TOO_LARGE")
+    try:
+        folder.mkdir(mode=0o700,parents=True,exist_ok=True)
+        _commit_new(folder/("sparse-%03d.json"%len(cues)),encoded)
+    except OSError:raise DiagnosticStop("RESUME_CHECKPOINT_COMMIT_FAILED") from None
+
 class Reader:
     # One aligned read window; skip payload by element length, not by Cues.
     def __init__(self,size,url=None,file=None):
@@ -289,7 +334,7 @@ class Reader:
 
 def scan(reader,target):
     track_ids=[];data={};marks={};clusters=0;scale=1000000;state="NOT_RUN";segment=0;cue_at=None
-    reader.track_diag=dict(en_tracks=0,en_utf8_tracks=0,en_text_other=0,en_forced=0,en_eligible=0,en_default=0,track_choice="NOT_RUN",sub_tracks=0,sub_utf8=0,sub_other_text=0,sub_bitmap=0,sub_unknown_lang=0,sub_default_lang=0,en_name_only=0,sub_langs="NONE",method="NOT_RUN",cue_cache="NOT_CHECKED",indexed_state="NOT_RUN",indexed_a=0,indexed_b=0,index_entries_a=0,index_entries_b=0,cluster_first_ms=-1,cluster_last_ms=-1,cluster_complete_ms=-1,track_a_cues=0,track_b_cues=0,track_a_first_ms=-1,track_a_50_ms=-1,track_a_120_ms=-1,track_b_first_ms=-1,track_b_50_ms=-1,track_b_120_ms=-1,track_a_first_pts_ms=-1,track_b_first_pts_ms=-1,index_payload_bytes=0,index_requests=0,cold_pieces=0,cold_piece_nominal=0,cold_payload_bytes=0,warm_payload_bytes=0,cache_refreshes=0,window_hits=0,target_last_pts_ms=-1,target_missing_relative=0,target_duplicate_points=0,target_unique_index_points=0,target_kind="NOT_RUN",index_first_ms=-1,resume_loaded=0,resume_new=0,resume_saved=0,resume_active_ms=0,resume_first_ms=-1,resume_50_ms=-1,resume_120_ms=-1,resume_next_index=1,checkpoint_state="NOT_RUN")
+    reader.track_diag=dict(en_tracks=0,en_utf8_tracks=0,en_text_other=0,en_forced=0,en_eligible=0,en_default=0,track_choice="NOT_RUN",sub_tracks=0,sub_utf8=0,sub_other_text=0,sub_bitmap=0,sub_unknown_lang=0,sub_default_lang=0,en_name_only=0,sub_langs="NONE",method="NOT_RUN",cue_cache="NOT_CHECKED",indexed_state="NOT_RUN",indexed_a=0,indexed_b=0,index_entries_a=0,index_entries_b=0,cluster_first_ms=-1,cluster_last_ms=-1,cluster_complete_ms=-1,track_a_cues=0,track_b_cues=0,track_a_first_ms=-1,track_a_50_ms=-1,track_a_120_ms=-1,track_b_first_ms=-1,track_b_50_ms=-1,track_b_120_ms=-1,track_a_first_pts_ms=-1,track_b_first_pts_ms=-1,index_payload_bytes=0,index_requests=0,cold_pieces=0,cold_piece_nominal=0,cold_payload_bytes=0,warm_payload_bytes=0,cache_refreshes=0,window_hits=0,target_last_pts_ms=-1,target_missing_relative=0,target_duplicate_points=0,target_unique_index_points=0,target_kind="NOT_RUN",index_first_ms=-1,resume_loaded=0,resume_new=0,resume_saved=0,resume_active_ms=0,resume_first_ms=-1,resume_50_ms=-1,resume_120_ms=-1,resume_next_index=1,checkpoint_state="NOT_RUN",sparse_total=0,sparse_prefix=0,sparse_holes=0,sparse_skipped=0,sparse_last_ordinal=0,sparse_first_missing=1,sparse_ready_50=0,sparse_ready_120=0,sparse_first_capture_ms=-1)
     diag=reader.track_diag
     def stop(code):raise DiagnosticStop(code)
     def boundary(q,n,end):
@@ -341,12 +386,12 @@ def scan(reader,target):
         if cue_at is None:return "NO_SEEKHEAD_CUES"
         if len(track_ids)!=2:return "EXPECTED_TWO_EN_TRACKS"
         t=track_ids[1];diag["target_kind"]="TRACK_B_SAMPLE"
-        diag["method"]="WARM_RESUME"
+        diag["method"]="WARM_SPARSE"
         diag["cue_cache"]=reader.cache_status(cue_at,min(cue_at+11,reader.size-1))
         if diag["cue_cache"]!="READY":return "WARM_CUES_NOT_CACHED"
         reader.index_guard=True;reader.index_start=time.monotonic();reader.index_bytes=reader.bytes;reader.index_requests=reader.requests
         reader.window=65536
-        folder=None;descriptor=None;previous=0;prior_ms=0;prior_marks={};checkpoint_valid=False
+        folder=None;descriptor=None;previous=0;prior_ms=0;prior_marks={};checkpoint_valid=False;captured={};merged={};skipped=0
         try:
             eid,q,n=reader.header(cue_at)
             if eid!=0x1C53BB6B or n is None or not 0<n<=2097152:stop("INDEX_INVALID_OR_LARGE")
@@ -376,50 +421,67 @@ def scan(reader,target):
                 descriptor=dict(hash=reader.cache_hash.lower(),file_index=reader.file_index,size=reader.size,track=t,scale=scale,segment=segment,index_sha256=hashlib.sha256(raw).hexdigest())
                 key=hashlib.sha256(_json_bytes(descriptor)).hexdigest()
                 folder=Path(os.environ["LOCALAPPDATA"])/"TorrentTVVietsub"/"OwnerBridge"/"Diagnostics"/"EF-R03-EN"/key
-                prefix,prior_marks,prior_ms=load_prefix(folder,descriptor,rows,scale,target)
-                data[t]=prefix;previous=len(prefix);checkpoint_valid=True
-                diag["resume_loaded"]=previous;diag["resume_saved"]=previous;diag["resume_next_index"]=previous+1
+                captured,prior_marks,prior_ms=load_sparse(folder,descriptor,rows,scale,target)
+                merged=dict(prior_marks);previous=len(captured);checkpoint_valid=True
+                diag["resume_loaded"]=previous;diag["resume_saved"]=previous
                 diag["checkpoint_state"]="REUSED" if previous else "EMPTY"
-                if previous:diag["target_last_pts_ms"]=prefix[-1][0]
                 if previous>=target:return "TARGET_REACHED"
             cluster_headers={}
-            for ct,co,rel in rows[previous:target]:
-                if rel is None:stop("INDEX_RELATIVE_POSITION_MISSING")
-                if co in cluster_headers:cq,ce,stamp=cluster_headers[co]
-                else:
-                    cid,cq,cn=reader.header(segment+co)
-                    if cid!=0x1F43B675:stop("INDEX_CLUSTER_INVALID")
-                    ce=boundary(cq,cn,reader.size);p=cq;stamp=None
-                    for _ in range(16):
-                        if p>=ce:break
-                        bid,bq,bn=reader.header(p);be=boundary(bq,bn,ce)
-                        if bid==0xE7:stamp=number(reader.payload(bq,bn,8));break
-                        p=be
-                    if stamp is None:stop("INDEX_TIMESTAMP_MISSING")
-                    cluster_headers[co]=(cq,ce,stamp)
-                p=cq+rel
-                if p<cq or p>=ce:stop("INDEX_RELATIVE_INVALID")
-                bid,bq,bn=reader.header(p);be=boundary(bq,bn,ce)
-                if bid!=0xA0:stop("INDEX_BLOCKGROUP_REQUIRED")
-                payload,duration=group(bq,be)
-                if payload is None or payload[0]!=t or stamp+payload[1]!=ct:stop("INDEX_BLOCK_MISMATCH")
-                add(payload,duration,stamp)
-                diag["target_last_pts_ms"]=data[t][-1][0]
-                if len(data[t])==1:diag["index_first_ms"]=reader.elapsed()
-                if len(data[t])>=target:return "TARGET_REACHED"
-            return "INDEX_EXHAUSTED"
+            for ordinal,(ct,co,rel) in enumerate(rows[:target]):
+                if ordinal in captured:continue
+                # Only cache absence is skippable. Structural, mapping, time and
+                # HTTP errors stop the operation; do not silently treat as holes.
+                try:
+                    if rel is None:stop("INDEX_RELATIVE_POSITION_MISSING")
+                    if co in cluster_headers:cq,ce,stamp=cluster_headers[co]
+                    else:
+                        cid,cq,cn=reader.header(segment+co)
+                        if cid!=0x1F43B675:stop("INDEX_CLUSTER_INVALID")
+                        ce=boundary(cq,cn,reader.size);p=cq;stamp=None
+                        for _ in range(16):
+                            if p>=ce:break
+                            bid,bq,bn=reader.header(p);be=boundary(bq,bn,ce)
+                            if bid==0xE7:stamp=number(reader.payload(bq,bn,8));break
+                            p=be
+                        if stamp is None:stop("INDEX_TIMESTAMP_MISSING")
+                        cluster_headers[co]=(cq,ce,stamp)
+                    p=cq+rel
+                    if p<cq or p>=ce:stop("INDEX_RELATIVE_INVALID")
+                    bid,bq,bn=reader.header(p);be=boundary(bq,bn,ce)
+                    if bid!=0xA0:stop("INDEX_BLOCKGROUP_REQUIRED")
+                    payload,duration=group(bq,be)
+                    if payload is None or payload[0]!=t or stamp+payload[1]!=ct:stop("INDEX_BLOCK_MISMATCH")
+                    if duration is None or duration<=0:stop("CUE_DURATION_OR_TIME_UNVERIFIED")
+                    tr,rel_time,txt=payload
+                    a=round((stamp+rel_time)*scale/1000000);b=round((stamp+rel_time+duration)*scale/1000000)
+                    if a<0 or b<=a or not txt.strip():stop("CUE_INVALID")
+                    captured[ordinal]=(a,b,txt)
+                    ms=reader.elapsed()
+                    if diag["sparse_first_capture_ms"]<0:diag["sparse_first_capture_ms"]=ms
+                    prefix_count=contiguous(captured)
+                    for n in (1,50,120):
+                        if n<=prefix_count and n not in merged:
+                            marks[t][n]=ms;merged[n]=prior_ms+ms
+                except DiagnosticStop as e:
+                    if e.code!="WARM_TARGET_NOT_CACHED":raise
+                    skipped+=1
+            return "TARGET_REACHED" if len(captured)==target else "SPARSE_CACHE_PARTIAL"
         except DiagnosticStop as e:return e.code
         except (ValueError,TypeError,KeyError,UnicodeError):return "INDEX_UNSUPPORTED"
         finally:
-            diag["resume_new"]=len(data[t])-previous if checkpoint_valid else 0
+            prefix_count=contiguous(captured)
+            # Existing downstream diagnostics see only the contiguous prefix,
+            # not a concatenation of separated dialogue segments.
+            data[t]=[captured[n] for n in range(prefix_count)]
+            diag.update(sparse_total=len(captured),sparse_prefix=prefix_count,sparse_holes=target-len(captured),sparse_skipped=skipped,sparse_last_ordinal=max(captured,default=-1)+1,sparse_first_missing=prefix_count+1 if prefix_count<target else 0,sparse_ready_50=int(prefix_count>=50),sparse_ready_120=int(prefix_count>=120))
+            if captured:diag["target_last_pts_ms"]=captured[max(captured)][0]
+            diag["resume_new"]=len(captured)-previous if checkpoint_valid else 0
             if checkpoint_valid:
-                merged=dict(prior_marks)
-                for n,ms in marks[t].items():merged[n]=prior_ms+ms
                 elapsed=prior_ms+reader.elapsed()
-                diag.update(resume_active_ms=elapsed,resume_first_ms=merged.get(1,-1),resume_50_ms=merged.get(50,-1),resume_120_ms=merged.get(120,-1),resume_next_index=len(data[t])+1)
-                if len(data[t])>previous:
-                    commit_prefix(folder,descriptor,data[t],merged,elapsed)
-                    diag["resume_saved"]=len(data[t]);diag["checkpoint_state"]="COMMITTED"
+                diag.update(resume_active_ms=elapsed,resume_first_ms=merged.get(1,-1),resume_50_ms=merged.get(50,-1),resume_120_ms=merged.get(120,-1),resume_next_index=prefix_count+1)
+                if len(captured)>previous:
+                    commit_sparse(folder,descriptor,captured,merged,elapsed)
+                    diag["resume_saved"]=len(captured);diag["checkpoint_state"]="COMMITTED"
             diag["indexed_a"]=len(data[track_ids[0]]) if track_ids else 0
             diag["indexed_b"]=len(data[t])
             diag["index_payload_bytes"]=reader.bytes-reader.index_bytes
@@ -431,7 +493,7 @@ def scan(reader,target):
         pos=boundary(q,n,reader.size);eid,q,n=reader.header(pos)
         if eid!=0x18538067:stop("SEGMENT_INVALID")
         end=reader.size if n is None else boundary(q,n,reader.size);segment=q;pos=q
-        diag["method"]="WARM_RESUME"
+        diag["method"]="WARM_SPARSE"
         tried=False
         while pos<end:
             eid,q,n=reader.header(pos);nxt=boundary(q,n,end)
@@ -537,26 +599,30 @@ def result():
     row=dict(state="NOT_RUN",identity="UNVERIFIED",ffmpeg=version(ff),ffprobe=version(fp),fixture="NOT_RUN",fixture_cues=0,fixture_bytes=0,fixture_size=0,fixture_ms=0,
              live_cues=0,first_ms=-1,fifty_ms=-1,one20_ms=-1,live_ms=0,live_bytes=0,requests=0,clusters=0,piece_bytes=-1,piece_addresses=-1,
              readers_before=-1,readers_after=-1,torrent_data_delta=-1,loaded_before=-1,loaded_after=-1,
-             en_tracks=0,en_utf8_tracks=0,en_text_other=0,en_forced=0,en_eligible=0,en_default=0,track_choice="NOT_RUN",sub_tracks=0,sub_utf8=0,sub_other_text=0,sub_bitmap=0,sub_unknown_lang=0,sub_default_lang=0,en_name_only=0,sub_langs="NONE",ffp_state="NOT_RUN",ffp_sub_tracks=-1,ffp_en_tracks=-1,ffp_en_text=-1,ffp_en_bitmap=-1,fixture_b_cues=0,method="NOT_RUN",cue_cache="NOT_CHECKED",indexed_state="NOT_RUN",indexed_a=0,indexed_b=0,index_entries_a=0,index_entries_b=0,cluster_first_ms=-1,cluster_last_ms=-1,cluster_complete_ms=-1,track_a_cues=0,track_b_cues=0,track_a_first_ms=-1,track_a_50_ms=-1,track_a_120_ms=-1,track_b_first_ms=-1,track_b_50_ms=-1,track_b_120_ms=-1,track_a_first_pts_ms=-1,track_b_first_pts_ms=-1,index_payload_bytes=0,index_requests=0,cold_pieces=0,cold_piece_nominal=0,cold_payload_bytes=0,warm_payload_bytes=0,cache_refreshes=0,window_hits=0,target_last_pts_ms=-1,target_missing_relative=0,target_duplicate_points=0,target_unique_index_points=0,target_kind="NOT_RUN",index_first_ms=-1,resume_loaded=0,resume_new=0,resume_saved=0,resume_active_ms=0,resume_first_ms=-1,resume_50_ms=-1,resume_120_ms=-1,resume_next_index=1,checkpoint_state="NOT_RUN")
+             en_tracks=0,en_utf8_tracks=0,en_text_other=0,en_forced=0,en_eligible=0,en_default=0,track_choice="NOT_RUN",sub_tracks=0,sub_utf8=0,sub_other_text=0,sub_bitmap=0,sub_unknown_lang=0,sub_default_lang=0,en_name_only=0,sub_langs="NONE",ffp_state="NOT_RUN",ffp_sub_tracks=-1,ffp_en_tracks=-1,ffp_en_text=-1,ffp_en_bitmap=-1,fixture_b_cues=0,method="NOT_RUN",cue_cache="NOT_CHECKED",indexed_state="NOT_RUN",indexed_a=0,indexed_b=0,index_entries_a=0,index_entries_b=0,cluster_first_ms=-1,cluster_last_ms=-1,cluster_complete_ms=-1,track_a_cues=0,track_b_cues=0,track_a_first_ms=-1,track_a_50_ms=-1,track_a_120_ms=-1,track_b_first_ms=-1,track_b_50_ms=-1,track_b_120_ms=-1,track_a_first_pts_ms=-1,track_b_first_pts_ms=-1,index_payload_bytes=0,index_requests=0,cold_pieces=0,cold_piece_nominal=0,cold_payload_bytes=0,warm_payload_bytes=0,cache_refreshes=0,window_hits=0,target_last_pts_ms=-1,target_missing_relative=0,target_duplicate_points=0,target_unique_index_points=0,target_kind="NOT_RUN",index_first_ms=-1,resume_loaded=0,resume_new=0,resume_saved=0,resume_active_ms=0,resume_first_ms=-1,resume_50_ms=-1,resume_120_ms=-1,resume_next_index=1,checkpoint_state="NOT_RUN",sparse_total=0,sparse_prefix=0,sparse_holes=0,sparse_skipped=0,sparse_last_ordinal=0,sparse_first_missing=1,sparse_ready_50=0,sparse_ready_120=0,sparse_first_capture_ms=-1)
     try:
-        # New checkpoint contract only: local, synthetic 25 -> 120 round trip.
+        # Only new sparse storage/merge semantics, not repeated parser fixture.
         test_start=time.monotonic()
-        with tempfile.TemporaryDirectory(prefix="ttv-ef-resume-") as temp:
-            f=Path(temp)/"fixture";descriptor={"sample":"resume-control"}
+        with tempfile.TemporaryDirectory(prefix="ttv-ef-sparse-") as temp:
+            f=Path(temp)/"fixture";descriptor={"sample":"sparse-control"}
             rows=[(i*1000,i*10,0) for i in range(120)]
             expected=[(i*1000,i*1000+500,"Synthetic cue "+str(i+1)) for i in range(120)]
             commit_prefix(f,descriptor,expected[:25],{1:1},25)
-            prefix,marks,elapsed=load_prefix(f,descriptor,rows,1000000,120)
-            if prefix!=expected[:25] or marks!={1:1} or elapsed!=25:raise DiagnosticStop("RESUME_FIXTURE_PREFIX_MISMATCH")
-            commit_prefix(f,descriptor,prefix+expected[25:],{1:1,50:50,120:120},120)
-            final,marks,elapsed=load_prefix(f,descriptor,rows,1000000,120)
-            if final!=expected or marks!={1:1,50:50,120:120} or elapsed!=120:raise DiagnosticStop("RESUME_FIXTURE_FINAL_MISMATCH")
+            saved,marks,elapsed=load_sparse(f,descriptor,rows,1000000,120)
+            saved.update({n:expected[n] for n in range(50,120)})
+            commit_sparse(f,descriptor,saved,marks,40)
+            loaded,marks,elapsed=load_sparse(f,descriptor,rows,1000000,120)
+            if loaded!=saved or len(loaded)!=95 or contiguous(loaded)!=25 or marks!={1:1}:raise DiagnosticStop("SPARSE_FIXTURE_HOLE_MISMATCH")
+            loaded.update({n:expected[n] for n in range(25,50)})
+            commit_sparse(f,descriptor,loaded,{1:1,50:50,120:50},50)
+            final,marks,elapsed=load_sparse(f,descriptor,rows,1000000,120)
+            if [final[n] for n in range(120)]!=expected or contiguous(final)!=120 or marks!={1:1,50:50,120:50}:raise DiagnosticStop("SPARSE_FIXTURE_FINAL_MISMATCH")
             try:
-                load_prefix(f,{"sample":"different"},rows,1000000,120)
+                load_sparse(f,{"sample":"different"},rows,1000000,120)
             except DiagnosticStop as e:
                 if e.code!="RESUME_CHECKPOINT_INVALID":raise
-            else:raise DiagnosticStop("RESUME_FIXTURE_IDENTITY_MISMATCH")
-        row.update(fixture="RESUME_CHECKPOINT_MATCH",fixture_cues=120,fixture_ms=int((time.monotonic()-test_start)*1000))
+            else:raise DiagnosticStop("SPARSE_FIXTURE_IDENTITY_MISMATCH")
+        row.update(fixture="SPARSE_CHECKPOINT_MATCH",fixture_cues=120,fixture_ms=int((time.monotonic()-test_start)*1000))
         h,idx,size,single=selected();row["identity"]="HUMAN_WHALEFALL_METADATA_MATCH"
         before=snapshot(h);row.update(piece_bytes=before["piece"],readers_before=before["readers"],loaded_before=before["loaded"])
         rd=Reader(size,url=BASE+"/play/"+h+"/"+str(idx));rd.file_index=idx
