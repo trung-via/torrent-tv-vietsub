@@ -73,58 +73,58 @@ def api(path, body=None, cap=8388608, timeout=4):
     except (ValueError, UnicodeError): raise DiagnosticStop("API_JSON_INVALID") from None
 
 def selected():
+    # Explicit human selection for this single research run, not production.
+    # No need to press Vietsub AI; do not consume stale unrelated Owner events.
     owner=Path(os.environ["LOCALAPPDATA"])/"TorrentTVVietsub"/"OwnerBridge"
     policy=json.loads((owner/"p3-p4-policy.json").read_text("utf-8-sig"))
     global BASE
-    port=policy.get("torrserver_port"); profile=policy.get("profile_id")
-    if type(port) is not int or not 1024<=port<=65535 or not isinstance(profile,str) or not re.fullmatch(r"[A-Za-z0-9_-]{1,80}",profile):
-        raise DiagnosticStop("OWNER_POLICY_INVALID")
+    port=policy.get("torrserver_port")
+    if type(port) is not int or not 1024<=port<=65535:raise DiagnosticStop("OWNER_POLICY_INVALID")
     BASE="http://127.0.0.1:"+str(port)
-    events=[]
-    for ext in ("blocked","done","review","pending","json"):
-        for p in (owner/"inbox").glob("event-*."+ext):
-            try:
-                if p.is_file() and not p.is_symlink() and 0<p.stat().st_size<=4096 and 0<=time.time()-p.stat().st_mtime<=172800: events.append(p)
-            except OSError: pass
-    events.sort(key=lambda p:p.stat().st_mtime,reverse=True)
-    selections=[]
-    for p in events[:128]:
-        try: d=json.loads(p.read_text("utf-8-sig"))
-        except (OSError,ValueError): continue
-        if not isinstance(d,dict): continue
-        n=d.get("selected_video_filename"); fp=d.get("source_fingerprint"); eid=d.get("event_id")
-        if isinstance(n,str) and isinstance(fp,str) and re.fullmatch("[0-9a-f]{64}",fp) and isinstance(eid,str) and re.fullmatch("[0-9a-f]{32}",eid) and p.name=="event-"+eid+p.suffix: selections.append((n,fp))
-    if not selections: raise DiagnosticStop("OWNER_EVENT_UNAVAILABLE")
     rows=api("/torrents",{"action":"list"})
-    if not isinstance(rows,list): raise DiagnosticStop("LIST_INVALID")
+    if not isinstance(rows,list):raise DiagnosticStop("LIST_INVALID")
+    def title_match(v):
+        return isinstance(v,str) and re.search(r"(?<![A-Za-z0-9])whalefall(?![A-Za-z0-9])",v,re.I) is not None
     def files(t):
         f=t.get("file_stats")
         if not isinstance(f,list) or not f:
-            try: f=json.loads(t.get("data","{}"))["TorrServer"]["Files"]
-            except (ValueError,TypeError,KeyError): return []
+            try:f=json.loads(t.get("data","{}"))["TorrServer"]["Files"]
+            except (ValueError,TypeError,KeyError):return []
         return f if isinstance(f,list) and len(f)<=4096 else []
-    for name,fp in selections:
-        matched=[]
-        for t in rows:
-            if not isinstance(t,dict) or t.get("stat")!=3: continue
-            h=t.get("hash")
-            if not isinstance(h,str) or not re.fullmatch("[0-9a-f]{40}|[0-9a-f]{64}",h): continue
-            for f in files(t):
-                if not isinstance(f,dict):continue
-                idx=f.get("id"); path=f.get("path")
-                if type(idx) is not int or not isinstance(path,str) or not path.lower().endswith(".mkv"):continue
-                basename=path.replace("\\","/").rsplit("/",1)[-1]
-                if basename==name and hashlib.sha256("\0".join((profile,h,str(idx))).encode()).hexdigest()==fp: matched.append((h,idx,name))
-        if len(matched)>1:raise DiagnosticStop("OWNER_EVENT_AMBIGUOUS")
-        if matched:
-            h,idx,name=matched[0]
-            doc=api("/torrents",{"action":"get","hash":h})
-            if not isinstance(doc,dict) or doc.get("hash")!=h or doc.get("stat")!=3: raise DiagnosticStop("MEDIA_CHANGED")
-            fs=files(doc)
-            exact=[f for f in fs if isinstance(f,dict) and f.get("id")==idx and isinstance(f.get("path"),str) and f["path"].replace("\\","/").rsplit("/",1)[-1]==name]
-            if len(exact)!=1 or type(exact[0].get("length")) is not int or exact[0]["length"]<=0: raise DiagnosticStop("FILE_SIZE_UNVERIFIED")
-            return h,idx,exact[0]["length"],len(fs)==1
-    raise DiagnosticStop("NO_WORKING_OWNER_EVENT_MATCH")
+    matched=[]
+    named_count=0
+    for t in rows:
+        if not isinstance(t,dict):continue
+        h=t.get("hash")
+        if not isinstance(h,str) or not re.fullmatch("[0-9a-fA-F]{40}|[0-9a-fA-F]{64}",h):continue
+        fs=files(t)
+        name_match=any(title_match(t.get(k)) for k in ("name","title"))
+        mkvs=[f for f in fs if isinstance(f,dict) and type(f.get("id")) is int and isinstance(f.get("path"),str) and f["path"].lower().endswith(".mkv")]
+        exact=[f for f in mkvs if title_match(f["path"].replace("\\","/").rsplit("/",1)[-1])]
+        if name_match or exact:named_count+=1
+        # Match a named video, or named torrent with exactly one MKV.
+        for f in exact if exact else (mkvs if name_match and len(mkvs)==1 else []):
+            matched.append((h,f["id"],f["path"]))
+    matches=list(dict.fromkeys(matched))
+    if not matches:raise DiagnosticStop("WHALEFALL_MKV_METADATA_MISSING" if named_count else "WHALEFALL_NOT_IN_LIBRARY")
+    active=[]
+    for h,idx,path in matches:
+        doc=api("/torrents",{"action":"get","hash":h})
+        if not isinstance(doc,dict) or str(doc.get("hash","")).lower()!=h.lower():raise DiagnosticStop("MEDIA_CHANGED")
+        fs=files(doc)
+        exact=[f for f in fs if isinstance(f,dict) and f.get("id")==idx and f.get("path")==path]
+        if len(exact)!=1 or type(exact[0].get("length")) is not int or exact[0]["length"]<=0:raise DiagnosticStop("FILE_SIZE_UNVERIFIED")
+        # Activity is evidence, not a hard-coded enum of the installed server.
+        # Require an existing reader, or server reporting Working; no add/start.
+        try:cache=api("/cache",{"action":"get","hash":h})
+        except DiagnosticStop:cache={}
+        readers=cache.get("Readers") if isinstance(cache,dict) else None
+        # A torrent reader does not identify an individual file in multi-file
+        # torrents; only one matching MKV may be measured.
+        if (isinstance(readers,list) and len(readers)>0) or doc.get("stat")==3:
+            active.append((h,idx,exact[0]["length"],len(fs)==1))
+    if len(active)!=1:raise DiagnosticStop("WHALEFALL_ACTIVE_AMBIGUOUS" if len(active)>1 else "WHALEFALL_NO_ACTIVE_TORRENT")
+    return active[0]
 
 def version(exe):
     if not exe:return "UNAVAILABLE"
@@ -279,7 +279,7 @@ def result():
                 rd=Reader(row["fixture_size"],file=f);c,_,_,st=scan(rd,10000)
                 row.update(fixture_cues=len(c),fixture_bytes=rd.bytes,fixture_ms=rd.elapsed(),fixture="MATCH" if st=="EOF_COMPLETE" and c==expected else "MISMATCH_"+st)
             if row["fixture"]!="MATCH":raise DiagnosticStop("FIXTURE_NOT_VERIFIED")
-        h,idx,size,single=selected();row["identity"]="OWNER_EVENT_MATCH"
+        h,idx,size,single=selected();row["identity"]="HUMAN_WHALEFALL_METADATA_MATCH"
         before=snapshot(h);row.update(piece_bytes=before["piece"],readers_before=before["readers"],loaded_before=before["loaded"])
         rd=Reader(size,url=BASE+"/play/"+h+"/"+str(idx))
         c,m,clusters,state=scan(rd,120);after=snapshot(h)
