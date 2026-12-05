@@ -31,6 +31,7 @@ from owner_selected_file_resolver import _one_basename
 from owner_torrserver_readonly import OwnerTorrServerReadError
 from owner_torrserver_ffp_tracks import TorrServerProbeBlocked, _read_local_ffp
 from translator_gateway import preflight_antigravity, _validated_antigravity_alias
+from owner_g2_support import run_observed_cli
 
 SITE = {"opensubtitles.org", "www.opensubtitles.org"}
 TOOLS = ("list_pages", "select_page", "navigate_page", "take_snapshot",
@@ -628,8 +629,8 @@ def run_windows(request, run, profile, duration, fps):
         cli_started=time.monotonic()
         timing["pre_cli_ms"]=round((cli_started-task_started)*1000)
         with (run / "agy-stdout.jsonl").open("xb") as out, (run / "agy-stderr.txt").open("xb") as err:
-            completed = subprocess.run([ps, "-NoProfile", "-NonInteractive", "-Command", cmd],
-                env=env, cwd=run, stdout=out, stderr=err, timeout=420)
+            completed = run_observed_cli([ps, "-NoProfile", "-NonInteractive", "-Command", cmd],
+                run=run, started=cli_started, env=env, cwd=run, stdout=out, stderr=err, timeout=420)
         cli_completed=time.monotonic()
         timing["cli_ms"]=round((cli_completed-cli_started)*1000)
         if completed.returncode:

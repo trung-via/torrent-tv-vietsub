@@ -25,6 +25,12 @@ class MovieColdReceiptTests(unittest.TestCase):
         self.ns = {"json": json, "re": re, "hashlib":hashlib, "secrets":secrets, "os":os, "MODEL":"gemini-4-neon-low", "LEARNING_KEYS":("reuse","omit_or_merge","matrix","uncertainties"), "LEARNING_MISSING":object()}
         exec(compile(functions, str(SOURCE), "exec"), self.ns)
 
+    def test_native_event_timing_uses_existing_wait_and_timeout_cleanup(self):
+        source = SOURCE.read_text(encoding="utf-8")
+        self.assertIn("rc = wait_observed_cli(proc, run=run, started=start, timeout=180)", source)
+        self.assertIn('subprocess.run(["taskkill.exe","/PID",str(proc.pid),"/T","/F"]', source)
+        self.assertIn('return "E1_CLI_TIMEOUT_NO_REPLAY"', source)
+
     def test_final_receipt_bound_to_request(self):
         row = {"request_id": "abc", "status": "SMOKE_OK", "title": "marker"}
         events = [{"event": "result", "result": {"response": json.dumps(row)}}]
