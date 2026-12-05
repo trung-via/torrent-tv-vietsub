@@ -4,7 +4,6 @@ package com.spacesarmat.omp.player
 import android.media.AudioAttributes
 import android.media.AudioFormat
 import android.media.AudioTrack
-import android.media.PlaybackParams
 import java.util.TreeMap
 
 /**
@@ -23,11 +22,6 @@ internal class P4VoiceoverAudioTrack {
     ) {
         private var running = false
         internal fun complete(): Boolean = player.playbackHeadPosition >= frames
-        internal fun setSpeed(speed: Float) {
-            if (speed > 1.0f) {
-                player.playbackParams = PlaybackParams().setSpeed(speed).setPitch(1.0f)
-            }
-        }
         internal fun play() {
             if (!running) {
                 player.play()
@@ -124,9 +118,9 @@ internal class P4VoiceoverAudioTrack {
     internal fun tick(positionMs: Long, playing: Boolean, buffering: Boolean): Boolean {
         val current = active
         if (current != null) {
-            val cue = current.offer
-            if (current.complete() || positionMs < cue.startMs - 500L ||
-                positionMs >= cue.endMs + 150L) {
+            // The controller resets on a seek/film switch; a normal cue
+            // ending does not truncate the WAV. Keep native 1.0x playback.
+            if (current.complete()) {
                 current.close()
                 active = null
             } else {
@@ -143,22 +137,11 @@ internal class P4VoiceoverAudioTrack {
             val first = pending.firstEntry()
             val cue = first.value.offer
             when (P4VoiceoverTimeline.decision(
-                    positionMs, cue.startMs, cue.endMs, playing, buffering)) {
+                    positionMs, cue.startMs, playing, buffering)) {
                 "PAUSE", "WAIT" -> return false
-                "SKIP" -> {
-                    pending.pollFirstEntry().value.close()
-                    continue
-                }
                 "PLAY" -> {
                     val ready = pending.pollFirstEntry().value
                     try {
-                        val speed = P4VoiceoverTimeline.speedToFit(
-                            positionMs, cue.startMs, cue.endMs, cue.durationMs)
-                        if (speed == null) {
-                            ready.close()
-                            continue
-                        }
-                        ready.setSpeed(speed)
                         ready.play()
                         active = ready
                         return true

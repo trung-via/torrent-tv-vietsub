@@ -10,22 +10,15 @@ internal object P4VoiceoverTimeline {
         previousMs != null &&
         (currentMs + 500L < previousMs || currentMs - previousMs > 2_500L)
 
-    /** Do not begin a late cue that cannot finish at <=1.25x. */
-    fun speedToFit(positionMs: Long, startMs: Long, endMs: Long,
-                   durationMs: Int): Float? {
-        val remaining = endMs - maxOf(positionMs, startMs)
-        if (remaining <= 0 || durationMs <= 0) return null
-        val speed = maxOf(1.0, durationMs.toDouble() / remaining)
-        return if (speed <= 1.25) speed.toFloat() else null
-    }
+    /** Ignore history only at enable/seek, never because queued speech runs late. */
+    fun beforeEpoch(endMs: Long, epochStartMs: Long): Boolean = endMs <= epochStartMs
 
     fun decision(
-        positionMs: Long, startMs: Long, endMs: Long,
+        positionMs: Long, startMs: Long,
         playing: Boolean, buffering: Boolean,
     ): String {
         if (!playing || buffering) return "PAUSE"
         if (positionMs < startMs - 130L) return "WAIT"
-        if (positionMs >= endMs || positionMs > startMs + 650L) return "SKIP"
         return "PLAY"
     }
 }
