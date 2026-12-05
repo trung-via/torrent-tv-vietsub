@@ -9,9 +9,9 @@ $root=Join-Path $env:LOCALAPPDATA 'TorrentTVVietsub'
 $py=@'
 import pathlib,sys,json,re,hashlib,datetime
 root,spool=map(pathlib.Path,sys.argv[1:3])
-rid="000000000000000000000001bac7f9b0"
-pin="45e465aba2ce9c3e78ec58c21b79724c065966fb"
-start=datetime.datetime.fromisoformat("2026-12-05T00:50:22+00:00").timestamp()
+rid="000000000000000000000001bad6c50a"
+pin="5484e5ded5eb87e492384b9da953facecde683ea"
+start=datetime.datetime.fromisoformat("2026-12-05T01:48:14+00:00").timestamp()
 def read(p,cap=65536):
     if p.is_symlink() or not p.is_file() or not 0<p.stat().st_size<=cap:raise ValueError()
     return json.loads(p.read_bytes())
@@ -46,51 +46,46 @@ def main():
         def kind(params):
             n=params.get("ToolName") if isinstance(params,dict) else None
             return tools.index(n)+1 if n in tools else 0
-        outs=[];pending=None;byid={};seen=set();nav_targets=[];err_count=0;unknown=0
-        def unpack(params):
-            for key in ("Arguments","arguments","ToolArguments","toolArguments","Args","args","Parameters","parameters"):
-                v=params.get(key)
-                if isinstance(v,str):
-                    try:v=json.loads(v)
-                    except ValueError:continue
-                if isinstance(v,dict):return v
-            return {}
+        first=None;outs=[];pending=0;byid={};errtype=errtool=0;request_only=[];pre_steps=0;init=0;listtools=0;first_plan=None
         for i,q in enumerate(records):
-            step=q.get("step_update")
-            if not isinstance(step,dict) or step.get("tool_name")!="call_mcp_tool":continue
-            info=step.get("tool_info")
-            if not isinstance(info,dict):continue
+            step=q.get("step_update");step=step if isinstance(step,dict) else {}
+            info=step.get("tool_info");info=info if isinstance(info,dict) else {}
+            name=step.get("tool_name")
+            ev=q.get("event")
+            # Match only explicit structural markers, not text in model messages.
+            if first is None:
+                pre_steps+=bool(step)
+                if ev in ("mcp_initialize","mcp_initialized","mcp_server_started","mcp_server_ready") or name in ("mcp_initialize","mcp_server_start"):init+=1
+                if ev in ("tools_list","mcp_tools_list") or name in ("list_tools","mcp_list_tools"):listtools+=1
+                if first_plan is None and (ev in ("planner_response","PLANNER_RESPONSE","thinking") or step.get("type") in ("thinking","THOUGHT","planner_response")):first_plan=i
+            if name!="call_mcp_tool":continue
+            if first is None:first=i
             key=None
             for obj in (info,step,q):
                 for k in ("tool_call_id","toolCallId","step_id","stepId","call_id","callId"):
                     v=obj.get(k)
-                    if type(v) in (str,int) and v!="":key=(k,str(v));break
+                    if type(v) in (int,str) and v!="":key=(k,str(v));break
                 if key is not None:break
             params=info.get("parameters")
-            if isinstance(params,dict) and params.get("ToolName") and (key is None or key not in byid):
-                n=kind(params);args=unpack(params)
-                pending=(n,args)
+            if isinstance(params,dict) and params.get("ToolName"):
+                pending=kind(params)
                 if key is not None:byid[key]=pending
             error=info.get("error") or step.get("error")
-            if "output" not in info and not error:continue
-            pair=byid.pop(key,None) if key is not None else pending
-            if pair is None:pair=(0,{})
-            n,args=pair
-            if n==0:unknown+=1
-            err_count+=bool(error)
-            sig=(n,json.dumps(args,sort_keys=True,separators=(",",":"))) if args else None
-            repeated=int(sig is not None and sig in seen)
-            if sig is not None:seen.add(sig)
-            if n==3 and isinstance(args.get("url"),str):nav_targets.append(args["url"])
-            error_class=0
+            if "output" not in info and not error:
+                request_only.append(i);continue
+            n=byid.pop(key,0) if key is not None else pending
+            outs.append((i,n))
             if error:
-                msg=str(error).lower()
-                error_class=1 if re.search(r"pageid.*(?:undefined|required|missing)",msg) else 2
-            # Numeric tool identity, error class, repeat-argument flag. No arguments exported.
-            outs.append((stamps[i],100*n+10*error_class+repeated))
-            if pair==pending:pending=None
-        if not outs or len(outs)>9:raise ValueError()
-        return [len(outs),err_count,unknown]+[t for t,_ in outs]+["X"]*(9-len(outs))+[code for _,code in outs]+["X"]*(9-len(outs))
+                msg=str(error).lower();errtool=n
+                errtype=next((j for j,pat in enumerate((r"pageid.*(?:undefined|required|missing)",r"invalid argument|invalid params|pageid",r"timeout|timed out",r"permission|denied",r"dialog",r"navigation|net::err"),1) if re.search(pat,msg)),9)
+            if key is None:pending=0
+        if first is None or not outs:raise ValueError()
+        gaps=[(stamps[b[0]]-stamps[a[0]],a,b) for a,b in zip(outs,outs[1:])]
+        gap,ga,gb=max(gaps,key=lambda v:v[0]) if gaps else (0,(first,0),(first,0))
+        between=records[ga[0]+1:gb[0]]
+        between_steps=sum(isinstance(q.get("step_update"),dict) for q in between)
+        between_mcp=sum(isinstance(q.get("step_update"),dict) and q["step_update"].get("tool_name")=="call_mcp_tool" for q in between)
+        return [len(raw),first,stamps[0],stamps[first-1] if first else 0,stamps[first],stamps[outs[0][0]],len(request_only),stamps[request_only[0]] if request_only else "X",pre_steps,init,listtools,stamps[first_plan] if first_plan is not None else "X",len(outs),gap,ga[1],gb[1],stamps[ga[0]],stamps[gb[0]],between_steps,between_mcp,errtool*10+errtype]
     events=[]
     for p in inbox.glob("event-*"):
         if p.suffix not in (".json",".done",".blocked",".review") or p.is_symlink() or not p.is_file() or p.stat().st_mtime<start:continue
@@ -111,14 +106,45 @@ def main():
     if job is not None and flags[-1]:
         try:term={"PRE_PROVIDER_BLOCKED":1,"ACCESS_BLOCKED":2,"NO_SOURCE":3,"SOURCE_REJECTED":4,"RESULT_UNKNOWN_REVIEW_REQUIRED":5}.get(read(job/"terminal.json",4096).get("status"),9)
         except (OSError,ValueError):term=9
-    g1=summary(job) if job is not None and flags[0] else ["X"]*21
-    # 21 timing fields + 3 status fields per lane, fixed-width numeric receipt.
-    # G2 status: learning revision, candidate, library; G1 status: encoded event counts,
-    # artifact freshness flags, terminal class. No private locators or text.
-    if any(v>99 for v in counts):return "W_EVENT_COUNT_EXCESS"
     g2m=summary(g2)+[int(x.get("learning",{}).get("revision") or 0),1,1]
-    g1m=g1+[sum(v*100**i for i,v in enumerate(counts)),sum(v*10**i for i,v in enumerate(flags)),term]
-    return "W_AF8_COMPLETE|"+"_".join(map(str,g2m))+"|"+"_".join(map(str,g1m))
+    reasons=("AGY_EN_EXPLICIT_RUNTIME_CONFLICT","AGY_EN_ARTIFACT_OVERRUN","AGY_EN_MEDIA_RELEASE_MISMATCH","AGY_EN_SELECTED_CANDIDATE_UNBOUND","AGY_EN_DOWNLOAD_UNVERIFIED","AGY_EN_ARTIFACT_TIMELINE_INVALID","AGY_EN_ARTIFACT_HASH_MISMATCH","AGY_EN_ARTIFACT_UNVERIFIED","AGY_EN_ARTIFACT_AMBIGUOUS","AGY_EN_ARTIFACT_INVALID","AGY_EN_RELEASE_UNOBSERVED","AGY_EN_EVIDENCE_INVALID")
+    def reason(v):
+        return reasons.index(v)+1 if v in reasons else 99
+    g1=[sum(v*100**i for i,v in enumerate(counts)),sum(v*10**i for i,v in enumerate(flags)),term]
+    if job is None or not flags[2] or not flags[1]:
+        g1+=["X"]*21
+    else:
+        import os
+        for path in ("p2-sub-discovery","p2-aisub"):
+            sys.path.insert(0,str(root/"OwnerBridge/app/poc"/path))
+        from agy_v13_browser_evidence import BrowserEvidence,BrowserRequest,verify_evidence,filter_gate,_subtitle_bytes,_check_selected_movie,_check_selected_runtime,timeline_observation
+        from matcher import Media
+        from opensubtitles import validate_timed_text
+        e=read(job/"evidence.json",16777216)
+        media=Media(**e["media"])
+        if media.torrent_hash.lower()!=h or media.file_index!=idx or hashlib.sha256("\0".join((media.server_profile_id,h,str(idx))).encode()).hexdigest()!=next(iter(fps)):return "W_NATIVE_MEDIA_UNBOUND"
+        blob=job/"download.bin"
+        if not exists(blob) or blob.stat().st_size>16777216:return "W_NATIVE_ARTIFACT_UNBOUND"
+        raw=blob.read_bytes()
+        proof=BrowserEvidence(media,e["duration"],e["fps"],tuple(e["outcomes"]),tuple(e["artifacts"]),raw,True)
+        term_reason=reason(read(job/"terminal.json",4096).get("reason")) if flags[-1] else 0
+        replay=0
+        try:verify_evidence(BrowserRequest(media),proof)
+        except Exception as ex:replay=reason(str(ex))
+        artifact_hash=int(len(proof.artifacts)==1 and proof.artifacts[0].get("sha256")==hashlib.sha256(raw).hexdigest() and proof.artifacts[0].get("bytes")==len(raw))
+        gate=filter_gate(proof.outcomes,proof.artifacts)
+        movie=runtime=0
+        try:_check_selected_movie(media,gate["chosen_release"],gate["chosen_detail_texts"]);movie=1
+        except Exception:pass
+        try:_check_selected_runtime(gate,proof.duration_seconds);runtime=1
+        except Exception:pass
+        n=first=last=valid=0
+        try:
+            contents=_subtitle_bytes(raw);n=validate_timed_text(contents,"srt");obs=timeline_observation(contents,proof.duration_seconds);first=obs["first_cue_ms"];last=obs["last_cue_ms"];valid=1
+        except Exception:pass
+        # export only numeric audit data, no content or local identifiers
+        g1 += [term_reason,replay,artifact_hash,int(gate["accepted"]),movie,runtime,valid,len(raw),n,round(proof.duration_seconds*1000),round(proof.fps*1000),first,last, timing(job/"cli-timing.json","cli_ms"),timing(job/"cli-timing.json","total_observed_ms"),int(gate["ordinary_click_bound"]),int(gate["download_verified"]),int(gate["selected_list_verified"]),int(gate["english_list_verified"]),int(gate["detail_candidates"]),int(gate["chosen_release"] is not None and bool(gate["chosen_release"]))]
+    return "W_AF8_COMPLETE|"+"_".join(map(str,g2m))+"|"+"_".join(map(str,g1))
 try:print(main())
 except Exception:print("W_READ_UNAVAILABLE")
 '@
