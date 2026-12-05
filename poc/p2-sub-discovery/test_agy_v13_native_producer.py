@@ -159,6 +159,7 @@ class NativeProducerTests(unittest.TestCase):
             root = Path(temp)
             fake_os = mock.Mock(wraps=os)
             fake_os.name = "nt"
+            fake_os.environ = os.environ
             with mock.patch.object(support, "os", fake_os), mock.patch.object(
                     support.subprocess, "run", return_value=SimpleNamespace(returncode=0)) as invoke:
                 self.assertEqual(support.close_completed_browser("pwsh", root, 9555, root), "CLOSED")
