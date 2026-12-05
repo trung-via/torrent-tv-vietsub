@@ -3,9 +3,10 @@ $py=Get-Command python -ErrorAction SilentlyContinue
 if (-not $py) { $py=Get-Command py -ErrorAction SilentlyContinue }
 $task=Get-ScheduledTask -TaskName 'TorrentTV-Vietsub-OwnerAgent' -ErrorAction SilentlyContinue
 $ownerLocal=$null
+$sid=$null
 try {
     if ($task -and $task.Principal.UserId) {
-        $sid=([Security.Principal.NTAccount]::new($task.Principal.UserId)).Translate([Security.Principal.SecurityIdentifier]).Value
+        $sid=if($task.Principal.UserId -match '^S-\d-'){$task.Principal.UserId}else{([Security.Principal.NTAccount]::new($task.Principal.UserId)).Translate([Security.Principal.SecurityIdentifier]).Value}
         $prof=Get-ItemProperty -LiteralPath "HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\ProfileList\$sid" -ErrorAction Stop
         $ownerLocal=Join-Path ([Environment]::ExpandEnvironmentVariables($prof.ProfileImagePath)) 'AppData\Local'
     }
@@ -28,13 +29,41 @@ function Resolve-MediaExe([string]$name) {
     foreach ($dir in @(([Environment]::GetEnvironmentVariable('Path','Machine') -split ';')) ) {
         if ($dir -and [IO.Path]::IsPathRooted($dir)) { $candidates.Add((Join-Path $dir "$name.exe")) }
     }
-    foreach ($p in @($candidates|Select-Object -Unique)) {
+    if ($sid -and $ownerLocal) {
         try {
-            if (-not (Test-Path -LiteralPath $p -PathType Leaf)) {continue}
-            $v=& $p -version 2>$null
-            if ($LASTEXITCODE -eq 0 -and ($v|Select-Object -First 1) -match "^$name version ") {return $p}
-        } catch {}
+            $ownerHome=Split-Path (Split-Path $ownerLocal -Parent) -Parent
+            $userPath=(Get-ItemProperty -LiteralPath "Registry::HKEY_USERS\$sid\Environment" -Name Path -ErrorAction Stop).Path
+            foreach($dir in ($userPath -split ';')){
+                $dir=$dir.Replace('%LOCALAPPDATA%',$ownerLocal).Replace('%USERPROFILE%',$ownerHome)
+                if($dir -match '^[A-Za-z]:\\'){$candidates.Add((Join-Path $dir "$name.exe"))}
+            }
+        } catch { Write-Host ('EF_OWNER_PATH_STATUS='+$_.Exception.GetType().Name) }
+        foreach($dir in @((Join-Path $ownerHome 'scoop\apps\ffmpeg\current\bin'),(Join-Path $ownerLocal 'Programs\ffmpeg\bin'))) {
+            $candidates.Add((Join-Path $dir "$name.exe"))
+        }
     }
+    foreach($dir in @('C:\ffmpeg\bin','C:\Program Files\ffmpeg\bin','C:\ProgramData\chocolatey\bin')) {
+        $candidates.Add((Join-Path $dir "$name.exe"))
+    }
+    $checks=[Collections.Generic.List[object]]::new()
+    foreach ($p in @($candidates|Select-Object -Unique|Select-Object -First 40)) {
+        try {
+            if ($p -notmatch '^[A-Za-z]:\\') {continue}
+            $item=Get-Item -LiteralPath $p -ErrorAction Stop
+            if ($item.PSIsContainer) {continue}
+            $v=& $p -version 2>$null
+            if ($LASTEXITCODE -eq 0 -and ($v|Select-Object -First 1) -match "^$name version ") {
+                $checks.Add(@{result='VERSION_OK';alias=[bool]($p -match '\\WindowsApps\\|\\WinGet\\Links\\')})
+                Write-Host ('EF_EXE_DIAG='+(@{tool=$name;checks=@($checks)}|ConvertTo-Json -Compress -Depth 4))
+                return $p
+            }
+            $checks.Add(@{result='VERSION_FAILED';exit=$LASTEXITCODE;alias=[bool]($p -match '\\WindowsApps\\|\\WinGet\\Links\\')})
+        } catch {
+            $e=$_.Exception
+            $checks.Add(@{result=$e.GetType().Name;category=[string]$_.CategoryInfo.Category;alias=[bool]($p -match '\\WindowsApps\\|\\WinGet\\Links\\')})
+        }
+    }
+    Write-Host ('EF_EXE_DIAG='+(@{tool=$name;checks=@($checks)}|ConvertTo-Json -Compress -Depth 4))
     return $null
 }
 $ff=Resolve-MediaExe 'ffmpeg'
@@ -49,12 +78,16 @@ foreach ($procId in $procIds) {
 foreach ($line in @(& netstat.exe -ano -p TCP)) {
     if ($line -match '^\s*TCP\s+\S+:(\d+)\s+\S+\s+LISTENING\s+(\d+)\s*$' -and [int]$Matches[2] -in $procIds) {$ports.Add([int]$Matches[1])}
 }
+ $policyState='OWNER_PROFILE_UNRESOLVED'
+$env:EF_OWNER_LOCAL=$ownerLocal
+$env:EF_OWNER_TS_PORT=$null
 if ($ownerLocal) {
     try {
         $policy=Get-Content -LiteralPath (Join-Path $ownerLocal 'TorrentTVVietsub\OwnerBridge\p3-p4-policy.json') -Raw -ErrorAction Stop|ConvertFrom-Json
-        if ($policy.torrserver_port -ge 1024 -and $policy.torrserver_port -le 65535) {$ports.Add([int]$policy.torrserver_port)}
-    } catch {}
+        if ($policy.torrserver_port -ge 1024 -and $policy.torrserver_port -le 65535) {$ports.Add([int]$policy.torrserver_port);$env:EF_OWNER_TS_PORT=[string]$policy.torrserver_port;$policyState='READ_OK'} else {$policyState='PORT_MISSING'}
+    } catch {$policyState=$_.Exception.GetType().Name}
 }
+Write-Host ('EF_OWNER_POLICY_STATUS='+$policyState)
 # Official default is a probe candidate only; Python verifies a TorrServer-shaped response.
 $ports.Add(8090)
 $portsArg=(@($ports|Sort-Object -Unique) -join ',')
@@ -278,34 +311,98 @@ def run_compare(label,url,size,track,base=None,h=None,piece=None,offset=None,loc
     f=outputs["full"]; p=outputs["progressive"]; s=outputs["smart"]
     report("EF_COMPARE",{"scope":label,"full_cues":len(f),"progressive_cues":len(p),"smart_cues":len(s),"progressive_prefix_equal":bool(p) and len(p)<=len(f) and f[:len(p)]==p,"smart_prefix_equal":bool(s) and len(s)<=len(f) and f[:len(s)]==s,"smart_full_equal":bool(f) and f==s})
 report("EF_TOOLS",{"python":sys.version.split()[0],"ffmpeg":version(FF),"ffprobe":version(os.environ.get("EF_FFPROBE_EXE") or "ffprobe")})
-# Live scope: only a uniquely identified already-working torrent with a single MKV;
-# no add/start/remove/clear/TV command. Read budget per method is capped.
-base=None;rows=None
+# Inspect HTTP and schema separately; no response text, hashes or paths in logs.
+def endpoint(candidate):
+    echo="NOT_RUN"; valid_echo=None
+    try:
+        with req(candidate+"/echo",timeout=3) as f:
+            echo="HTTP_"+str(f.status)
+            v=f.read(128).decode("utf-8",errors="replace").strip()
+            if re.fullmatch(r"(?:MatriX|TorrServer)[A-Za-z0-9 ._-]{0,90}",v,re.I): valid_echo=v
+    except urllib.error.HTTPError as e: echo="HTTP_"+str(e.code)
+    except urllib.error.URLError as e: echo=type(e.reason).__name__
+    except Exception as e: echo=type(e).__name__
+    rows=None
+    try:
+        with req(candidate+"/torrents",{"action":"list"},timeout=4) as f:
+            raw=f.read(8*1024*1024+1)
+            if len(raw)>8*1024*1024: status="META_CAP"
+            else:
+                try: objj=json.loads(raw)
+                except (ValueError,UnicodeError): objj=None;status="NON_JSON"
+                else:
+                    if isinstance(objj,list) and all(isinstance(x,dict) for x in objj):
+                        rows=objj;status="HTTP_200_LIST"
+                    else: status="JSON_"+type(objj).__name__
+    except urllib.error.HTTPError as e: status="HTTP_"+str(e.code)
+    except urllib.error.URLError as e: status=type(e.reason).__name__
+    except Exception as e: status=type(e).__name__
+    return echo,valid_echo,status,rows
+def owner_selected(rows):
+    root=os.environ.get("EF_OWNER_LOCAL")
+    if not root: return "OWNER_PROFILE_UNRESOLVED",[]
+    owner=pathlib.Path(root)/"TorrentTVVietsub"/"OwnerBridge"
+    try:
+        policy=json.loads((owner/"p3-p4-policy.json").read_text("utf-8-sig"))
+        profile=policy.get("profile_id")
+        if not isinstance(profile,str) or not re.fullmatch(r"[A-Za-z0-9_-]{1,80}",profile): return "OWNER_PROFILE_INVALID",[]
+        events=[]
+        for suffix in ("blocked","done","review","pending","json"):
+            for p in (owner/"inbox").glob("event-*."+suffix):
+                if p.is_file() and not p.is_symlink() and 0<p.stat().st_size<=4096 and 0<=time.time()-p.stat().st_mtime<=2*86400: events.append(p)
+        events.sort(key=lambda p:p.stat().st_mtime,reverse=True)
+        selections=[]
+        for p in events[:128]:
+            try: e=json.loads(p.read_text("utf-8-sig"))
+            except (ValueError,OSError,UnicodeError): continue
+            if not isinstance(e,dict): continue
+            name=e.get("selected_video_filename");fp=e.get("source_fingerprint");eid=e.get("event_id")
+            if isinstance(name,str) and isinstance(fp,str) and re.fullmatch("[0-9a-f]{64}",fp) and isinstance(eid,str) and re.fullmatch("[0-9a-f]{32}",eid) and p.name=="event-"+eid+p.suffix:
+                selections.append((name,fp))
+        if not selections: return "OWNER_EVENT_UNAVAILABLE",[]
+    except (OSError,ValueError,TypeError) as e: return "OWNER_CONTEXT_"+type(e).__name__.upper(),[]
+    # Newest exact historical Owner event only, and an already-working torrent.
+    # This is a media selection, not a current TV/playback observation.
+    for name,fp in selections:
+        chosen=[]
+        for t in rows:
+            h=t.get("hash")
+            if not isinstance(h,str) or not re.fullmatch("[0-9a-f]{40}|[0-9a-f]{64}",h) or t.get("stat")!=3: continue
+            files=t.get("file_stats")
+            if not isinstance(files,list) or not files:
+                try: files=json.loads(t.get("data","{}"))["TorrServer"]["Files"]
+                except (KeyError,ValueError,TypeError): continue
+            if not isinstance(files,list) or len(files)>4096: continue
+            for f in files:
+                if not isinstance(f,dict):continue
+                idx=f.get("id");path=f.get("path");length=f.get("length")
+                if type(idx) is not int or not isinstance(path,str) or not path.lower().endswith(".mkv") or type(length) is not int or length<=0: continue
+                basename=path.replace("\\","/").rsplit("/",1)[-1]
+                digest=hashlib.sha256("\0".join((profile,h,str(idx))).encode()).hexdigest()
+                if basename==name and digest==fp: chosen.append((t,f,files))
+        if chosen: return ("OWNER_EVENT_MATCH" if len(chosen)==1 else "OWNER_SELECTION_AMBIGUOUS"),chosen
+    return "NO_WORKING_OWNER_EVENT_MATCH",[]
+base=None;rows=None;valid=[]
+configured=os.environ.get("EF_OWNER_TS_PORT")
 for p in PORTS.split(","):
     if not p.isdecimal(): continue
     candidate="http://127.0.0.1:"+p
-    found=safe_obj(candidate+"/torrents",{"action":"list"})
-    if isinstance(found,list) and all(isinstance(x,dict) and ("hash" in x or "stat" in x) for x in found):
-        if base is not None: base=None;rows=None;break
-        base=candidate;rows=found
-if base is None:
-    report("EF_LIVE",{"status":"TORRSERVER_API_UNAVAILABLE_OR_AMBIGUOUS"})
+    echo,ver,stat,found=endpoint(candidate)
+    report("EF_ENDPOINT",{"configured_port":p==configured,"default_port":p=="8090","echo":echo,"version":ver,"list_status":stat,"list_count":len(found) if found is not None else None})
+    if found is not None and (p==configured or ver is not None or (found and any(isinstance(x.get("hash"),str) for x in found))):
+        valid.append((p,candidate,found,ver))
+preferred=[x for x in valid if x[0]==configured]
+if len(preferred)==1: selected=preferred[0]
+elif len(valid)==1: selected=valid[0]
+else: selected=None
+if selected is None:
+    report("EF_LIVE",{"status":"TORRSERVER_NO_VERIFIED_ENDPOINT" if not valid else "TORRSERVER_MULTIPLE_VERIFIED_ENDPOINTS","valid_count":len(valid)})
 else:
-    ver=None
-    try:
-        with req(base+"/echo") as f: ver=f.read(128).decode(errors="replace").strip()
-        if not re.fullmatch(r"[A-Za-z0-9 ._-]{1,100}",ver): ver=None
-    except Exception: pass
+    _,base,rows,ver=selected
     report("EF_SERVER",{"version_echo":ver,"library_count":len(rows)})
-    candidates=[]
-    for t in rows:
-        if not isinstance(t,dict) or t.get("stat")!=3 or not re.fullmatch("[0-9a-fA-F]{40}|[0-9a-fA-F]{64}",str(t.get("hash",""))): continue
-        files=t.get("file_stats")
-        if not isinstance(files,list): continue
-        mkv=[f for f in files if isinstance(f,dict) and str(f.get("path","")).lower().endswith(".mkv") and type(f.get("id")) is int and type(f.get("length")) is int and f["length"]>0]
-        if len(mkv)==1: candidates.append((t,mkv[0],files))
-    if len(candidates)!=1:
-        report("EF_LIVE",{"status":"NO_UNIQUE_ALREADY_WORKING_MKV","candidate_count":len(candidates)})
+    identity,candidates=owner_selected(rows)
+    if identity!="OWNER_EVENT_MATCH" or len(candidates)!=1:
+        report("EF_LIVE",{"status":identity,"candidate_count":len(candidates)})
     else:
         t,f,files=candidates[0];h=t["hash"];idx=f["id"];size=f["length"];url=base+"/play/"+h+"/"+str(idx)
         cs=snapshot(base,h);piece=cs["cache"].get("PiecesLength");offset=0 if len(files)==1 else None
@@ -335,7 +432,7 @@ try:
         report("EF_FIXTURE",{"size":mkv.stat().st_size,"expected_cues":140})
         run_compare("SYNTHETIC_LOCAL",None,mkv.stat().st_size,1,local=mkv)
     else: report("EF_FIXTURE",{"status":"GENERATION_FAILED"})
-except Exception as e: report("EF_FIXTURE",{"status":type(e).__name__})
+except Exception as e: report("EF_FIXTURE",{"status":str(e) if isinstance(e,ValueError) and str(e)=="FFMPEG_UNAVAILABLE" else type(e).__name__})
 report("EF_LAB_END",{"production_changes":False,"provider_calls":0,"tv_commands":0,"note":"No cache reset; sequential trials are warm-cache biased; torrent counter deltas include concurrent readers. No direct playback render evidence."})
 '@
 $file=Join-Path $lab 'ef_lab.py'
