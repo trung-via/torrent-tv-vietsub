@@ -139,14 +139,17 @@ class Reader:
     def __init__(self,size,url=None,file=None):
         self.size=size;self.url=url;self.file=file;self.at=-1;self.buf=b""
         self.bytes=0;self.requests=0;self.start=time.monotonic();self.deadline=self.start+40
-        self.spans=set()
+        self.spans=set();self.window=1048576 if url else WINDOW;self.cache_view=None;self.index_guard=False;self.index_start=0;self.index_bytes=0;self.index_requests=0
     def get(self,at,n):
         if at<0 or n<0 or at+n>self.size:raise DiagnosticStop("OUT_OF_RANGE")
         out=bytearray()
         while n:
             if time.monotonic()>self.deadline:raise DiagnosticStop("TIME_BUDGET")
             if not self.at<=at<self.at+len(self.buf):
-                lo=at//WINDOW*WINDOW; hi=min(lo+WINDOW,self.size); length=hi-lo
+                lo=at//self.window*self.window; hi=min(lo+self.window,self.size); length=hi-lo
+                if self.index_guard:
+                    if self.bytes-self.index_bytes+length>8388608 or self.requests-self.index_requests>=120 or time.monotonic()-self.index_start>10:raise DiagnosticStop('INDEX_BUDGET')
+                    if self.cache_status(lo,hi-1)!='READY':raise DiagnosticStop('INDEX_TARGET_NOT_CACHED')
                 if self.bytes+length>CAP or self.requests>=300:raise DiagnosticStop("READ_BUDGET")
                 self.requests+=1
                 if self.file:
@@ -165,6 +168,20 @@ class Reader:
             k=min(n,self.at+len(self.buf)-at)
             out.extend(self.buf[at-self.at:at-self.at+k]);at+=k;n-=k
         return bytes(out)
+    def cache_status(self,lo,hi):
+        if lo<0 or hi<lo or hi>=self.size:return "OUT_OF_RANGE"
+        c=self.cache_view
+        if c is None:return "UNVERIFIED"
+        p=c.get("PiecesLength");count=c.get("PiecesCount");pieces=c.get("Pieces")
+        if type(p) is not int or not 0<p<=67108864 or type(count) is not int or not isinstance(pieces,dict):return "UNVERIFIED"
+        partial=False
+        for i in range(lo//p,hi//p+1):
+            if i>=count:return "UNVERIFIED"
+            v=pieces.get(str(i))
+            if v is None:return "MISS"
+            if not isinstance(v,dict) or v.get("Id")!=i:return "UNVERIFIED"
+            if v.get("Completed") is not True:partial=True
+        return "PARTIAL" if partial else "READY"
     def header(self,at):
         b=self.get(at,min(12,self.size-at))
         eid,a=vint(b,0,size=False)
@@ -180,30 +197,135 @@ class Reader:
     def elapsed(self):return int((time.monotonic()-self.start)*1000)
 
 def scan(reader,target):
-    cues=[]; marks={}; clusters=0; track=None; scale=1000000; state="NOT_RUN"
-    reader.track_diag=dict(en_tracks=0,en_utf8_tracks=0,en_text_other=0,en_forced=0,en_eligible=0,en_default=0,track_choice="NOT_RUN",sub_tracks=0,sub_utf8=0,sub_other_text=0,sub_bitmap=0,sub_unknown_lang=0,sub_default_lang=0,en_name_only=0,sub_langs="NONE")
+    track_ids=[];data={};marks={};clusters=0;scale=1000000;state="NOT_RUN";segment=0;cue_at=None
+    reader.track_diag=dict(en_tracks=0,en_utf8_tracks=0,en_text_other=0,en_forced=0,en_eligible=0,en_default=0,track_choice="NOT_RUN",sub_tracks=0,sub_utf8=0,sub_other_text=0,sub_bitmap=0,sub_unknown_lang=0,sub_default_lang=0,en_name_only=0,sub_langs="NONE",method="NOT_RUN",cue_cache="NOT_CHECKED",indexed_state="NOT_RUN",indexed_a=0,indexed_b=0,index_entries_a=0,index_entries_b=0,cluster_first_ms=-1,cluster_last_ms=-1,cluster_complete_ms=-1,track_a_cues=0,track_b_cues=0,track_a_first_ms=-1,track_a_50_ms=-1,track_a_120_ms=-1,track_b_first_ms=-1,track_b_50_ms=-1,track_b_120_ms=-1,track_a_first_pts_ms=-1,track_b_first_pts_ms=-1,index_payload_bytes=0,index_requests=0)
+    diag=reader.track_diag
     def stop(code):raise DiagnosticStop(code)
     def boundary(q,n,end):
         if n is None or q+n>end:stop("ELEMENT_SIZE_UNSUPPORTED")
         return q+n
     def block(q,n):
-        raw=reader.get(q,min(n,12))
-        tr,w=vint(raw,0,size=True)
-        if tr!=track:return None
-        if n< w+3 or n>65536:stop("BLOCK_SIZE_INVALID")
+        raw=reader.get(q,min(n,12));tr,w=vint(raw,0,size=True)
+        if tr not in track_ids:return None
+        if n<w+3 or n>65536:stop("BLOCK_SIZE_INVALID")
         raw=reader.get(q,n)
         if raw[w+2]&6:stop("LACING_UNSUPPORTED")
-        return int.from_bytes(raw[w:w+2],"big",signed=True),raw[w+3:].decode("utf-8","strict").replace("\r\n","\n")
+        return tr,int.from_bytes(raw[w:w+2],"big",signed=True),raw[w+3:].decode("utf-8","strict").replace("\r\n","\n")
+    def group(q,end):
+        payload=None;duration=None
+        while q<end:
+            bid,bq,bn=reader.header(q);be=boundary(bq,bn,end)
+            if bid==0xA1:payload=block(bq,bn)
+            elif bid==0x9B:duration=number(reader.payload(bq,bn,8))
+            q=be
+        return payload,duration
+    def add(payload,duration,stamp):
+        if payload is None:return
+        tr,rel,txt=payload
+        if len(data[tr])>=target:return
+        if stamp is None or duration is None or duration<=0:stop("CUE_DURATION_OR_TIME_UNVERIFIED")
+        a=round((stamp+rel)*scale/1000000);b=round((stamp+rel+duration)*scale/1000000)
+        if a<0 or b<=a or not txt.strip():stop("CUE_INVALID")
+        if data[tr] and a<data[tr][-1][0]:stop("CUE_ORDER_UNVERIFIED")
+        data[tr].append((a,b,txt))
+        n=len(data[tr])
+        if n in (1,50,120):marks[tr][n]=reader.elapsed()
+    def done():return bool(track_ids) and all(len(data[t])>=target for t in track_ids)
+    def finish(state):
+        reader.track_results=[data[t] for t in track_ids]
+        for j,t in enumerate(track_ids):
+            name="track_a" if j==0 else "track_b"
+            diag[name+"_cues"]=len(data[t])
+            for n,suffix in ((1,"first_ms"),(50,"50_ms"),(120,"120_ms")):diag[name+"_"+suffix]=marks[t].get(n,-1)
+            diag[name+"_first_pts_ms"]=data[t][0][0] if data[t] else -1
+        if not track_ids:return [],{},clusters,state
+        best=max(track_ids,key=lambda t:len(data[t]))
+        return data[best],marks[best],clusters,state
+    def index_attempt():
+        # Snapshot cache readiness is advisory; eviction may still occur.
+        if cue_at is None:diag["cue_cache"]="NO_SEEKHEAD_CUES";return False
+        diag["cue_cache"]=reader.cache_status(cue_at,min(cue_at+11,reader.size-1))
+        if diag["cue_cache"]!="READY":return False
+        reader.index_guard=True;reader.index_start=time.monotonic();reader.index_bytes=reader.bytes;reader.index_requests=reader.requests
+        old_window=reader.window;reader.window=65536
+        try:
+            eid,q,n=reader.header(cue_at)
+            if eid!=0x1C53BB6B or n is None or n>2097152:stop("INDEX_INVALID_OR_LARGE")
+            if reader.cache_status(q,q+n-1)!="READY":stop("INDEX_BODY_NOT_CACHED")
+            diag["cue_cache"]="READY_AT_SNAPSHOT"
+            raw=reader.get(q,n);entries={t:[] for t in track_ids}
+            for ident,point,_ in children(raw):
+                if ident!=0xBB:continue
+                f=fields(point)
+                if 0xB3 not in f:continue
+                ct=number(f[0xB3])
+                for sub,body,_ in children(point):
+                    if sub!=0xB7:continue
+                    v=fields(body);tr=number(v.get(0xF7,b"\0"))
+                    if tr in entries and 0xF1 in v:
+                        entries[tr].append((ct,number(v[0xF1]),number(v[0xF0]) if 0xF0 in v else None))
+            for j,t in enumerate(track_ids):diag["index_entries_a" if j==0 else "index_entries_b"]=len(entries[t])
+            if not any(entries.values()):stop("INDEX_NO_EN_POINTS")
+            # Each track remains separate; a missing early index entry is never
+            # silently skipped, and indexed samples are not completeness proof.
+            rows=[]
+            for t in track_ids:
+                for ct,co,rel in sorted(entries[t],key=lambda e:(e[0],e[1],-1 if e[2] is None else e[2]))[:target]:
+                    if rel is None:break
+                    rows.append((co,rel,ct,t))
+            if not rows:stop("INDEX_NO_RELATIVE_POSITIONS")
+            failed=set();seen=set()
+            for co,rel,ct,t in sorted(rows):
+                if t in failed or len(data[t])>=target:continue
+                key=(co,rel,t)
+                if key in seen:continue
+                seen.add(key)
+                try:
+                    cid,cq,cn=reader.header(segment+co)
+                    if cid!=0x1F43B675:stop("INDEX_CLUSTER_INVALID")
+                    ce=boundary(cq,cn,reader.size);p=cq;stamp=None
+                    for _ in range(16):
+                        if p>=ce:break
+                        bid,bq,bn=reader.header(p);be=boundary(bq,bn,ce)
+                        if bid==0xE7:stamp=number(reader.payload(bq,bn,8));break
+                        p=be
+                    if stamp is None:stop("INDEX_TIMESTAMP_MISSING")
+                    p=cq+rel
+                    if p<cq or p>=ce:stop("INDEX_RELATIVE_INVALID")
+                    bid,bq,bn=reader.header(p);be=boundary(bq,bn,ce)
+                    if bid!=0xA0:stop("INDEX_BLOCKGROUP_REQUIRED")
+                    payload,duration=group(bq,be)
+                    if payload is None or payload[0]!=t or stamp+payload[1]!=ct:stop("INDEX_BLOCK_MISMATCH")
+                    add(payload,duration,stamp)
+                except DiagnosticStop as e:
+                    failed.add(t);diag["indexed_state"]=e.code
+            if done():diag["indexed_state"]="TARGET_REACHED";return True
+            if diag["indexed_state"]=="NOT_RUN":diag["indexed_state"]="INDEX_PARTIAL"
+            return False
+        except DiagnosticStop as e:diag["indexed_state"]=e.code;return False
+        except (ValueError,TypeError,KeyError,UnicodeError):diag["indexed_state"]="INDEX_UNSUPPORTED";return False
+        finally:
+            diag["indexed_a"]=len(data[track_ids[0]]) if track_ids else 0
+            diag["indexed_b"]=len(data[track_ids[1]]) if len(track_ids)>1 else 0
+            diag["index_payload_bytes"]=reader.bytes-reader.index_bytes
+            diag["index_requests"]=reader.requests-reader.index_requests
+            reader.window=old_window;reader.index_guard=False
     try:
         eid,q,n=reader.header(0)
         if eid!=0x1A45DFA3:stop("NOT_MATROSKA")
         pos=boundary(q,n,reader.size);eid,q,n=reader.header(pos)
         if eid!=0x18538067:stop("SEGMENT_INVALID")
-        end=reader.size if n is None else boundary(q,n,reader.size)
-        pos=q
+        end=reader.size if n is None else boundary(q,n,reader.size);segment=q;pos=q
+        diag["method"]="PROGRESSIVE_DUAL"
+        tried=False
         while pos<end:
-            eid,q,n=reader.header(pos); nxt=boundary(q,n,end)
-            if eid==0x1549A966:
+            eid,q,n=reader.header(pos);nxt=boundary(q,n,end)
+            if eid==0x114D9B74:
+                for ident,entry,_ in children(reader.payload(q,n)):
+                    if ident!=0x4DBB:continue
+                    f=fields(entry)
+                    if number(f.get(0x53AB,b"\0"))==0x1C53BB6B and 0x53AC in f:cue_at=segment+number(f[0x53AC])
+            elif eid==0x1549A966:
                 f=fields(reader.payload(q,n));scale=number(f.get(0x2AD7B1,b"\x0f\x42\x40"))
                 if not 0<scale<=1000000000:stop("TIMESTAMP_SCALE_INVALID")
             elif eid==0x1654AE6B:
@@ -248,48 +370,40 @@ def scan(reader,target):
                     if not diag["en_tracks"]:stop("EN_TRACK_NOT_FOUND")
                     if not diag["en_utf8_tracks"]:stop("EN_UTF8_TRACK_NOT_FOUND")
                     stop("EN_UTF8_NO_ELIGIBLE_TRACK")
-                normal=[t for t in tracks if not t[2]]
-                pool=normal or tracks
-                defaults=[t for t in pool if t[1]]
-                if len(tracks)==1:choice=tracks[0];diag["track_choice"]="UNIQUE_ELIGIBLE"
-                elif len(defaults)==1:choice=defaults[0];diag["track_choice"]="UNIQUE_DEFAULT"
-                elif len(pool)==1:choice=pool[0];diag["track_choice"]="UNIQUE_NON_HI"
-                else:
-                    # Measurement only, never a translation-source decision.
-                    choice=min(pool,key=lambda t:t[0]);diag["track_choice"]="SAMPLE_ONLY"
-                if choice[3]:diag["track_choice"]="SAMPLE_NAME_ONLY"
-                track=choice[0]
+                pool=sorted(tracks,key=lambda t:(t[3],t[2],not t[1],t[0]))[:2]
+                track_ids=[t[0] for t in pool]
+                if len(set(track_ids))!=len(track_ids):stop("TRACK_NUMBER_DUPLICATE")
+                data={t:[] for t in track_ids};marks={t:{} for t in track_ids}
+                diag["track_choice"]="DUAL_SAMPLE" if len(track_ids)==2 else "UNIQUE_ELIGIBLE"
             elif eid==0x1F43B675:
-                if track is None:stop("TRACKS_NOT_BEFORE_CLUSTER")
+                if not track_ids:stop("TRACKS_NOT_BEFORE_CLUSTER")
+                if not tried and reader.url:
+                    tried=True
+                    if index_attempt():
+                        diag["method"]="CACHED_INDEX_SAMPLE";return finish("TARGET_REACHED")
+                    # Keep indexed counts in receipt, never merge unproven indexed coverage with prefix.
+                    if diag["indexed_a"] or diag["indexed_b"]:
+                        data={t:[] for t in track_ids};marks={t:{} for t in track_ids}
                 clusters+=1;cp=q;stamp=None
                 while cp<nxt:
                     cid,cq,cn=reader.header(cp);ce=boundary(cq,cn,nxt)
-                    if cid==0xE7:stamp=number(reader.payload(cq,cn,8))
+                    if cid==0xE7:
+                        stamp=number(reader.payload(cq,cn,8));ms=round(stamp*scale/1000000)
+                        if diag["cluster_first_ms"]<0:diag["cluster_first_ms"]=ms
+                        diag["cluster_last_ms"]=ms
                     elif cid==0xA3:
-                        if block(cq,cn) is not None:stop("SIMPLEBLOCK_DURATION_UNVERIFIED")
+                        payload=block(cq,cn)
+                        if payload is not None and len(data[payload[0]])<target:stop("SIMPLEBLOCK_DURATION_UNVERIFIED")
                     elif cid==0xA0:
-                        bp=cq;payload=None;duration=None
-                        while bp<ce:
-                            bid,bq,bn=reader.header(bp);be=boundary(bq,bn,ce)
-                            if bid==0xA1:payload=block(bq,bn)
-                            elif bid==0x9B:duration=number(reader.payload(bq,bn,8))
-                            bp=be
-                        if payload is not None:
-                            if stamp is None or duration is None or duration<=0:stop("CUE_DURATION_OR_TIME_UNVERIFIED")
-                            rel,txt=payload
-                            a=round((stamp+rel)*scale/1000000);b=round((stamp+rel+duration)*scale/1000000)
-                            if a<0 or b<=a or not txt.strip():stop("CUE_INVALID")
-                            if cues and a<cues[-1][0]:stop("CUE_ORDER_UNVERIFIED")
-                            cues.append((a,b,txt))
-                            if len(cues) in (1,50,120):marks[len(cues)]=reader.elapsed()
-                            if len(cues)>=target:return cues,marks,clusters,"TARGET_REACHED"
+                        payload,duration=group(cq,ce);add(payload,duration,stamp)
+                        if done():return finish("TARGET_REACHED")
                     cp=ce
-            # SeekHead/Cues are not opened, all non-relevant elements are skipped.
+                if stamp is not None:diag["cluster_complete_ms"]=round(stamp*scale/1000000)
             pos=nxt
         state="EOF_COMPLETE"
     except DiagnosticStop as e:state=e.code
     except (ValueError,KeyError,TypeError,UnicodeError):state="PARSER_UNSUPPORTED"
-    return cues,marks,clusters,state
+    return finish(state)
 
 def snapshot(h):
     try: c=api("/cache",{"action":"get","hash":h})
@@ -307,21 +421,23 @@ def result():
     row=dict(state="NOT_RUN",identity="UNVERIFIED",ffmpeg=version(ff),ffprobe=version(fp),fixture="NOT_RUN",fixture_cues=0,fixture_bytes=0,fixture_size=0,fixture_ms=0,
              live_cues=0,first_ms=-1,fifty_ms=-1,one20_ms=-1,live_ms=0,live_bytes=0,requests=0,clusters=0,piece_bytes=-1,piece_addresses=-1,
              readers_before=-1,readers_after=-1,torrent_data_delta=-1,loaded_before=-1,loaded_after=-1,
-             en_tracks=0,en_utf8_tracks=0,en_text_other=0,en_forced=0,en_eligible=0,en_default=0,track_choice="NOT_RUN",sub_tracks=0,sub_utf8=0,sub_other_text=0,sub_bitmap=0,sub_unknown_lang=0,sub_default_lang=0,en_name_only=0,sub_langs="NONE",ffp_state="NOT_RUN",ffp_sub_tracks=-1,ffp_en_tracks=-1,ffp_en_text=-1,ffp_en_bitmap=-1)
+             en_tracks=0,en_utf8_tracks=0,en_text_other=0,en_forced=0,en_eligible=0,en_default=0,track_choice="NOT_RUN",sub_tracks=0,sub_utf8=0,sub_other_text=0,sub_bitmap=0,sub_unknown_lang=0,sub_default_lang=0,en_name_only=0,sub_langs="NONE",ffp_state="NOT_RUN",ffp_sub_tracks=-1,ffp_en_tracks=-1,ffp_en_text=-1,ffp_en_bitmap=-1,fixture_b_cues=0,method="NOT_RUN",cue_cache="NOT_CHECKED",indexed_state="NOT_RUN",indexed_a=0,indexed_b=0,index_entries_a=0,index_entries_b=0,cluster_first_ms=-1,cluster_last_ms=-1,cluster_complete_ms=-1,track_a_cues=0,track_b_cues=0,track_a_first_ms=-1,track_a_50_ms=-1,track_a_120_ms=-1,track_b_first_ms=-1,track_b_50_ms=-1,track_b_120_ms=-1,track_a_first_pts_ms=-1,track_b_first_pts_ms=-1,index_payload_bytes=0,index_requests=0)
     try:
         if row["ffmpeg"] in ("UNAVAILABLE","LAUNCH_FAILED"):raise DiagnosticStop("OWNER_FFMPEG_UNAVAILABLE")
         with tempfile.TemporaryDirectory(prefix="ttv-ef-r03-") as temp:
-            root=Path(temp);srt=root/"control.srt";mkv=root/"control.mkv"
+            root=Path(temp);srt=root/"control.srt";srt2=root/"control2.srt";mkv=root/"control.mkv"
             expected=[(i*1000,(i+1)*1000,f"Synthetic cue {i+1:03}") for i in range(140)]
             def fmt(ms):
                 sec=ms//1000;return f"{sec//3600:02}:{sec%3600//60:02}:{sec%60:02},000"
             srt.write_text("".join(f"{i+1}\n{fmt(a)} --> {fmt(b)}\n{t}\n\n" for i,(a,b,t) in enumerate(expected)),encoding="utf-8")
-            x=subprocess.run([ff,"-nostdin","-hide_banner","-loglevel","error","-f","lavfi","-i","color=c=black:s=320x180:r=2:d=140","-i",str(srt),"-map","0:v","-map","1:s","-c:v","mpeg4","-c:s","srt","-metadata:s:s:0","language=eng","-y",str(mkv)],capture_output=True,timeout=30)
+            expected2=[(a,b,"Second "+t) for a,b,t in expected]
+            srt2.write_text("".join(f"{i+1}\n{fmt(a)} --> {fmt(b)}\n{t}\n\n" for i,(a,b,t) in enumerate(expected2)),encoding="utf-8")
+            x=subprocess.run([ff,"-nostdin","-hide_banner","-loglevel","error","-f","lavfi","-i","color=c=black:s=320x180:r=2:d=140","-i",str(srt),"-i",str(srt2),"-map","0:v","-map","1:s","-map","2:s","-c:v","mpeg4","-c:s","srt","-metadata:s:s:0","language=eng","-metadata:s:s:1","language=eng","-y",str(mkv)],capture_output=True,timeout=30)
             if x.returncode!=0 or not mkv.is_file():raise DiagnosticStop("FIXTURE_GENERATION_FAILED")
             row["fixture_size"]=mkv.stat().st_size
             with mkv.open("rb") as f:
                 rd=Reader(row["fixture_size"],file=f);c,_,_,st=scan(rd,10000)
-                row.update(fixture_cues=len(c),fixture_bytes=rd.bytes,fixture_ms=rd.elapsed(),fixture="MATCH" if st=="EOF_COMPLETE" and c==expected else "MISMATCH_"+st)
+                row.update(fixture_cues=len(c),fixture_b_cues=len(rd.track_results[1]) if len(rd.track_results)>1 else 0,fixture_bytes=rd.bytes,fixture_ms=rd.elapsed(),fixture="MATCH" if st=="EOF_COMPLETE" and len(rd.track_results)==2 and rd.track_results[0]==expected and rd.track_results[1]==expected2 else "MISMATCH_"+st)
             if row["fixture"]!="MATCH":raise DiagnosticStop("FIXTURE_NOT_VERIFIED")
         h,idx,size,single=selected();row["identity"]="HUMAN_WHALEFALL_METADATA_MATCH"
         try:
@@ -333,6 +449,11 @@ def result():
         except DiagnosticStop as e:row["ffp_state"]=e.code
         before=snapshot(h);row.update(piece_bytes=before["piece"],readers_before=before["readers"],loaded_before=before["loaded"])
         rd=Reader(size,url=BASE+"/play/"+h+"/"+str(idx))
+        if single:
+            try:
+                v=api("/cache",{"action":"get","hash":h},cap=8388608)
+                if isinstance(v,dict) and str(v.get("Hash","")).lower()==h.lower():rd.cache_view=v
+            except DiagnosticStop:pass
         c,m,clusters,state=scan(rd,120);parse_ms=rd.elapsed();row.update(rd.track_diag);after=snapshot(h)
         row.update(state=state,live_cues=len(c),first_ms=m.get(1,-1),fifty_ms=m.get(50,-1),one20_ms=m.get(120,-1),live_ms=parse_ms,live_bytes=rd.bytes,requests=rd.requests,clusters=clusters,readers_after=after["readers"],loaded_after=after["loaded"])
         if before["data"]>=0 and after["data"]>=before["data"]:row["torrent_data_delta"]=after["data"]-before["data"]
@@ -344,8 +465,14 @@ def result():
 print(json.dumps(result(),separators=(",",":"),ensure_ascii=True))
 
 '@
-$rows=@(& py -3 -I -B -c $code 2>$null)
-if($LASTEXITCODE -ne 0 -or $rows.Count -ne 1){throw 'EF_R03_PYTHON_FAILED'}
+$tmp=Join-Path ([IO.Path]::GetTempPath()) ('ttv-ef-r03-'+$request.nonce+'.py')
+try {
+    [IO.File]::WriteAllText($tmp,$code,[Text.UTF8Encoding]::new($false))
+    $rows=@(& py -3 -I -B $tmp 2>$null)
+    if($LASTEXITCODE -ne 0 -or $rows.Count -ne 1){throw 'EF_R03_PYTHON_FAILED'}
+} finally {
+    Remove-Item -LiteralPath $tmp -Force -ErrorAction SilentlyContinue
+}
 $row=[string]$rows[0]|ConvertFrom-Json
 $record=[ordered]@{schema='TTV-EF-R03-V1';nonce=[string]$request.nonce}
 foreach($p in $row.PSObject.Properties){$record[$p.Name]=$p.Value}
