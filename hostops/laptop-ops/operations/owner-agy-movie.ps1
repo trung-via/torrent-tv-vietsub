@@ -240,7 +240,7 @@ def compact_experience(memory):
             "omit_or_merge":[compact(x) for x in report["omit_or_merge"]]}
 
 def selection_prompt(request, nonce, memory=None):
-    """Student Cold V2: sequential task instructions with the existing result contract."""
+    """Student Cold V2: flexible task guidance with the existing result contract."""
     play = request.get("play") is True
     example = {"request_id": nonce, "title": request["title"], "year": request["year"],
                "status": "CANDIDATE_SELECTED|NO_MATCH|ACCESS_BLOCKED|UNKNOWN",
@@ -256,10 +256,10 @@ def selection_prompt(request, nonce, memory=None):
     return (
         "# G2.1 — Student Cold V2 — Best Candidate\n\n"
         "Nhiệm vụ: Tìm kiếm phim theo yêu cầu " + task + " trên EXT.TO bằng ttv-browser MCP, CDP 9556.\n\n"
-        "Phương pháp:\n"
-        "1. Sử dụng list_pages và select_page để chọn trang nhiệm vụ.\n"
-        "2. Sử dụng cùng pageId dạng số cho mọi thao tác trên trang; nếu trang thay đổi, xác định lại ID từ list_pages.\n"
-        "3. Áp dụng phương pháp đọc DOM ngắn gọn bằng evaluate_script trên giao diện truy cập thông thường.\n"
+        "Hướng dẫn linh hoạt, không bắt buộc thứ tự hoặc số lần gọi MCP; giữ đủ bằng chứng kết quả:\n"
+        "1. Dùng list_pages để xác định trang nhiệm vụ; select_page chỉ khi cần đổi trang đang chọn.\n"
+        "2. Truyền rõ pageId dạng số đã quan sát được trong tham số mọi thao tác trên trang, kể cả evaluate_script; không bỏ pageId dù đã select_page. Chỉ xác định lại ID khi trang nhiệm vụ thay đổi hoặc ID không còn hợp lệ.\n"
+        "3. Đọc DOM ngắn gọn bằng evaluate_script trên giao diện truy cập thông thường; ưu tiên gộp các dữ liệu độc lập trên cùng trang trong một lần đọc khi phù hợp. Không đọc lại thông tin đã xác nhận nếu trạng thái trang không đổi.\n"
         "4. Xác định đúng tên phim và năm phát hành theo yêu cầu.\n"
         "5. Đánh giá metadata của các ứng viên thực tế; giữ nguyên tên bản phát hành và dùng null cho dữ liệu chưa biết.\n"
         "6. Chọn một ứng viên tốt nhất theo tiêu chí xếp hạng; đối chiếu chi tiết của chính ứng viên đó.\n"

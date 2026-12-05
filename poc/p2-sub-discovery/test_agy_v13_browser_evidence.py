@@ -71,6 +71,10 @@ class V13EvidenceTests(unittest.TestCase):
         self.assertIn('Return ONLY compact JSON', RECIPE)
         self.assertIn('in that same action', RECIPE)
         self.assertIn('NO_PLAUSIBLE_CANDIDATE', RECIPE)
+        for guidance in ("explicitly pass the observed numeric pageId", "even after select_page",
+                         "not limits or a mandatory tool sequence", "select_page only if needed",
+                         "Coalesce independent reads", "do not reread confirmed data"):
+            self.assertIn(guidance, RECIPE)
         prompt = BrowserRequest(MEDIA).prompt(duration_seconds=7200, fps=24)
         self.assertTrue(prompt.startswith(RECIPE))
         for key in ("total_english", "count_scope", "count_label", "has_next",
