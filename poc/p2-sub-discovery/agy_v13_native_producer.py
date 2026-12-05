@@ -241,8 +241,13 @@ def probe_selected(reader, media, transport=_read_local_ffp, stream_probe=_probe
         # source is involved. Never probe a different hash/index.
         if reader(*media.key) != record:
             _hold("MEDIA_CHANGED")
-        result = measured_metadata(stream_probe(
-            f"http://127.0.0.1:{port}/play/{media.torrent_hash}/{media.file_index}"))
+        try:
+            result = measured_metadata(stream_probe(
+                f"http://127.0.0.1:{port}/play/{media.torrent_hash}/{media.file_index}"))
+        except (TorrServerProbeBlocked, AgyEnglishUnavailable, OSError, TimeoutError):
+            # The exact selected record is independently verified again below.
+            # Missing measurements are not a different movie or a sync proof.
+            result = (None, None)
     if reader(*media.key) != record:
         _hold("MEDIA_CHANGED")
     return result
@@ -669,7 +674,7 @@ class NativeBrowserProducer:
                 _hold("PRIOR_ATTEMPT_REVIEW_REQUIRED")
         try:
             duration, fps = self.probe(request.media)
-            if not _valid_probe(duration, fps):
+            if not _valid_probe(duration, fps) and (duration, fps) != (None, None):
                 raise AgyEnglishUnavailable("AGY_EN_NATIVE_VIDEO_PROBE_REQUIRED")
         except (AgyEnglishUnavailable, OwnerTorrServerReadError, OSError, TimeoutError) as exc:
             if str(exc) in ("AGY_EN_NATIVE_MEDIA_CHANGED", "AGY_EN_NATIVE_MEDIA_ID_INVALID"):

@@ -54,13 +54,14 @@ class AutomaticVietsubFlow:
     This P2-only local media ID is intentionally *not* a trusted TV key.
     """
 
-    def __init__(self, *, client: OpenSubtitles, worker: object,
+    def __init__(self, *, client: OpenSubtitles | None = None, worker: object,
                  cache_root: Path, permissions: AutoPermissions,
                  emit: Callable[[str], object] | None = None,
                  model_preflight: Callable[[], None] | None = None,
                  dual_mode: bool = False,
                  source_acquirer: Callable[[Media, Path], Asset] | None = None):
-        if (not isinstance(client, OpenSubtitles)
+        if ((client is None and not dual_mode)
+                or (client is not None and not isinstance(client, OpenSubtitles))
                 or not isinstance(cache_root, Path) or not cache_root.is_absolute()
                 or not isinstance(permissions, AutoPermissions)
                 or type(permissions.auto_download) is not bool
@@ -355,7 +356,8 @@ class AutomaticVietsubFlow:
             if (not isinstance(en_asset, Asset) or en_asset.language != "en"
                     or en_asset.fmt != "srt"):
                 raise ValueError("AUTO_AGY_EN_SOURCE_INVALID")
-            self._ensure_en_model_ready()
+            # Persist verified EN before checking translation availability.
+            # The existing cache avoids a repeat acquisition on a later retry.
             en_file = write_private_cache(self.cache_root, media, en_asset)
             catalog.record(media, fingerprint, "ai_en", en_asset, en_file,
                            release_matched=True)
@@ -543,6 +545,8 @@ class AutomaticVietsubFlow:
         title_origin = ("TORRENT_ALIAS" if preferred_media_release(media).title
                         != parse_release(video_name).title else "VIDEO_FILENAME")
         self.emit("AUTO_PROVIDER_TITLE_SOURCE=" + title_origin)
+        if self.client is None:
+            raise ValueError("AUTO_PROVIDER_SEARCH_DISABLED")
         route = select_vi_then_en(
             self.client, media, policy="VI_FAST",
             external_en_available=(inventory is not None and inventory.en is not None))
@@ -715,16 +719,9 @@ def build_owner_auto_flow(*, enabled: bool, cache_root: Path, state_root: Path,
         preserve_hydrogen_jobs=True,
     )
 
-    def provider_disabled(*_args: object) -> bytes:
-        # Keep the old client shape for source compatibility only. The agent
-        # chooses its permitted OpenSubtitles method; this client stays inert.
-        raise SubtitleApiError("AUTO_PROVIDER_SEARCH_DISABLED")
-
     return AutomaticVietsubFlow(
-        # The active verified Owner path never calls this compatibility
-        # client; an OpenSubtitles credential is no longer required.
-        client=OpenSubtitles(api_key="owner-torrent-only",
-                             transport=provider_disabled),
+        # Production uses the existing EN acquirer only. No dummy REST client.
+        # Explicit legacy non-dual callers still supply a real client.
         worker=worker, cache_root=cache_root,
         permissions=AutoPermissions(
             auto_download=True, auto_translate_en=True),

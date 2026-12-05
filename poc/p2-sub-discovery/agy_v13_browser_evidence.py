@@ -2,8 +2,8 @@
 
 The native producer is a trusted Owner callback, not an AGY final JSON report.
 It must collect actual MCP outcomes and independent fresh-download provenance,
-bind the observed file to the requested verified media, and measure runtime/FPS
-on that file. No browser launch, provider I/O, polling, retry or cache write here.
+bind the observed file to the requested verified media, and report measured
+runtime/FPS when available on that file. No browser launch, provider I/O, polling, retry or cache write here.
 """
 from __future__ import annotations
 
@@ -24,7 +24,7 @@ from opensubtitles import Asset, MAX_SUBTITLE_BYTES, SubtitleApiError, validate_
 
 RECIPE_VERSION = "V13.5"
 # Bump whenever local acquisition acceptance semantics change.
-VERIFICATION_REVISION = "V13.5-FLAT-ADVISORY-1"
+VERIFICATION_REVISION = "V13.5-FLAT-ADVISORY-2"
 MODEL = "gemini-4-neon-low"
 THINKING_LEVEL = "low"
 MAX_DOWNLOAD_BYTES = 6 * 1024 * 1024
@@ -227,8 +227,8 @@ class BrowserRequest:
     model: str = MODEL
     thinking_level: str = THINKING_LEVEL
 
-    def prompt(self, *, duration_seconds: float, fps: float) -> str:
-        if not _valid_probe(duration_seconds, fps):
+    def prompt(self, *, duration_seconds: float | None, fps: float | None) -> str:
+        if not _valid_probe(duration_seconds, fps) and (duration_seconds, fps) != (None, None):
             raise AgyEnglishUnavailable("AGY_EN_VIDEO_PROBE_REQUIRED")
         release = preferred_media_release(self.media)
         # Exact identity remains local. Only release hints reach AGY.
@@ -245,8 +245,8 @@ class BrowserRequest:
 class BrowserEvidence:
     """Produced from the Owner's observed job, never from model assertions."""
     media: Media
-    duration_seconds: float
-    fps: float
+    duration_seconds: float | None
+    fps: float | None
     outcomes: tuple[dict, ...]
     artifacts: tuple[dict, ...]
     download_bytes: bytes
@@ -352,14 +352,16 @@ def timeline_observation(contents, duration):
         ends.append(_milliseconds(right.strip().split(" ",1)[0],"srt"))
     return {"first_cue_ms":min(starts),"last_cue_ms":max(ends),
             "cues":len(starts),"first_10m_cues":sum(t<600000 for t in starts),
-            "timeline_span_fraction":round((max(ends)-min(starts))/(duration*1000),6),
+            "timeline_span_fraction":(round((max(ends)-min(starts))/(duration*1000),6)
+                                      if duration is not None else None),
             "dialogue_completeness":"UNVERIFIED","sync":"UNVERIFIED"}
 
 
 def verify_evidence(request: BrowserRequest, proof: BrowserEvidence, *, observation=None) -> Asset:
     if not isinstance(proof, BrowserEvidence) or proof.media != request.media:
         raise AgyEnglishUnavailable("AGY_EN_MEDIA_BINDING_MISMATCH")
-    if not _valid_probe(proof.duration_seconds, proof.fps):
+    measured_probe = _valid_probe(proof.duration_seconds, proof.fps)
+    if not measured_probe and (proof.duration_seconds, proof.fps) != (None, None):
         raise AgyEnglishUnavailable("AGY_EN_VIDEO_PROBE_REQUIRED")
     if (proof.fresh_download_verified is not True
             or not isinstance(proof.download_bytes, bytes)
@@ -387,19 +389,21 @@ def verify_evidence(request: BrowserRequest, proof: BrowserEvidence, *, observat
     # Keep quality observations, not post-download acceptance gates.
     # Metadata warnings do not establish that the film is wrong or aligned.
     measured = timeline_observation(contents, proof.duration_seconds)
-    warnings = []
-    for check, args, advisory in (
-            (_check_selected_movie, (request.media, gate["chosen_release"], gate["chosen_detail_texts"]),
-             "AGY_EN_MEDIA_RELEASE_MISMATCH"),
-            (_check_selected_runtime, (gate, proof.duration_seconds),
-             "AGY_EN_EXPLICIT_RUNTIME_CONFLICT")):
+    warnings = [] if measured_probe else ["AGY_EN_VIDEO_METADATA_UNAVAILABLE"]
+    checks = [(_check_selected_movie,
+               (request.media, gate["chosen_release"], gate["chosen_detail_texts"]),
+               "AGY_EN_MEDIA_RELEASE_MISMATCH")]
+    if measured_probe:
+        checks.append((_check_selected_runtime, (gate, proof.duration_seconds),
+                       "AGY_EN_EXPLICIT_RUNTIME_CONFLICT"))
+    for check, args, advisory in checks:
         try:
             check(*args)
         except AgyEnglishUnavailable as exc:
             if str(exc) != advisory:
                 raise
             warnings.append(advisory)
-    if measured["last_cue_ms"] > (proof.duration_seconds + 2) * 1000:
+    if measured_probe and measured["last_cue_ms"] > (proof.duration_seconds + 2) * 1000:
         warnings.append("AGY_EN_ARTIFACT_OVERRUN")
     measured["quality_warnings"] = warnings
     if observation is not None:

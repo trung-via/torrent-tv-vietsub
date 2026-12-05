@@ -142,6 +142,20 @@ class NativeProducerTests(unittest.TestCase):
             probe_selected(reader, MEDIA, ffp, fallback)
         fallback.assert_not_called()
 
+    def test_missing_measurements_allow_only_unchanged_selected_record(self):
+        record = SimpleNamespace(id=MEDIA.file_index, path=MEDIA.filename,
+                                 torrent_title=MEDIA.torrent_title, length=10000)
+        reader = mock.Mock(return_value=record)
+        reader.config.localhost_port = 8090
+        ffp = mock.Mock(side_effect=TorrServerProbeBlocked("UNAVAILABLE"))
+        fallback = mock.Mock(side_effect=AgyEnglishUnavailable("AGY_EN_NATIVE_FFPROBE_UNAVAILABLE"))
+        self.assertEqual(probe_selected(reader, MEDIA, ffp, fallback), (None, None))
+        self.assertTrue(all(call.args == MEDIA.key for call in reader.call_args_list))
+        changed = SimpleNamespace(**{**vars(record), "length": 20000})
+        reader.side_effect = [record, record, changed]
+        with self.assertRaisesRegex(AgyEnglishUnavailable, "MEDIA_CHANGED"):
+            probe_selected(reader, MEDIA, ffp, fallback)
+
     def test_ffp_failure_does_not_probe_if_selected_record_changed(self):
         original = SimpleNamespace(id=MEDIA.file_index, path=MEDIA.filename,
                                    torrent_title=MEDIA.torrent_title, length=10000)
