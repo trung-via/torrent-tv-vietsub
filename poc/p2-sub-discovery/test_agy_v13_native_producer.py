@@ -24,6 +24,59 @@ from owner_torrserver_ffp_tracks import TorrServerProbeBlocked
 
 
 class NativeProducerTests(unittest.TestCase):
+    def test_cli_event_observation_preserves_raw_and_partial_lines(self):
+        import subprocess
+        import sys
+        import time
+        from owner_g2_support import run_observed_cli
+        with TemporaryDirectory() as temp:
+            run = Path(temp)
+            path = run / "agy-stdout.jsonl"
+            raw = b'{"first":1}\n{"second":2}\n{"third":3}'
+            script = ("import sys,time; w=sys.stdout.buffer; "
+                      "w.write(b'{\\\"first\\\":1}\\n{'); w.flush(); time.sleep(.6); "
+                      "w.write(b'\\\"second\\\":2}\\n{\\\"third\\\":3}'); w.flush()")
+            with path.open("wb") as out, (run / "agy-stderr.txt").open("wb") as err:
+                result = run_observed_cli([sys.executable, "-c", script],
+                    run=run, started=time.monotonic(), timeout=10, stdout=out, stderr=err)
+            self.assertEqual(result.returncode, 0)
+            self.assertEqual(path.read_bytes(), raw)
+            doc = json.loads((run / "cli-event-timing.json").read_text())
+            self.assertEqual(doc["schema"], "TTV-CLI-EVENT-OBSERVATION-V1")
+            self.assertTrue(doc["complete"])
+            stamps = doc["observed_ms"]
+            self.assertEqual(len(stamps), 3)
+            self.assertEqual(stamps, sorted(stamps))
+            self.assertGreaterEqual(stamps[1], stamps[0])
+
+    def test_cli_event_observation_failure_does_not_change_exit(self):
+        import time
+        from owner_g2_support import wait_observed_cli
+        with TemporaryDirectory() as temp:
+            run = Path(temp)
+            proc = mock.Mock()
+            proc.wait.return_value = 7
+            rc = wait_observed_cli(proc, run=run, started=time.monotonic(), timeout=3)
+            self.assertEqual(rc, 7)
+            doc = json.loads((run / "cli-event-timing.json").read_text())
+            self.assertFalse(doc["complete"])
+            self.assertEqual(doc["observed_ms"], [])
+            self.assertEqual(proc.wait.call_count, 1)
+
+    def test_cli_timeout_keeps_kill_wait_and_incomplete_sidecar(self):
+        import subprocess
+        import sys
+        import time
+        from owner_g2_support import run_observed_cli
+        with TemporaryDirectory() as temp:
+            run = Path(temp)
+            with (run / "agy-stdout.jsonl").open("wb") as out:
+                with self.assertRaises(subprocess.TimeoutExpired):
+                    run_observed_cli([sys.executable, "-c", "import time; time.sleep(20)"],
+                        run=run, started=time.monotonic(), timeout=.1, stdout=out)
+            doc = json.loads((run / "cli-event-timing.json").read_text())
+            self.assertFalse(doc["complete"])
+
     def test_shared_relative_rule_does_not_block_session_or_edit_globals(self):
         from agy_v13_native_producer import _session_settings
         with TemporaryDirectory() as temp:
@@ -429,7 +482,7 @@ class NativeProducerTests(unittest.TestCase):
                 patch("_download_destination", return_value=dest)
                 patch("_download_observation", new=observed)
                 stack.enter_context(mock.patch.object(native.shutil,"which",return_value="pwsh"))
-                stack.enter_context(mock.patch.object(native.subprocess,"run",side_effect=fake_run))
+                stack.enter_context(mock.patch.object(native,"run_observed_cli",side_effect=fake_run))
                 stack.enter_context(mock.patch.object(native.time,"sleep"))
                 patch("_fresh_downloads", side_effect=lambda *_: [] if len(browser_calls)==1 else [
                     (proof().download_bytes, proof().artifacts[0])])
@@ -495,7 +548,7 @@ class NativeProducerTests(unittest.TestCase):
                 patch("_download_destination", return_value=dest)
                 patch("_download_observation", new=observed)
                 stack.enter_context(mock.patch.object(native.shutil,"which",return_value="pwsh"))
-                cli = stack.enter_context(mock.patch.object(native.subprocess,"run",side_effect=fake_run))
+                cli = stack.enter_context(mock.patch.object(native,"run_observed_cli",side_effect=fake_run))
                 stack.enter_context(mock.patch.object(native.time,"sleep"))
                 downloads = patch("_fresh_downloads", side_effect=AssertionError("no download attempt after access denial"))
                 producer = NativeBrowserProducer(profile=profile, probe=lambda _: (7200,24))

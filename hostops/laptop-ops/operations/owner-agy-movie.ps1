@@ -404,7 +404,7 @@ def main():
     elif mode != "SMOKE":
         return "E1_PRODUCTION_INGRESS_NOT_ENABLED"
     sys.path.insert(0, str(root / "OwnerBridge/app/poc/p2-sub-discovery"))
-    from owner_g2_support import preflight_antigravity, _ensure_browser_listener, _session_settings
+    from owner_g2_support import preflight_antigravity, _ensure_browser_listener, _session_settings, wait_observed_cli
     from agy_owner_warm_session import _source_page, _page_argument
     cli = preflight_antigravity()
     ps = shutil.which("pwsh")
@@ -467,7 +467,7 @@ def main():
         with (run/"agy-stdout.jsonl").open("w",encoding="utf-8") as out, (run/"agy-stderr.txt").open("w",encoding="utf-8") as err:
             proc = subprocess.Popen([ps,"-NoProfile","-NonInteractive","-Command",cmd],cwd=run,env=env,stdout=out,stderr=err)
             try:
-                rc = proc.wait(timeout=180)
+                rc = wait_observed_cli(proc, run=run, started=start, timeout=180)
             except subprocess.TimeoutExpired:
                 subprocess.run(["taskkill.exe","/PID",str(proc.pid),"/T","/F"],capture_output=True,timeout=10,check=False)
                 try:

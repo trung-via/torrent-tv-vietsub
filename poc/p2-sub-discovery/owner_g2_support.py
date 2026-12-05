@@ -11,6 +11,7 @@ from pathlib import Path
 import re
 import shutil
 import subprocess
+import time
 from typing import Mapping
 from agy_owner_warm_session import WarmSessionError
 
@@ -35,6 +36,88 @@ def _write(path, obj):
         f.flush()
         os.fsync(f.fileno())
     os.replace(tmp, path)
+
+def wait_observed_cli(proc, *, run, started, timeout):
+    """Observe complete stdout lines during the existing synchronous wait.
+
+    The timestamps are local poll observations, not model or tool durations.
+    The child still writes the original files directly. No reader thread,
+    pipe, retry, extra process or change to the existing timeout cleanup.
+    """
+    path = run / "agy-stdout.jsonl"
+    observed = []
+    offset = 0
+    last = b""
+    available = True
+    exited = False
+    deadline = time.monotonic() + timeout
+
+    def sample(final=False):
+        nonlocal offset, last, available
+        if not available:
+            return
+        try:
+            if path.is_symlink() or not path.is_file():
+                raise OSError("event timing source unavailable")
+            with path.open("rb") as src:
+                size = src.seek(0, 2)
+                if size < offset or size > MAX_JSON:
+                    raise ValueError("event timing source out of bounds")
+                src.seek(offset)
+                chunk = src.read(size - offset)
+            offset += len(chunk)
+            if chunk:
+                last = chunk[-1:]
+            count = chunk.count(b"\n")
+            if final and last and last != b"\n":
+                count += 1
+            if len(observed) + count > 100000:
+                raise ValueError("event timing count out of bounds")
+            if count:
+                observed.extend([max(0, round((time.monotonic() - started) * 1000))] * count)
+        except (OSError, ValueError):
+            # A diagnostic failure is not a product failure. Continue waiting.
+            available = False
+
+    try:
+        while True:
+            remaining = max(0, deadline - time.monotonic())
+            try:
+                rc = proc.wait(timeout=min(0.25, remaining) if available else remaining)
+            except subprocess.TimeoutExpired:
+                if time.monotonic() >= deadline:
+                    raise subprocess.TimeoutExpired(proc.args, timeout) from None
+                sample()
+                continue
+            exited = True
+            sample(final=True)
+            return rc
+    finally:
+        try:
+            _write(run / "cli-event-timing.json", {
+                "schema": "TTV-CLI-EVENT-OBSERVATION-V1",
+                "poll_interval_ms": 250,
+                "complete": exited and available,
+                "observed_ms": observed,
+            })
+        except (OSError, ValueError):
+            pass
+
+
+def run_observed_cli(args, *, run, started, timeout, **kwargs):
+    """Keep subprocess.run's no-pipe timeout/kill/wait semantics for G1."""
+    with subprocess.Popen(args, **kwargs) as proc:
+        try:
+            rc = wait_observed_cli(proc, run=run, started=started, timeout=timeout)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+            proc.wait()
+            raise
+        except BaseException:
+            proc.kill()
+            raise
+    return subprocess.CompletedProcess(args, rc)
+
 
 def _load_settings(path):
     return _json(path, 4194304) if path.exists() else {}
