@@ -525,7 +525,7 @@ Write-Output 'HOSTOPS_OWNER_OPS=OWNER_TASK_TRIGGERED'
 # observations and rollback. The former 200 s bound expired during recovery
 # and mislabeled the completed Owner-side operation as an unknown effect.
 # Diagnostic jobs retain the short bound; no retry is issued on expiry.
-$waitSeconds = if ($manifest.script_path -ceq 'hostops/laptop-ops/operations/bt09d-asr-crosscheck.ps1') { 1500 } elseif ($manifest.script_path -ceq 'hostops/laptop-ops/operations/bt09-movie-audio-qa.ps1') { 1500 } elseif ($manifest.script_path -ceq 'hostops/laptop-ops/operations/tr-ttv-06-student-v3.ps1') { 1200 } elseif ($manifest.script_path -ceq 'hostops/laptop-ops/operations/owner-breeder-checkpoint-readonly.ps1' -and $manifest.script_sha256 -ceq '9700f4cf5b2f61492b0f81f90ddfa45ffc05dfa3650e3d4575f570ca49588d17') { 450 } elseif ($manifest.category -ceq 'owner-maintenance') { 600 } else { 200 }
+$waitSeconds = if ($manifest.script_path -ceq 'hostops/laptop-ops/operations/owner-ef-r04c-live.ps1' -and $manifest.script_sha256 -ceq '54c1d35d0517e0fb9fa75eb62b44d42ffabea1472133fc745995e92a5927a875') { 750 } elseif ($manifest.script_path -ceq 'hostops/laptop-ops/operations/bt09d-asr-crosscheck.ps1') { 1500 } elseif ($manifest.script_path -ceq 'hostops/laptop-ops/operations/bt09-movie-audio-qa.ps1') { 1500 } elseif ($manifest.script_path -ceq 'hostops/laptop-ops/operations/tr-ttv-06-student-v3.ps1') { 1200 } elseif ($manifest.script_path -ceq 'hostops/laptop-ops/operations/owner-breeder-checkpoint-readonly.ps1' -and $manifest.script_sha256 -ceq '9700f4cf5b2f61492b0f81f90ddfa45ffc05dfa3650e3d4575f570ca49588d17') { 450 } elseif ($manifest.category -ceq 'owner-maintenance') { 600 } else { 200 }
 for ($i=0; $i -lt $waitSeconds; $i++) {
     Start-Sleep -Seconds 1
     if (-not (Test-Path -LiteralPath $receiptFile -PathType Leaf)) { continue }
@@ -1662,6 +1662,20 @@ for ($i=0; $i -lt $waitSeconds; $i++) {
         foreach($k in $nums){if($v.$k -isnot [ValueType] -or [long]$v.$k -lt -1 -or [long]$v.$k -gt 1000000000000){throw 'EF_R04_METRIC_INVALID'}}
         if($v.real_provider_calls -ne 0 -or $v.media_http_requests -ne 0 -or $v.film_complete -ne 0 -or $v.total_translated -gt 200){throw 'EF_R04_BUDGET_INVALID'}
         foreach($k in ($strings+$nums)){Write-Output ('HOSTOPS_EF_R04B_'+$k.ToUpperInvariant()+'='+$v.$k)}
+    }
+    if ($receipt.operation -ceq 'owner-ef-r04c-live') {
+        $f=Join-Path $outbox ('ef-r04c-'+$nonce+'.json')
+        $item=Get-Item -LiteralPath $f -Force -ErrorAction Stop
+        if($item.Length -le 0 -or $item.Length -gt 4096 -or ($item.Attributes -band [IO.FileAttributes]::ReparsePoint)){throw 'EF_R04_SUMMARY_INVALID'}
+        $v=Get-Content -LiteralPath $f -Raw|ConvertFrom-Json
+        $strings=@('state','scope')
+        $nums=@('checkpoint_count','window_count','start_ordinal','end_ordinal','start_ms','end_ms','source_roundtrip','total_translated','committed_batches','existing_batches','new_committed_batches','new_provider_success_batches','ms_50','ms_120','ms_200','elapsed_ms','last_end_ms','segment_complete','film_complete','timeline_match','nonempty','over_17cps','over_42chars','over_2lines','unchanged_text','nonascii_letter_cues','max_cps_x100','mean_cps_x100','output_saved','media_http_requests','tv_publish')
+        $expected=@('schema','nonce')+$strings+$nums
+        if($v.schema -cne 'TTV-EF-R04C-V1' -or $v.nonce -cne $nonce -or (@($v.PSObject.Properties.Name|Sort-Object)-join ',') -cne (@($expected|Sort-Object)-join ',')){throw 'EF_R04_FIELDS_INVALID'}
+        foreach($k in $strings){if([string]$v.$k -cnotmatch '^[A-Za-z0-9._+\-]{1,100}$'){throw 'EF_R04_STRING_INVALID'}}
+        foreach($k in $nums){if($v.$k -isnot [ValueType] -or [long]$v.$k -lt -1 -or [long]$v.$k -gt 1000000000000){throw 'EF_R04_METRIC_INVALID'}}
+        if($v.media_http_requests -ne 0 -or $v.tv_publish -ne 0 -or $v.film_complete -ne 0 -or $v.total_translated -gt 200 -or $v.new_provider_success_batches -gt 3 -or $v.committed_batches -gt 3){throw 'EF_R04_BUDGET_INVALID'}
+        foreach($k in ($strings+$nums)){Write-Output ('HOSTOPS_EF_R04C_'+$k.ToUpperInvariant()+'='+$v.$k)}
     }
     if ($receipt.operation -ceq 'owner-ef-r03-readonly') {
         $f=Join-Path $outbox ('ef-r03-'+$nonce+'.json')
