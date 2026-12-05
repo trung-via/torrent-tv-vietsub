@@ -174,6 +174,10 @@ class AutomaticLean120Worker:
         if not first.exists():
             if inflight.exists():
                 if not ready.is_file():
+                    # Preserve the historical reason for callers using the
+                    # original 120-first default, without permitting replay.
+                    if self.first_window_cues is None:
+                        raise ValueError("AUTO_LEAN120_UNCERTAIN_BATCH_MANUAL_RECONCILE")
                     raise ValueError("AUTO_LEAN120_WINDOW_PLAN_UNCERTAIN")
                 first = ready
             elif ready.exists():
