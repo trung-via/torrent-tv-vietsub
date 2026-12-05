@@ -201,6 +201,11 @@ class MovieColdReceiptTests(unittest.TestCase):
         self.assertEqual(read(listing+release+[wrong,event({"output":link})],page,arg,label,link),"SITE_UNVERIFIED")
         self.assertEqual(read(listing+release+[start,event({"output":link,"error":"failed"})],page,arg,label,link),"SITE_UNVERIFIED")
         self.assertEqual(read(listing+release+[start,event({"output":"access denied "+link})],page,arg,label,link),"ACCESS_BLOCKED")
+        # A late result from before navigation must not bind to the next page.
+        def keyed(row, key):
+            return {"step_update":{**row["step_update"],"step_id":key}}
+        late=[keyed(start,"old"),*moved,keyed(event({"output":label}),"old"),*magnet]
+        self.assertEqual(read(listing+late,page,arg,label,link),"SITE_UNVERIFIED")
 
     def test_headless_empty_result_exposes_actual_terminal_failure(self):
         def event(tool, info, state="DONE"):
