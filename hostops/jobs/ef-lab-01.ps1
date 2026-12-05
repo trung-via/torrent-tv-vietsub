@@ -54,7 +54,7 @@ function Resolve-MediaExe([string]$name) {
             $v=& $p -version 2>$null
             if ($LASTEXITCODE -eq 0 -and ($v|Select-Object -First 1) -match "^$name version ") {
                 $checks.Add(@{result='VERSION_OK';alias=[bool]($p -match '\\WindowsApps\\|\\WinGet\\Links\\')})
-                Write-Host ('EF_EXE_DIAG='+(@{tool=$name;checks=@($checks)}|ConvertTo-Json -Compress -Depth 4))
+                Write-Host ('EF_EXE_DIAG='+(@{tool=$name;checks=$checks.ToArray()}|ConvertTo-Json -Compress -Depth 4))
                 return $p
             }
             $checks.Add(@{result='VERSION_FAILED';exit=$LASTEXITCODE;alias=[bool]($p -match '\\WindowsApps\\|\\WinGet\\Links\\')})
@@ -63,7 +63,7 @@ function Resolve-MediaExe([string]$name) {
             $checks.Add(@{result=$e.GetType().Name;category=[string]$_.CategoryInfo.Category;alias=[bool]($p -match '\\WindowsApps\\|\\WinGet\\Links\\')})
         }
     }
-    Write-Host ('EF_EXE_DIAG='+(@{tool=$name;checks=@($checks)}|ConvertTo-Json -Compress -Depth 4))
+    Write-Host ('EF_EXE_DIAG='+(@{tool=$name;checks=$checks.ToArray()}|ConvertTo-Json -Compress -Depth 4))
     return $null
 }
 $ff=Resolve-MediaExe 'ffmpeg'
