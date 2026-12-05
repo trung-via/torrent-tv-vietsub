@@ -136,6 +136,11 @@ class AgyAcquisitionTests(unittest.TestCase):
     def test_production_preflight_retry_reuses_verified_en_and_never_retries_unknown(self):
         from unittest import mock
         from owner_session_bridge import PreProviderTransient
+        # Exercise the Owner path with both provider seams mocked. Keep the
+        # real CI prohibition unchanged outside this synthetic test.
+        env = mock.patch.dict("os.environ", {"CI": "", "GITHUB_ACTIONS": ""})
+        env.start()
+        self.addCleanup(env.stop)
         cache = self.root / "cache"
         worker = AutomaticLean120Worker(
             state_root=self.root / "state",
