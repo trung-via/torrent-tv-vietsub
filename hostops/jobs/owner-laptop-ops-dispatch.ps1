@@ -1035,6 +1035,19 @@ for ($i=0; $i -lt $waitSeconds; $i++) {
         if($v.nonce -cne $nonce -or $v.result -cnotmatch '^CLONE_PREFLIGHT_SPEAKER[01]_DENOISER[01]_CODEC_ENCODE[01]_DEPS[01]$'){throw 'CLONE_PREFLIGHT_RECEIPT_INVALID'}
         Write-Output $v.result
     }
+    if ($receipt.operation -ceq 'owner-av-lab-v1' -and $receipt.result -ceq 'SUCCESS') {
+        $f=Join-Path $outbox ('av-lab-'+$nonce+'.json')
+        $v=Get-Content -LiteralPath $f -Raw|ConvertFrom-Json
+        if($v.nonce -cne $nonce -or $v.status -cnotin @('COMPLETE','FAILED') -or $v.stage -cnotin @('PROVISION','SYNTHESIS','DONE') -or $v.error -cnotmatch '^(NONE|AV_LAB_[A-Z_]+)$'){throw 'AV_LAB_RECEIPT_INVALID'}
+        Write-Output ('AV_LAB_STATUS='+$v.status)
+        Write-Output ('AV_LAB_STAGE='+$v.stage)
+        Write-Output ('AV_LAB_ERROR='+$v.error)
+        foreach($k in @('profiles','cues','natural','adaptive','fit','rewrite','ffmpeg_missing','overrun')){
+            if($v.$k -isnot [ValueType] -or [int]$v.$k -lt 0 -or [int]$v.$k -gt 16){throw 'AV_LAB_COUNT_INVALID'}
+            Write-Output ('AV_LAB_'+$k.ToUpperInvariant()+'='+[int]$v.$k)
+        }
+        if($v.status -cne 'COMPLETE'){throw 'AV_LAB_RUN_FAILED'}
+    }
     Write-Output 'HOSTOPS_OWNER_OPS=SUCCESS_OWNER_PRIVATE_LOG'
     Write-Output ('HOSTOPS_OWNER_OPS_OPERATION=' + $receipt.operation)
     if (($movieIngress -and $movieMode -ceq 'play' -and $receipt.operation -ceq 'owner-agy-movie') -or $receipt.operation -cin @('owner-breeder-handoff-resume','owner-r05-handoff-delta-resume')) {
