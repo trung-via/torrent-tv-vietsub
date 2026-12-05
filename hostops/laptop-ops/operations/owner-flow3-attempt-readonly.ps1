@@ -70,6 +70,7 @@ def main():
     pending=None;byid={};selected=None
     lp=unique=reads=matched=haslabel=hasmag=both=unbound=wrongpage=nonstring=0
     all_label=all_mag=all_both=argerr=0
+    sequence=[]
     names=("list_pages","select_page","navigate_page","evaluate_script","take_snapshot")
     for i,line in enumerate(raw):
         try:q=json.loads(line)
@@ -105,6 +106,9 @@ def main():
         il=bool(label and isinstance(output,str) and label in " ".join(output.casefold().split()))
         im=bool(magnet and isinstance(output,str) and magnet in output)
         all_label+=il;all_mag+=im;all_both+=il and im
+        if pair and pair[1]=="ttv-browser":
+            sequence.append({"list_pages":"L","select_page":"S","navigate_page":"N","evaluate_script":"E","take_snapshot":"T"}.get(n,"O")+str(int(il))+str(int(im))+str(int(err is not None and bool(err)))+str(int(selected is not None and pair[2]==selected)))
+        else:sequence.append("U0000")
         if not pair or pair[1]!="ttv-browser":unbound+=1
         elif not err:
             if n=="list_pages":
@@ -119,24 +123,13 @@ def main():
                 else:
                     matched+=1;haslabel+=il;hasmag+=im;both+=il and im
         if pair==pending:pending=None
-    t=run/"cli-timing.json"
-    gap=lambda ids:max((stamps[b]-stamps[a] for a,b in zip(ids,ids[1:])),default=0) if ok else "X"
-    a=[timing(t,k) for k in ("cli_ms","pre_cli_ms","total_observed_ms","parse_ms")]
-    a += [len(raw),parsed,len(stamps) if isinstance(stamps,list) else 0,int(doc.get("complete") is True),int(ok),stamp(0 if raw else None),stamp(first),stamp(outs[0] if outs else None),stamp(outs[-1] if outs else None),gap(outs),gap(list(range(len(raw)))),stamp(finalidx),len(outs),errs,*counts]
-    inbox=root/"OwnerBridge/inbox"
-    b=[{"CANDIDATE_SELECTED":1,"NO_MATCH":2,"ACCESS_BLOCKED":3,"UNKNOWN":4}.get(f.get("status"),0),int(f.get("request_id")==rid),int(bool(label)),int(bool(magnet)),lp,unique,reads,matched,haslabel,hasmag,both,unbound,wrongpage,nonstring,all_label,all_mag,all_both,argerr,bad,int(exists(inbox/("g2-"+rid+".selected.json"))),int(exists(inbox/("g2-"+rid+".library.json"))),int(x.get("learning",{}).get("update") is not None),int(x.get("learning",{}).get("revision") or 0),int(bool(x.get("diagnostics",{}).get("faults")))]
-    return "W_AF8_COMPLETE|"+"_".join(map(str,a))+"|"+"_".join(map(str,b))
+    return "W_SPLIT_"+"_".join(sequence)
 try:print(main())
 except Exception:print("W_READ_UNAVAILABLE")
 '@
 $lines=@(& py -3 -I -B -c $py $root $spool 2>$null)
 $code='W_READ_UNAVAILABLE'
+if($LASTEXITCODE -eq 0 -and $lines.Count -eq 1 -and [string]$lines[0] -cmatch '^W_[A-Z0-9_]{3,86}$'){$code=[string]$lines[0]}
 $doc=@{schema='TTV-ODYSSEY-STAGE-V1';nonce=$rq.nonce;reason=$code}
-if($LASTEXITCODE -eq 0 -and $lines.Count -eq 1){
-    $parts=([string]$lines[0]).Split('|')
-    if($parts.Count -eq 3 -and $parts[0] -ceq 'W_AF8_COMPLETE' -and $parts[1] -cmatch '^[0-9X]{1,10}(_[0-9X]{1,10}){23}$' -and $parts[2] -cmatch '^[0-9X]{1,10}(_[0-9X]{1,10}){23}$'){
-        $code=$parts[0];$doc.reason=$code;$doc.metrics=$parts[1];$doc.binding=$parts[2]
-    }elseif($parts.Count -eq 1 -and $parts[0] -cmatch '^W_[A-Z0-9_]{3,86}$'){$code=$parts[0];$doc.reason=$code}
-}
 [IO.File]::WriteAllText((Join-Path $spool ('Receipts\odyssey-stage-'+$rq.nonce+'.json')),($doc|ConvertTo-Json -Compress),[Text.UTF8Encoding]::new($false))
 Write-Output $code
