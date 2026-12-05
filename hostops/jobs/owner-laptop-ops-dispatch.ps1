@@ -1151,8 +1151,8 @@ for ($i=0; $i -lt $waitSeconds; $i++) {
         # The same pinned installer defines both source and module count.
         # Read its existing data literals; never execute it again for a receipt.
         $installer = Get-Content -LiteralPath $operationFile -Raw
-        $sourceMatch = [regex]::Match($installer, "(?m)^`$sourceCommit='([a-f0-9]{40})'\r?$")
-        $recipeMatch = [regex]::Match($installer, "(?ms)^`$recipe=@'\r?\n(.*?)\r?\n'@ \| ConvertFrom-Json\r?$")
+        $sourceMatch = [regex]::Match($installer, '(?m)^\$sourceCommit=''([a-f0-9]{40})''\r?$')
+        $recipeMatch = [regex]::Match($installer, '(?ms)^\$recipe=@''\r?\n(.*?)\r?\n''@ \| ConvertFrom-Json\r?$')
         if(!$sourceMatch.Success -or !$recipeMatch.Success){throw 'G1_RCA_INSTALL_RECIPE_INVALID'}
         $expectedSource = $sourceMatch.Groups[1].Value
         $expectedCount = @($recipeMatch.Groups[1].Value | ConvertFrom-Json).Count
