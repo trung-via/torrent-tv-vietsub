@@ -1148,9 +1148,11 @@ for ($i=0; $i -lt $waitSeconds; $i++) {
     if ($receipt.operation -ceq 'owner-g1-rca-install') {
         $f=Join-Path $outbox ('g1-rca-install-'+$nonce+'.json')
         $v=Get-Content -LiteralPath $f -Raw|ConvertFrom-Json
-        if($v.schema -cne 'TTV-G1-RCA-OWNER-INSTALL-V1' -or $v.nonce -cne $nonce -or $v.source -cne 'ace41538c264d11ce14af10248bf767af8f95ce7' -or $v.result -cnotmatch '^[A-Z0-9_]{1,100}$' -or $v.phase -cnotmatch '^[A-Z]+$' -or [int]$v.count -notin @(0,1)){throw 'G1_RCA_INSTALL_RECEIPT_INVALID'}
+        if($v.schema -cne 'TTV-G1-RCA-OWNER-INSTALL-V1' -or $v.nonce -cne $nonce -or $v.source -cne 'a5b9d845be1b938aaa24abbf9a2987891529c72a' -or $v.result -cnotmatch '^[A-Z0-9_]{1,100}$' -or $v.phase -cnotmatch '^[A-Z]+$' -or [int]$v.count -notin @(0,2)){throw 'G1_RCA_INSTALL_RECEIPT_INVALID'}
         Write-Output ('HOSTOPS_G1_RCA_OWNER_INSTALL='+$v.result)
-        Write-Output ('HOSTOPS_G1_RCA_MODULES='+$v.count+'/1')
+        Write-Output ('HOSTOPS_G1_RCA_MODULES='+$v.count+'/2')
+        if([string]$v.recovery -cnotmatch '^(NOT_ATTEMPTED|EN_RECOVERED_C2815_QUEUED|HELD_[A-Z_]+)$'){throw 'G1_RECOVERY_RECEIPT_INVALID'}
+        Write-Output ('HOSTOPS_G1_SCENE_RECOVERY='+$v.recovery)
         Write-Output ('HOSTOPS_G1_RCA_PHASE='+$v.phase)
         Write-Output ('HOSTOPS_G1_RCA_PID_CHANGED='+([long]$v.new_pid -gt 0 -and [long]$v.new_pid -ne [long]$v.old_pid))
     }
