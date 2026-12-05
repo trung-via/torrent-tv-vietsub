@@ -1,0 +1,181 @@
+"""G3 delta on the CURRENT OMP 0.30.4 G1/G2/P4/P3/Flow3 composition.
+
+Apply after the existing U5 cursor and Flow3 overlay, never to an installed APK.
+Reuse #183 audio components; keep the current in-place TextView subtitle overlay.
+"""
+from __future__ import annotations
+
+import argparse
+from pathlib import Path
+
+NATIVE = (
+    "P4VoiceoverReceiver.kt", "P4VoiceoverLanClient.kt",
+    "P4VoiceoverAudioTrack.kt", "P4VoiceoverTimeline.kt",
+    "P4VoiceoverController.kt",
+)
+
+CANCEL_BODY = """                handler.removeCallbacks(p3ActivationTick)
+                p3ActivationAttempts = 0
+                p3LastDelivery = null
+                p4ActivationGeneration++
+                p4ActivationInFlight = false
+                if (p4LanScope != null) stopP4LanSession()
+                if (current != null) {
+                    P3SelectedMediaPublisher.cancelViewer(
+                        applicationContext, current, index(), engine is VlcEngine)
+                    P3SelectedMediaPublisher.sample(
+                        applicationContext, current, index(), engine is VlcEngine)
+                }
+                // The one movie-scoped button owns both signal and request.
+                // Clearing the global signal on OFF never implies an AI call.
+                P3SelectedMediaPublisher.setEnabled(applicationContext, false)"""
+
+VOICE_FIELDS = """    private var p4VoiceController: P4VoiceoverController? = null
+    private var p4VoiceMode = "SUBS"
+    private var p4VoiceSpeaking = false
+    private var p4ReadySession: String? = null
+    private var p4ReadyCount = 0
+    private var p4ReadyTotal = 0
+
+    private fun p4ReadyLabel(): String {
+        val sid = p4LanScope?.sessionId
+        if (sid != null && p4ReadySession == sid) {
+            return "Tắt Vietsub AI · Sẵn sàng (${p4ReadyCount}/${p4ReadyTotal})"
+        }
+        return "Tắt Vietsub AI · Đang chờ bản dịch"
+    }
+
+    private fun stopP4Voice() {
+        handler.removeCallbacks(p4VoiceTick)
+        p4VoiceController?.close()
+        p4VoiceController = null
+        p4VoiceSpeaking = false
+        p4ReadySession = null
+        p4ReadyCount = 0
+        p4ReadyTotal = 0
+        p4VoiceMode = "SUBS"
+    }
+
+    private val p4VoiceTick = object : Runnable {
+        override fun run() {
+            val scope = p4LanScope ?: return
+            val r = if (::session.isInitialized) session.request else null
+            val media = if (r == null) null else P1ProductionSubtitles.mediaKey(r, index())
+            if (closedSent || isFinishing || isDestroyed || r == null ||
+                media == null || engine !is VlcEngine ||
+                P1ProductionSubtitles.automaticChoice(applicationContext, r, index()) != "ON") {
+                stopP4Voice()
+                return
+            }
+            val speaking = p4VoiceController?.tick(scope.sessionId, media,
+                engine.positionMs, engine.playWhenReady && session.firstFrame,
+                engine.isBuffering) == true
+            p4VoiceSpeaking = speaking
+            handler.postDelayed(this, 150L)
+        }
+    }
+
+    private fun p4ResetVoiceOnSeek() {
+        val scope = p4LanScope ?: return
+        val r = if (::session.isInitialized) session.request else null
+        val media = if (r == null) null else P1ProductionSubtitles.mediaKey(r, index())
+        if (media != null) p4VoiceController?.seeked(scope.sessionId, media)
+        p4VoiceSpeaking = false
+    }
+
+    private fun setP4VoiceMode(next: String) {
+        if (next == "ORIGINAL") {
+            cancelP3ViewerAndP4(if (::session.isInitialized) session.request else null)
+            return
+        }
+        val controller = p4VoiceController ?: return
+        p4VoiceMode = next
+        controller.setMode(next)
+        if (next == "SUBS") p4VoiceSpeaking = false
+    }
+
+    private fun cancelP3ViewerAndP4(current: PlayRequest?) {
+""" + "\n".join(line[8:] for line in CANCEL_BODY.splitlines()) + """
+    }
+
+"""
+
+START = """        p4LanScope = P4LanScope(host, port, sessionId, secret.clone(), certPinSha256)
+        p4VoiceController = P4VoiceoverController(
+            host, port, sessionId, P1ProductionSubtitles.mediaKey(r, index()).orEmpty(),
+            sourceSha256, secret, certPinSha256)
+        p4VoiceMode = "SUBS"
+        handler.post(p4VoiceTick)"""
+
+MENU = """        if (p4LanScope != null) {
+            add("Chỉ Vietsub AI", "AD01.20") { setP4VoiceMode("SUBS") }
+            add("Thuyết minh Ngọc Linh", "AD01.21") { setP4VoiceMode("VOICE") }
+            add("Vietsub AI + thuyết minh", "AD01.22") { setP4VoiceMode("BOTH") }
+            add("Chỉ âm gốc (tắt AI)", "AD01.23") { setP4VoiceMode("ORIGINAL") }
+        }
+"""
+
+def once(text: str, old: str, new: str) -> str:
+    if text.count(old) != 1:
+        raise ValueError("P4_VOICE_CURRENT_ANCHOR_DRIFT " + old.strip()[:80])
+    return text.replace(old, new, 1)
+
+def patch_activity(text: str) -> str:
+    if "p4VoiceController:" in text:
+        raise ValueError("P4_VOICE_ALREADY_APPLIED")
+    text = once(text, "    private var p4ActivationInFlight = false",
+                VOICE_FIELDS + "    private var p4ActivationInFlight = false")
+    text = once(text, START.splitlines()[0], START)
+    text = once(text, "    private fun unbindP4Session() {",
+                "    private fun unbindP4Session() {\n        stopP4Voice()")
+    text = once(text, CANCEL_BODY, "                cancelP3ViewerAndP4(current)")
+    # This anchor follows the durable import, receiver ACK and live-session check.
+    text = once(text, '                                android.util.Log.i("TorrentTV-Vietsub", "P4_TV_OVERLAY_INSTALLED")',
+                '''                                val firstReady = p4ReadySession != sid
+                                p4ReadySession = sid
+                                p4ReadyCount = offer.translatedCount
+                                p4ReadyTotal = offer.totalCount
+                                if (firstReady) showMessage(
+                                    "Vietsub AI đã sẵn sàng", false)
+                                android.util.Log.i("TorrentTV-Vietsub", "P4_TV_OVERLAY_INSTALLED")''')
+    text = once(text, '"Tắt Vietsub AI" else "Bật Vietsub AI", "AD01.10")',
+                'p4ReadyLabel() else "Bật Vietsub AI", "AD01.10")')
+    text = once(text, '        add(if (p4BackgroundEnabled()) "Nền mờ phụ đề: Bật"',
+                MENU + '        add(if (p4BackgroundEnabled()) "Nền mờ phụ đề: Bật"')
+    # Suppress only current AI overlay while the cue is actually speaking.
+    # No native track changes, no lost G1 cursor or persistent OFF on VOICE.
+    text = once(text, 'val text = if (nativeSelected || session.error != null) "" else',
+                'val text = if (nativeSelected || session.error != null ||\n' +
+                '                (p4VoiceMode == "VOICE" && p4VoiceSpeaking)) "" else')
+    if text.count("engine.seekTo(t)") != 2:
+        raise ValueError("P4_VOICE_SEEK_ANCHOR_DRIFT")
+    text = text.replace("engine.seekTo(t)", "p4ResetVoiceOnSeek(); engine.seekTo(t)")
+    text = once(text, "seeker.take()?.let { engine.seekTo(it) }",
+                "seeker.take()?.let { p4ResetVoiceOnSeek(); engine.seekTo(it) }")
+    return text
+
+def patch_vlc(text: str) -> str:
+    # The upstream VLC engine remains untouched by narration.
+    return text
+
+def apply(root: Path) -> None:
+    package = root / "android/app/src/main/java/com/spacesarmat/omp/player"
+    activity, vlc = package / "PlayerActivity.kt", package / "VlcEngine.kt"
+    # Prepare all changes before writing any composed source.
+    patched = [(activity, patch_activity(activity.read_text(encoding="utf-8"))),
+               (vlc, patch_vlc(vlc.read_text(encoding="utf-8")))]
+    native = Path(__file__).resolve().parents[1] / "p4-auto-sub"
+    for name in NATIVE:
+        target = package / name
+        if target.exists():
+            raise ValueError("P4_VOICE_NATIVE_ALREADY_PRESENT")
+        patched.append((target, (native / name).read_text(encoding="utf-8")))
+    for target, data in patched:
+        target.write_text(data, encoding="utf-8", newline="")
+    print("P4_VOICE_CURRENT_COMPOSITION_APPLIED_NOT_ANDROID_BUILT")
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--source-root", type=Path, required=True)
+    args = parser.parse_args()
+    apply(args.source_root.resolve(strict=True))

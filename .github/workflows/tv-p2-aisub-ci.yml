@@ -1,10 +1,12 @@
-# P2-AISUB local cue parser/QA only. No user files, network provider or TV.
+# P2-AISUB and Owner offline consumer regression. No user files, live provider or TV.
 name: Torrent TV - P2 AISUB Cue QA CI
 
 on:
   pull_request:
     paths:
       - 'poc/p2-aisub/**'
+      - 'poc/p2-sub-discovery/**'
+      - 'poc/p3-vietsub-trigger/**'
       - '.github/workflows/tv-p2-aisub-ci.yml'
 
 permissions:
@@ -27,3 +29,11 @@ jobs:
         run: |
           set -euo pipefail
           python3 -m unittest discover -s poc/p2-aisub -p 'test_*.py' -v
+
+      - name: Verify existing Owner G1 and P4 consumers with offline fixtures
+        shell: bash
+        env:
+          PYTHONPATH: poc/p2-sub-discovery:poc/p2-aisub:poc/p3-vietsub-trigger:poc/p2-source
+        run: |
+          set -euo pipefail
+          python3 -m unittest -v test_agy_opensubtitles_acquisition test_agy_v13_browser_evidence test_agy_v13_native_producer test_owner_r2_progressive test_owner_session_bridge test_voiceover_owner_wiring

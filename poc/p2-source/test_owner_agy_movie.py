@@ -1,5 +1,9 @@
 """Focused E1 receipt parser tests; never launch AGY or access Windows/browser."""
 import ast
+import hashlib
+import os
+import secrets
+from tempfile import TemporaryDirectory
 import json
 import re
 from pathlib import Path
@@ -17,9 +21,23 @@ class MovieColdReceiptTests(unittest.TestCase):
         tree = ast.parse(embedded)
         compile(tree, str(SOURCE), "exec")
         functions = ast.Module(body=[n for n in tree.body if isinstance(n, ast.FunctionDef)
-                                      and n.name in {"final_result", "marker_observed", "movie_request", "site_evidence", "selection_prompt", "selection_result", "handoff_play_result", "terminal_diagnostics", "terminal_failure"}], type_ignores=[])
-        self.ns = {"json": json, "re": re}
+                                      and n.name in {"final_result", "marker_observed", "movie_request", "site_evidence", "selection_prompt", "selection_result", "handoff_play_result", "terminal_diagnostics", "terminal_failure", "compact_experience", "canonical", "valid_learning", "valid_memory", "read_memory", "load_learning", "save_learning", "split_learning", "update_learning", "write"}], type_ignores=[])
+        self.ns = {"json": json, "re": re, "hashlib":hashlib, "secrets":secrets, "os":os, "MODEL":"gemini-4-neon-low", "LEARNING_KEYS":("reuse","omit_or_merge","matrix","uncertainties"), "LEARNING_MISSING":object()}
         exec(compile(functions, str(SOURCE), "exec"), self.ns)
+
+    def test_native_event_timing_uses_existing_wait_and_timeout_cleanup(self):
+        source = SOURCE.read_text(encoding="utf-8")
+        self.assertIn("rc = wait_observed_cli(proc, run=run, started=start, timeout=180)", source)
+        self.assertIn('subprocess.run(["taskkill.exe","/PID",str(proc.pid),"/T","/F"]', source)
+        self.assertIn('return "E1_CLI_TIMEOUT_NO_REPLAY"', source)
+
+    def test_movie_browser_closes_only_after_known_terminal(self):
+        source = SOURCE.read_text(encoding="utf-8")
+        self.assertIn("browser_complete = False", source)
+        self.assertIn('browser_complete = status in ("CANDIDATE_SELECTED", "NO_MATCH")', source)
+        self.assertIn("if browser_complete:\n            close_completed_browser(ps, PROFILE, PORT, run)", source)
+        self.assertLess(source.index('write(run/"result.json",observation)'),
+                        source.index('browser_complete = status in'))
 
     def test_final_receipt_bound_to_request(self):
         row = {"request_id": "abc", "status": "SMOKE_OK", "title": "marker"}
@@ -68,7 +86,7 @@ class MovieColdReceiptTests(unittest.TestCase):
         self.assertEqual(read(listing+snapshot(1,"verify you are human"),page,arg),"ACCESS_BLOCKED")
 
 
-    def test_selection_prompt_uses_student_v2_steps_and_soft_preferences(self):
+    def test_selection_prompt_uses_flexible_guidance_and_soft_preferences(self):
         make=self.ns["selection_prompt"]
         request={"title":"Synthetic Film A","year":2026}
         check=make(request,"abc")
@@ -78,7 +96,8 @@ class MovieColdReceiptTests(unittest.TestCase):
                              "pageId","evaluate_script","1080p hoặc 4K","4–12 GB",
                              "ưu tiên mềm","ACCESS_BLOCKED","Synthetic Film A"):
                 self.assertIn(fragment,prompt)
-            self.assertEqual(re.findall(r"(?m)^([1-8])\. ",prompt),list("12345678"))
+            for fragment in ("không bắt buộc thứ tự hoặc số lần gọi MCP", "select_page chỉ khi cần", "không bỏ pageId dù đã select_page", "gộp các dữ liệu độc lập", "Không đọc lại thông tin đã xác nhận"):
+                self.assertIn(fragment,prompt)
             self.assertNotIn("Trả báo cáo kết quả",prompt)
             self.assertNotIn("CDP 9555",prompt)
             self.assertNotIn("5000-12000",prompt)
@@ -87,6 +106,7 @@ class MovieColdReceiptTests(unittest.TestCase):
             self.assertEqual(schema["request_id"],"abc")
             self.assertEqual(schema["title"],request["title"])
             self.assertEqual(schema["year"],request["year"])
+            self.assertEqual(schema["learning"],{"status":"NO_CHANGE"})
             self.assertEqual("magnet" in schema["candidate"],prompt==play)
         self.assertIn("kết quả kiểm tra chỉ đọc",check)
         self.assertNotIn("Lưu magnet",check)
@@ -162,7 +182,7 @@ class MovieColdReceiptTests(unittest.TestCase):
                                        play=True,auto_vietsub=True,source_authorized=True,
                                        media_authorized=True,release_matched=True)
 
-    def test_play_evidence_binds_label_and_link_to_same_read(self):
+    def test_play_evidence_binds_label_and_link_within_same_page(self):
         def event(info):
             return {"step_update":{"tool_name":"call_mcp_tool","tool_info":info}}
         def page(out,host):
@@ -177,6 +197,24 @@ class MovieColdReceiptTests(unittest.TestCase):
         read=self.ns["site_evidence"]
         self.assertEqual(read(listing+[start,event({"output":label})],page,arg,label,link),"SITE_UNVERIFIED")
         self.assertEqual(read(listing+[start,event({"output":label+" "+link})],page,arg,label,link),"SITE_READ")
+        # Actual production shape: navigation, release read, navigation,
+        # release read, then link read on the same bound page.
+        nav=event({"parameters":{"ToolName":"navigate_page","ServerName":"ttv-browser","pageId":1}})
+        moved=[nav,event({"output":"navigation complete"})]
+        release=[start,event({"output":label})]
+        magnet=[start,event({"output":link})]
+        self.assertEqual(read(listing+moved+release+moved+release+magnet,page,arg,label,link),"SITE_READ")
+        self.assertEqual(read(listing+release+moved+magnet,page,arg,label,link),"SITE_UNVERIFIED")
+        self.assertEqual(read(listing+magnet,page,arg,label,link),"SITE_UNVERIFIED")
+        wrong=event({"parameters":{"ToolName":"evaluate_script","ServerName":"ttv-browser","pageId":2}})
+        self.assertEqual(read(listing+release+[wrong,event({"output":link})],page,arg,label,link),"SITE_UNVERIFIED")
+        self.assertEqual(read(listing+release+[start,event({"output":link,"error":"failed"})],page,arg,label,link),"SITE_UNVERIFIED")
+        self.assertEqual(read(listing+release+[start,event({"output":"access denied "+link})],page,arg,label,link),"ACCESS_BLOCKED")
+        # A late result from before navigation must not bind to the next page.
+        def keyed(row, key):
+            return {"step_update":{**row["step_update"],"step_id":key}}
+        late=[keyed(start,"old"),*moved,keyed(event({"output":label}),"old"),*magnet]
+        self.assertEqual(read(listing+late,page,arg,label,link),"SITE_UNVERIFIED")
 
     def test_headless_empty_result_exposes_actual_terminal_failure(self):
         def event(tool, info, state="DONE"):
@@ -212,3 +250,36 @@ class MovieColdReceiptTests(unittest.TestCase):
         read=self.ns["terminal_diagnostics"]
         self.assertFalse(read([event("ACTIVE"),event("DONE",output="fixture")],"",{})["snapshot_without_inline_output"])
         self.assertTrue(read([event("DONE")],"",{})["snapshot_without_inline_output"])
+
+    def test_rev4_learning_preserved_and_partial_delta(self):
+        with TemporaryDirectory() as tmp:
+            base=Path(tmp); run=base/"run"; run.mkdir()
+            report={"reuse":["Use typed parameters."],"omit_or_merge":["Avoid duplicate calls."],"matrix":["Keep verified input."],"uncertainties":["Historic observation."]}
+            memory={"schema":"TTV-G2-LEARNING-V1","model":"gemini-4-neon-low","revision":4,"source_request":"a"*32,"report":report}
+            path=base/"movie-learning.json"
+            self.ns["write"](path,memory)
+            value,digest,state=self.ns["load_learning"](base)
+            self.assertEqual((value,state),(memory,"MEMORY_LOADED"))
+            before=path.read_bytes()
+            update=self.ns["update_learning"]
+            self.assertEqual(update(base,run,value,digest,state,{"status":"NO_CHANGE"},"b"*32,True),"NO_CHANGE")
+            self.assertEqual(path.read_bytes(),before)
+            projection=self.ns["compact_experience"](value)
+            self.assertNotIn("uncertainties",projection)
+            self.assertEqual(projection["matrix"],report["matrix"])
+            self.assertIn("Use typed parameters.",self.ns["selection_prompt"]({"title":"Synthetic Film A","year":2026},"abc",value))
+            self.assertEqual(update(base,run,value,digest,state,{"status":"LEARNING_DELTA","delta":{"reuse":["Use integer parameters."]}},"b"*32,True),"UPDATED")
+            current,_,_=self.ns["load_learning"](base)
+            self.assertEqual(current["revision"],5)
+            self.assertEqual(current["report"]["matrix"],report["matrix"])
+            self.assertEqual(current["report"]["reuse"],["Use integer parameters."])
+            self.assertEqual(self.ns["split_learning"]({"status":"X","learning":{"status":"NO_CHANGE"}}),({"status":"X"},{"status":"NO_CHANGE"}))
+
+    def test_missing_or_invalid_memory_does_not_block_or_replace(self):
+        with TemporaryDirectory() as tmp:
+            base=Path(tmp); run=base/"run"; run.mkdir()
+            self.assertEqual(self.ns["load_learning"](base),(None,None,"MEMORY_ABSENT"))
+            path=base/"movie-learning.json"; path.write_text("invalid")
+            self.assertEqual(self.ns["load_learning"](base),(None,None,"MEMORY_INVALID"))
+            self.assertEqual(self.ns["update_learning"](base,run,None,None,"MEMORY_INVALID",{"status":"LEARNING_DELTA","delta":{"reuse":["a"],"omit_or_merge":["b"],"matrix":["c"],"uncertainties":["d"]}},"b"*32,True),"MEMORY_PRESERVED")
+            self.assertEqual(path.read_text(),"invalid")

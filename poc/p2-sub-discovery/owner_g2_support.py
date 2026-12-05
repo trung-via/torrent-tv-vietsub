@@ -11,6 +11,7 @@ from pathlib import Path
 import re
 import shutil
 import subprocess
+import time
 from typing import Mapping
 from agy_owner_warm_session import WarmSessionError
 
@@ -35,6 +36,88 @@ def _write(path, obj):
         f.flush()
         os.fsync(f.fileno())
     os.replace(tmp, path)
+
+def wait_observed_cli(proc, *, run, started, timeout):
+    """Observe complete stdout lines during the existing synchronous wait.
+
+    The timestamps are local poll observations, not model or tool durations.
+    The child still writes the original files directly. No reader thread,
+    pipe, retry, extra process or change to the existing timeout cleanup.
+    """
+    path = run / "agy-stdout.jsonl"
+    observed = []
+    offset = 0
+    last = b""
+    available = True
+    exited = False
+    deadline = time.monotonic() + timeout
+
+    def sample(final=False):
+        nonlocal offset, last, available
+        if not available:
+            return
+        try:
+            if path.is_symlink() or not path.is_file():
+                raise OSError("event timing source unavailable")
+            with path.open("rb") as src:
+                size = src.seek(0, 2)
+                if size < offset or size > MAX_JSON:
+                    raise ValueError("event timing source out of bounds")
+                src.seek(offset)
+                chunk = src.read(size - offset)
+            offset += len(chunk)
+            if chunk:
+                last = chunk[-1:]
+            count = chunk.count(b"\n")
+            if final and last and last != b"\n":
+                count += 1
+            if len(observed) + count > 100000:
+                raise ValueError("event timing count out of bounds")
+            if count:
+                observed.extend([max(0, round((time.monotonic() - started) * 1000))] * count)
+        except (OSError, ValueError):
+            # A diagnostic failure is not a product failure. Continue waiting.
+            available = False
+
+    try:
+        while True:
+            remaining = max(0, deadline - time.monotonic())
+            try:
+                rc = proc.wait(timeout=min(0.25, remaining) if available else remaining)
+            except subprocess.TimeoutExpired:
+                if time.monotonic() >= deadline:
+                    raise subprocess.TimeoutExpired(proc.args, timeout) from None
+                sample()
+                continue
+            exited = True
+            sample(final=True)
+            return rc
+    finally:
+        try:
+            _write(run / "cli-event-timing.json", {
+                "schema": "TTV-CLI-EVENT-OBSERVATION-V1",
+                "poll_interval_ms": 250,
+                "complete": exited and available,
+                "observed_ms": observed,
+            })
+        except (OSError, ValueError):
+            pass
+
+
+def run_observed_cli(args, *, run, started, timeout, **kwargs):
+    """Keep subprocess.run's no-pipe timeout/kill/wait semantics for G1."""
+    with subprocess.Popen(args, **kwargs) as proc:
+        try:
+            rc = wait_observed_cli(proc, run=run, started=started, timeout=timeout)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+            proc.wait()
+            raise
+        except BaseException:
+            proc.kill()
+            raise
+    return subprocess.CompletedProcess(args, rc)
+
 
 def _load_settings(path):
     return _json(path, 4194304) if path.exists() else {}
@@ -84,6 +167,67 @@ exit 0
     if code:
         _hold({4: "BROWSER_PROFILE_RUNNING_NO_LISTENER",
                5: "BROWSER_PROFILE_OR_EXECUTABLE_MISSING"}.get(code, "BROWSER_IDENTITY"))
+
+
+def close_completed_browser(ps, profile, browser_port, run):
+    """Best-effort graceful close of the dedicated completed browser only.
+    Caller retains existing request ownership. Never touch an unknown job,
+    delete profiles, kill processes, or change the terminal product result.
+    """
+    result = "CLOSE_UNVERIFIED"
+    if browser_port not in (9555, 9556):
+        raise ValueError("G2_BROWSER_PORT")
+    if os.name != "nt" or not ps:
+        return "NOT_WINDOWS"
+    env = dict(os.environ, TTV_NATIVE_PROFILE=str(profile),
+               TTV_NATIVE_PORT=str(browser_port))
+    cmd = r"""
+$ErrorActionPreference='Stop'
+$port=[int]$env:TTV_NATIVE_PORT
+$profile=[regex]::Escape($env:TTV_NATIVE_PROFILE)
+function Listeners { @(Get-NetTCPConnection -State Listen -ErrorAction Stop | Where-Object {$_.LocalPort -eq $port}) }
+$l=@(Listeners)
+if($l.Count -eq 0){exit 10}
+$pids=@($l | Select-Object -ExpandProperty OwningProcess -Unique)
+if($pids.Count -ne 1 -or @($l|Where-Object {$_.LocalAddress -notin @('127.0.0.1','::1')}).Count){exit 2}
+$p=Get-CimInstance Win32_Process -Filter ("ProcessId="+$pids[0])
+if($p.Name -ne 'chrome.exe' -or !$p.CommandLine -or
+   $p.CommandLine -notmatch ('(?:^|\s)"?--user-data-dir=(?:"'+$profile+'"|'+$profile+')(?=\s|"|$)') -or
+   $p.CommandLine -notmatch ('(?:^|\s)"?--remote-debugging-port='+$port+'(?=\s|"|$)')){exit 3}
+$version=Invoke-RestMethod -Uri ("http://127.0.0.1:"+$port+"/json/version") -NoProxy -TimeoutSec 3
+$ws=[string]$version.webSocketDebuggerUrl
+if($version.Browser -notmatch '^Chrome/' -or $ws -notmatch ('^ws://127\.0\.0\.1:'+$port+'/devtools/browser/[a-zA-Z0-9-]+$')){exit 3}
+$client=[Net.WebSockets.ClientWebSocket]::new()
+$cancel=[Threading.CancellationTokenSource]::new(5000)
+try {
+    $client.Options.Proxy=$null
+    $client.ConnectAsync([Uri]$ws,$cancel.Token).GetAwaiter().GetResult()
+    $bytes=[Text.Encoding]::UTF8.GetBytes('{"id":1,"method":"Browser.close"}')
+    $client.SendAsync([ArraySegment[byte]]::new($bytes),[Net.WebSockets.WebSocketMessageType]::Text,$true,$cancel.Token).GetAwaiter().GetResult()
+} catch {
+    # Chrome may close the connection while processing Browser.close.
+} finally {
+    $client.Dispose()
+    $cancel.Dispose()
+}
+for($i=0;$i -lt 20;$i++){
+    if(@(Listeners).Count -eq 0 -and !(Get-Process -Id $pids[0] -ErrorAction SilentlyContinue)){exit 0}
+    Start-Sleep -Milliseconds 250
+}
+exit 6
+"""
+    try:
+        code = subprocess.run([ps, "-NoProfile", "-NonInteractive", "-Command", cmd],
+                              env=env, capture_output=True, timeout=20).returncode
+        result = {0: "CLOSED", 10: "ALREADY_ABSENT", 2: "LISTENER_UNVERIFIED",
+                  3: "IDENTITY_UNVERIFIED"}.get(code, "CLOSE_UNVERIFIED")
+    except (OSError, subprocess.TimeoutExpired):
+        pass
+    try:
+        _write(run / "chrome-close.json", {"port": browser_port, "status": result})
+    except OSError:
+        pass
+    return result
 
 def _session_settings(run, home, browser_port=9555):
     """BT26 session-local config, never edit global settings or permissions."""

@@ -62,6 +62,10 @@ try{
  & py -3 -B (Join-Path $source 'poc/p2-source/flow3_dual_overlay.py') --source-root $omp --mode tv --apply
  if($LASTEXITCODE -ne 0){throw 'U2_FLOW3_COMPOSE_FAILED'}
  Write-Output 'U2_FLOW3_COMPOSE_PASS'
+ $stage='G3_VOICE'
+ & py -3 -B (Join-Path $source 'poc/p2-source/p4_voiceover_overlay.py') --source-root $omp
+ if($LASTEXITCODE -ne 0){throw 'G3_VOICE_COMPOSE_FAILED'}
+ Write-Output 'G3_VOICE_COMPOSE_PASS'
  $stage='DIFF'
  & git -C $omp diff --check
  if($LASTEXITCODE -ne 0){throw 'U2_DIFF_CHECK_FAILED'}

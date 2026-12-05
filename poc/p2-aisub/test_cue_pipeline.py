@@ -4,7 +4,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
 
-from cue_pipeline import apply_translations, parse_cues, render, main
+from cue_pipeline import MAX_BYTES, apply_translations, parse_cues, render, main
 
 SRT = b"1\n00:00:01,000 --> 00:00:02,500\nHello\n\n2\n00:00:03,001 --> 00:00:05,000\nWelcome back\n"
 VTT = b"WEBVTT\n\nline-one\n00:00:01.000 --> 00:00:02.500 align:start\nHello\n\n00:00:03.001 --> 00:00:05.000\nGoodbye\n"
@@ -62,9 +62,23 @@ class CueQATests(unittest.TestCase):
         with self.assertRaises(ValueError):
             parse_cues(bad, "srt")
 
-    def test_srt_sequence_required(self):
+    def test_external_srt_indices_normalized_without_timeline_or_text_changes(self):
+        canonical = parse_cues(SRT, "srt")
+        for raw in (
+            SRT.replace(b"2\n00:00:03", b"3\n00:00:03"),
+            SRT.replace(b"2\n00:00:03", b"1\n00:00:03"),
+            b" 000 " + SRT[1:],
+            SRT.replace(b"2\n00:00:03", b"00:00:03"),
+        ):
+            with self.subTest(raw=raw):
+                self.assertEqual(parse_cues(raw, "srt"), canonical)
+                self.assertEqual(render(parse_cues(raw, "srt"), "srt"), SRT)
+
+    def test_srt_invalid_label_and_missing_text_rejected(self):
+        with self.assertRaisesRegex(ValueError, "SRT_SEQUENCE_REQUIRED"):
+            parse_cues(SRT.replace(b"2\n00:00:03", b"label\n00:00:03"), "srt")
         with self.assertRaises(ValueError):
-            parse_cues(SRT.replace(b"2\n00:00:03", b"3\n00:00:03"), "srt")
+            parse_cues(b"42\n00:00:01,000 --> 00:00:02,000\n", "srt")
 
     def test_missing_vtt_header_rejected(self):
         with self.assertRaises(ValueError):
@@ -74,9 +88,17 @@ class CueQATests(unittest.TestCase):
         with self.assertRaises(ValueError):
             parse_cues(b"WEBVTT\n\nSTYLE\n::cue { color: red; }", "vtt")
 
+    def test_feature_length_2009_cues_preserved(self):
+        raw = "\n\n".join(
+            f"{i}\n00:00:01,000 --> 00:00:02,000\nLine {i}"
+            for i in range(1, 2010)).encode("utf-8")
+        cues = parse_cues(raw, "srt")
+        self.assertEqual(len(cues), 2009)
+        self.assertEqual(parse_cues(render(cues, "srt"), "srt"), cues)
+
     def test_large_input_rejected(self):
         with self.assertRaisesRegex(ValueError, "INPUT_TOO_LARGE"):
-            parse_cues(b"a" * 1000001, "srt")
+            parse_cues(b"a" * (MAX_BYTES + 1), "srt")
 
     def test_invalid_timestamp_rejected(self):
         with self.assertRaises(ValueError):

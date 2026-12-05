@@ -15,6 +15,7 @@ import os
 from pathlib import Path
 import re
 import time
+from urllib.error import HTTPError, URLError
 from urllib.parse import parse_qs, urlsplit
 from urllib.request import Request, build_opener, ProxyHandler, HTTPRedirectHandler
 
@@ -33,17 +34,39 @@ class _NoRedirect(HTTPRedirectHandler):
 
 
 def _post(payload, timeout):
+    # Distinguish read failures without publishing a private response or URL.
+    # ADD callers retain their existing unknown-effect handling and claim.
+    action = payload.get("action")
+    prefix = "TS_" + (action.upper() if action in ("list", "get", "add") else "REQUEST")
     request = Request("http://127.0.0.1:8090/torrents",
                       data=json.dumps(payload).encode("utf-8"), method="POST",
                       headers={"Content-Type": "application/json", "Accept": "application/json"})
     try:
         with build_opener(ProxyHandler({}), _NoRedirect()).open(request, timeout=timeout) as response:
             raw = response.read(2 * 1024 * 1024 + 1)
-            if response.status != 200 or len(raw) > 2 * 1024 * 1024:
-                raise HandoffHold("TS_RESPONSE_INVALID")
-            return json.loads(raw)
+            if response.status != 200:
+                raise HandoffHold(prefix + "_HTTP")
+            if len(raw) > 2 * 1024 * 1024:
+                raise HandoffHold(prefix + "_SIZE")
+            try:
+                return json.loads(raw)
+            except (ValueError, UnicodeError):
+                raise HandoffHold(prefix + "_JSON") from None
+    except HandoffHold:
+        raise
+    except HTTPError as exc:
+        code = exc.code
+        suffix = str(code) if type(code) is int and 100 <= code <= 599 else "UNKNOWN"
+        raise HandoffHold(prefix + "_HTTP_" + suffix) from None
+    except TimeoutError:
+        raise HandoffHold(prefix + "_TIMEOUT") from None
+    except URLError as exc:
+        kind = "TIMEOUT" if isinstance(exc.reason, TimeoutError) else "CONNECT"
+        raise HandoffHold(prefix + "_" + kind) from None
+    except OSError:
+        raise HandoffHold(prefix + "_CONNECT") from None
     except Exception:
-        raise HandoffHold("TS_RESPONSE_UNVERIFIED") from None
+        raise HandoffHold(prefix + "_RESPONSE_UNVERIFIED") from None
 
 
 def _hash(link):
