@@ -24,7 +24,7 @@ from opensubtitles import Asset, MAX_SUBTITLE_BYTES, SubtitleApiError, validate_
 
 RECIPE_VERSION = "V13.5"
 # Bump whenever local acquisition acceptance semantics change.
-VERIFICATION_REVISION = "V13.5-FLAT-DETAIL-1"
+VERIFICATION_REVISION = "V13.5-FLAT-ADVISORY-1"
 MODEL = "gemini-4-neon-low"
 THINKING_LEVEL = "low"
 MAX_DOWNLOAD_BYTES = 6 * 1024 * 1024
@@ -285,10 +285,10 @@ def _subtitle_bytes(blob: bytes) -> bytes:
 
 
 def _check_selected_movie(media, release, detail_texts=()):
-    """AGY chooses the cut; Owner verifies film identity, not encoding similarity.
+    """Report release-label title/year disagreement for advisory quality QA.
 
-    Unknown runtime/FPS are not synchronization proof. Explicit conflicts and
-    invalid SRT remain rejected by the separate timeline checks.
+    The exact requested media and candidate/download identity are independently
+    bound. Release labels alone cannot establish content identity or sync.
     """
     target = preferred_media_release(media)
     selected = parse_release(release)
@@ -326,7 +326,7 @@ def _check_selected_movie(media, release, detail_texts=()):
 
 
 def _check_selected_runtime(gate, duration):
-    """Validate explicit runtime for the chosen release, not the search method."""
+    """Detect explicit runtime disagreement for advisory quality QA."""
     # Only labelled HH:MM:SS / minute metadata is interpretable. A minute
     # precision allowance avoids rejecting ordinary rounded site metadata.
     for text in gate["chosen_detail_texts"]:
@@ -356,7 +356,7 @@ def timeline_observation(contents, duration):
             "dialogue_completeness":"UNVERIFIED","sync":"UNVERIFIED"}
 
 
-def verify_evidence(request: BrowserRequest, proof: BrowserEvidence) -> Asset:
+def verify_evidence(request: BrowserRequest, proof: BrowserEvidence, *, observation=None) -> Asset:
     if not isinstance(proof, BrowserEvidence) or proof.media != request.media:
         raise AgyEnglishUnavailable("AGY_EN_MEDIA_BINDING_MISMATCH")
     if not _valid_probe(proof.duration_seconds, proof.fps):
@@ -377,21 +377,34 @@ def verify_evidence(request: BrowserRequest, proof: BrowserEvidence) -> Asset:
     if not gate["accepted"] or not gate["chosen_release"]:
         raise AgyEnglishUnavailable("AGY_EN_" + gate["reason"]
                                     if not gate["accepted"] else "AGY_EN_RELEASE_UNOBSERVED")
-    # The selected candidate's observed download remains bound above.
-    # Encoding metadata (group/source/resolution/codec) is not a cut proof.
-    _check_selected_movie(request.media, gate["chosen_release"], gate["chosen_detail_texts"])
-    _check_selected_runtime(gate, proof.duration_seconds)
+    # AGY owns selection. The independently bound English download remains
+    # required; local metadata heuristics no longer veto the chosen artifact.
     contents = _subtitle_bytes(proof.download_bytes)
     try:
         count = validate_timed_text(contents, "srt")
     except SubtitleApiError:
         raise AgyEnglishUnavailable("AGY_EN_ARTIFACT_TIMELINE_INVALID") from None
-    # Reject impossible overrun (2s allowance for container rounding/outro).
-    # This sanity bound is not evidence of dialogue alignment or completeness.
-    observation = timeline_observation(contents, proof.duration_seconds)
-    if observation["last_cue_ms"] > (proof.duration_seconds + 2) * 1000:
-        raise AgyEnglishUnavailable("AGY_EN_ARTIFACT_OVERRUN")
-    # A valid SRT is not proof of exact playback synchronization.
+    # Keep quality observations, not post-download acceptance gates.
+    # Metadata warnings do not establish that the film is wrong or aligned.
+    measured = timeline_observation(contents, proof.duration_seconds)
+    warnings = []
+    for check, args, advisory in (
+            (_check_selected_movie, (request.media, gate["chosen_release"], gate["chosen_detail_texts"]),
+             "AGY_EN_MEDIA_RELEASE_MISMATCH"),
+            (_check_selected_runtime, (gate, proof.duration_seconds),
+             "AGY_EN_EXPLICIT_RUNTIME_CONFLICT")):
+        try:
+            check(*args)
+        except AgyEnglishUnavailable as exc:
+            if str(exc) != advisory:
+                raise
+            warnings.append(advisory)
+    if measured["last_cue_ms"] > (proof.duration_seconds + 2) * 1000:
+        warnings.append("AGY_EN_ARTIFACT_OVERRUN")
+    measured["quality_warnings"] = warnings
+    if observation is not None:
+        observation.update(measured)
+    # Preserve all cues and timings. A valid bound SRT is not sync proof.
     return Asset(0, "en", "srt", contents, hashlib.sha256(contents).hexdigest(), count)
 
 

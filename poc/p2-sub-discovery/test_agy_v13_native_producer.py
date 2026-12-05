@@ -255,7 +255,7 @@ class NativeProducerTests(unittest.TestCase):
         p = proof()
         listing = dict(p.outcomes[0]["output"])
         listing["rows"] = [dict(listing["rows"][0],
-            release="Example.Film.2017.2160p.x264-OTHER.srt"), listing["rows"][1]]
+            release="Example.Film.2160p.x264-OTHER.srt"), listing["rows"][1]]
         p = replace(p, outcomes=(dict(p.outcomes[0], output=listing), *p.outcomes[1:]))
         with TemporaryDirectory() as temp:
             root = Path(temp)
@@ -268,6 +268,10 @@ class NativeProducerTests(unittest.TestCase):
             _write(run / "terminal.json", {"status": "SOURCE_REJECTED",
                    "reason": "AGY_EN_MEDIA_RELEASE_MISMATCH"})
             self.assertEqual(recover_comparison_rejected(run, MEDIA).cues, 125)
+            observation = json.loads((run / "evidence.json").read_text())["timeline_observation"]
+            self.assertIn("AGY_EN_MEDIA_RELEASE_MISMATCH", observation["quality_warnings"])
+            self.assertEqual((run / "download.bin").read_bytes(), p.download_bytes)
+            self.assertEqual(observation["sync"], "UNVERIFIED")
             execute = mock.Mock(side_effect=AssertionError("no second provider"))
             producer = NativeBrowserProducer(profile=root, probe=execute, execute=execute)
             self.assertEqual(producer(BrowserRequest(MEDIA), root), p)
