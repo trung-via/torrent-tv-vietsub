@@ -1,9 +1,9 @@
 {
   "schema": "TTV-LAPTOP-HOSTOPS-OPERATION-V1",
-  "operation": "owner-ef-r03-readonly",
-  "category": "diagnostics",
+  "operation": "owner-thai-son-demo",
+  "category": "owner-maintenance",
   "risk": "ROUTINE",
-  "script_path": "hostops/laptop-ops/operations/owner-ef-r03-readonly.ps1",
-  "script_sha256": "dff621b2c1cb8c2d8b54309a6b3062e04bf7e6008cdc9d9b36aa2286784813d0",
+  "script_path": "hostops/laptop-ops/operations/owner-thai-son-demo.ps1",
+  "script_sha256": "0bcaf612bd0ae9a12633ba73f8979b41048aa8f426fe27a53589b217787c6dd5",
   "arguments": []
 }
