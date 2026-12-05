@@ -581,10 +581,10 @@ for ($i=0; $i -lt $waitSeconds; $i++) {
                 $v = Get-Content -LiteralPath $file -Raw | ConvertFrom-Json
                 if ($v.schema -ceq 'TTV-ODYSSEY-STAGE-V1' -and $v.nonce -ceq $nonce -and $v.reason -cmatch '^[A-Z0-9_]{3,90}$') {
                     Write-Output ('HOSTOPS_ODYSSEY_STAGE=' + $v.reason)
-                    if($receipt.operation -ceq 'owner-flow3-attempt-readonly' -and $v.reason -ceq 'W_AF6_COMPLETE'){
-                        foreach($lane in @('g1','g2')){
-                            if(!$v.PSObject.Properties[$lane] -or [string]$v.$lane -cnotmatch '^[0-9X]{1,10}(_[0-9X]{1,10}){23}$'){throw 'AF6_METRIC_INVALID'}
-                            Write-Output ('AF6_'+$lane.ToUpperInvariant()+'='+[string]$v.$lane)
+                    if($receipt.operation -ceq 'owner-flow3-attempt-readonly' -and $v.reason -ceq 'W_AF8_COMPLETE'){
+                        foreach($lane in @('metrics','binding')){
+                            if(!$v.PSObject.Properties[$lane] -or [string]$v.$lane -cnotmatch '^[0-9X]{1,10}(_[0-9X]{1,10}){23}$'){throw 'AF8_METRIC_INVALID'}
+                            Write-Output ('AF8_'+$lane.ToUpperInvariant()+'='+[string]$v.$lane)
                         }
                     }
                 }
