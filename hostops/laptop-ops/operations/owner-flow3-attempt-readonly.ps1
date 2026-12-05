@@ -53,50 +53,43 @@ def main():
     job=root/"subtitle-trials"/".native-v13"/fp
     if job.is_symlink():return "W_NATIVE_UNBOUND"
     if flag(job/"verified.json")!=1 or flag(job/"provider.started.json")!=1 or flag(job/"agy-stdout.jsonl")!=1:return "W_AF6_G1_UNBOUND"
-    def summarize(run,expected):
-        if timing(run/"cli-timing.json","cli_ms")!=expected:raise ValueError()
-        p=run/"agy-stdout.jsonl"
-        if p.is_symlink() or not p.is_file() or not 0<p.stat().st_size<=16*1024*1024:raise ValueError()
-        tools=("list_pages","select_page","navigate_page","take_snapshot","click","fill","press_key","wait_for","evaluate_script")
-        counts=[0]*len(tools)
-        records=bad=errs=stamps=total=maxout=unknown=0
-        for line in p.read_text(encoding="utf-8-sig",errors="strict").splitlines():
-            if not line.strip():continue
-            try:q=json.loads(line)
-            except ValueError:bad+=1;continue
-            if not isinstance(q,dict):bad+=1;continue
-            records+=1
-            step=q.get("step_update")
-            step=step if isinstance(step,dict) else {}
-            info=step.get("tool_info")
-            info=info if isinstance(info,dict) else {}
-            if any(any(k in d for k in ("timestamp","created_at","createdAt","time","elapsed_ms","duration_ms")) for d in (q,step,info)):stamps+=1
-            if step.get("tool_name")!="call_mcp_tool" or not ("output" in info or "error" in info):continue
-            params=info.get("parameters")
-            params=params if isinstance(params,dict) else {}
-            n=params.get("ToolName")
-            if n not in tools:unknown+=1;continue
-            counts[tools.index(n)]+=1
-            if info.get("error"):errs+=1
-            v=info.get("output","")
-            size=len((v if isinstance(v,str) else json.dumps(v,ensure_ascii=False,separators=(",",":"))).encode("utf-8"))
-            total+=size;maxout=max(maxout,size)
-        phases=[timing(run/"cli-timing.json",k) for k in ("pre_cli_ms","cli_ms","parse_ms","artifact_observation_ms","learning_ms","owner_handoff_ms","total_observed_ms")]
-        prompt=run/"prompt.txt"
-        pb=prompt.stat().st_size if exists(prompt) else 0
-        return "_".join(map(str,[records,bad,errs,stamps,total,maxout,unknown,pb,*counts,*phases]))
-    return "W_AF6_COMPLETE|"+summarize(job,"160813")+"|"+summarize(g2,"126254")
+    from urllib.parse import urlsplit
+    p=job/"agy-stdout.jsonl"
+    if timing(job/"cli-timing.json","cli_ms")!="160813" or p.is_symlink() or not 0<p.stat().st_size<=16*1024*1024:return "W_AF7_UNBOUND"
+    names={"list_pages":"L","select_page":"S","navigate_page":"N","evaluate_script":"E","take_snapshot":"T","click":"C","fill":"F","press_key":"K","wait_for":"W"}
+    seq=[];errors=[];nav=[];urls=[]
+    for line in p.read_text(encoding="utf-8-sig").splitlines():
+        if not line.strip():continue
+        q=json.loads(line);step=q.get("step_update") or {};info=step.get("tool_info") or {}
+        if step.get("tool_name")!="call_mcp_tool" or not ("output" in info or "error" in info):continue
+        params=info.get("parameters") or {};name=params.get("ToolName")
+        if name not in names:return "W_AF7_UNKNOWN_TOOL"
+        err=info.get("error") or step.get("error")
+        seq.append(names[name]+("X" if err else ""))
+        if err:
+            msg=str(err).lower()
+            category=next((label for label,pattern in (("ARG",r"pageid|page id|required argument|invalid argument|invalid params"),("DIALOG",r"dialog is open|dialog"),("PERM",r"permission|denied"),("TIME",r"timed? ?out|timeout"),("JS",r"javascript|referenceerror|typeerror|syntaxerror|evaluation failed"),("NAV",r"navigation|net::err"),("TAB",r"no page|target closed|not selected|no tab"),("ACCESS",r"captcha|403|access blocked")) if re.search(pattern,msg)),"OTHER")
+            errors.append(names[name]+str(len(seq))+category)
+        if name=="navigate_page":
+            args=params
+            for key in ("Arguments","arguments","ToolArguments","toolArguments","Args","args","Parameters","parameters"):
+                v=params.get(key)
+                if isinstance(v,str):
+                    try:v=json.loads(v)
+                    except ValueError:continue
+                if isinstance(v,dict):args=v;break
+            url=args.get("url")
+            if not isinstance(url,str):nav.append("U");continue
+            if url not in urls:urls.append(url)
+            nav.append(str(urls.index(url)+1))
+    if len(seq)!=11 or len(errors)!=1 or len(nav)!=4:return "W_AF7_TRACE_DRIFT"
+    return "W_AF7_"+''.join(seq)+"_ERR"+''.join(errors)+"_NAV"+''.join(nav)
 try:print(main())
 except Exception:print("W_READ_UNAVAILABLE")
 '@
 $lines=@(& py -3 -I -B -c $py $root $spool 2>$null)
 $code='W_READ_UNAVAILABLE'
+if($LASTEXITCODE -eq 0 -and $lines.Count -eq 1 -and [string]$lines[0] -cmatch '^W_[A-Z0-9_]{3,86}$'){$code=[string]$lines[0]}
 $doc=@{schema='TTV-ODYSSEY-STAGE-V1';nonce=$rq.nonce;reason=$code}
-if($LASTEXITCODE -eq 0 -and $lines.Count -eq 1){
-    $parts=([string]$lines[0]).Split('|')
-    if($parts.Count -eq 3 -and $parts[0] -ceq 'W_AF6_COMPLETE' -and $parts[1] -cmatch '^[0-9X]{1,10}(_[0-9X]{1,10}){23}$' -and $parts[2] -cmatch '^[0-9X]{1,10}(_[0-9X]{1,10}){23}$'){
-        $code=$parts[0];$doc.reason=$code;$doc.g1=$parts[1];$doc.g2=$parts[2]
-    }elseif($parts.Count -eq 1 -and $parts[0] -cmatch '^W_[A-Z0-9_]{3,86}$'){$code=$parts[0];$doc.reason=$code}
-}
 [IO.File]::WriteAllText((Join-Path $spool ('Receipts\odyssey-stage-'+$rq.nonce+'.json')),($doc|ConvertTo-Json -Compress),[Text.UTF8Encoding]::new($false))
 Write-Output $code
