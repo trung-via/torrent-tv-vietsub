@@ -140,8 +140,8 @@ class AutomaticLean120Worker:
 
         The fingerprint stays unchanged, so old completed/uncertain work is
         never treated as an unrelated job eligible for a second provider call.
-        A committed first batch identifies its original window layout. A
-        pre-commit inflight marker leaves the prior plan unknown: HOLD it.
+        A committed first batch or retained result identifies its window
+        layout. An inflight marker without a result remains unknown: HOLD it.
         """
         session = ProgressiveSubtitleSession(
             source.source_bytes, source.fmt, source.media_key,
@@ -158,9 +158,19 @@ class AutomaticLean120Worker:
         if first.is_symlink() or inflight.is_symlink():
             raise ValueError("AUTO_LEAN120_WINDOW_PLAN_UNVERIFIED")
         if not first.exists():
+            ready = folder / "result-0001.json"
+            if ready.is_symlink():
+                raise ValueError("AUTO_LEAN120_WINDOW_PLAN_UNVERIFIED")
             if inflight.exists():
-                raise ValueError("AUTO_LEAN120_WINDOW_PLAN_UNCERTAIN")
-            return session
+                if not ready.is_file():
+                    raise ValueError("AUTO_LEAN120_WINDOW_PLAN_UNCERTAIN")
+                # The retained result identifies the original 50/120 window.
+                # Its full schema, job, ids and digest are checked before commit.
+                first = ready
+            elif ready.exists():
+                raise ValueError("AUTO_LEAN120_WINDOW_PLAN_UNVERIFIED")
+            else:
+                return session
         try:
             if not first.is_file() or first.stat().st_size > 256 * 1024:
                 raise ValueError("INVALID")
@@ -202,10 +212,6 @@ class AutomaticLean120Worker:
         # in-flight marker or potentially billable call.
         for window in session.windows:
             _prompt(window, self.glossary)
-        if self.runner is None:
-            # Account/config/CI gate MUST run before a new in-flight marker is
-            # recorded, even for the first window of a new source.
-            preflight_provider(selected_profile)
         digest = _job_fingerprint(source, selected_profile, self.glossary)
         if self.job_fingerprint(source) != digest:
             raise ValueError("AUTO_LEAN120_PROFILE_STATE_CHANGED")
@@ -266,6 +272,10 @@ class AutomaticLean120Worker:
                 return translations
             if inflight.exists():
                 raise ValueError("AUTO_LEAN120_UNCERTAIN_BATCH_MANUAL_RECONCILE")
+            # Check the provider only for new work, before claiming any effect.
+            # Durable checkpoints and retained results never need a live CLI.
+            if self.runner is None:
+                preflight_provider(selected_profile)
             _write_new_synced(inflight, _json_bytes({
                 "schema": "TTV-P2-INFLIGHT-V1", "job": digest, "version": version}))
             translations = provider(window)
@@ -314,14 +324,9 @@ class AutomaticLean120Worker:
                     # deleting its in-flight marker is fully recoverable.
                     inflight.unlink(missing_ok=True)
                 else:
-                    if version == 1:
-                        # Keep existing first-window recovery and pilot semantics.
-                        if inflight.exists():
-                            raise ValueError("AUTO_LEAN120_UNCERTAIN_BATCH_MANUAL_RECONCILE")
-                        _write_new_synced(inflight, _json_bytes({
-                            "schema": "TTV-P2-INFLIGHT-V1", "job": digest, "version": version}))
-                        translations = provider(window)
-                    elif pool is None:
+                    if version == 1 or pool is None:
+                        # First window stays serial, but uses the same durable
+                        # result-before-checkpoint path as all later windows.
                         translations = translated_result(window)
                     else:
                         if version not in futures:

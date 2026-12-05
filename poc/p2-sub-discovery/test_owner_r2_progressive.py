@@ -339,6 +339,30 @@ class R2RollingTests(unittest.TestCase):
         self.assertEqual(decode_latest_test_only(reconnected)["version"], 2)
         self.assertEqual(len(self.provider.calls), 2)
 
+    def test_g1_recycles_old_subscriber_without_voice_lane(self):
+        self.run_worker(max_new_windows=1)
+        feeds = [self.activate(f"{n:032x}") for n in range(1, 10)]
+        self.assertFalse(self.p4.refresh_for(feeds[0].session_id))
+        self.assertTrue(self.p4.refresh_for(feeds[-1].session_id))
+        self.run_worker()
+        self.assertEqual(decode_latest_test_only(feeds[-1])["version"], 2)
+        self.assertEqual(len(self.provider.calls), 2)
+
+    def test_g1_recycles_old_registry_entry_without_voice_lane(self):
+        self.activate("1" * 32)
+        receipt = self.registry._rolling.pop(MEDIA_KEY)
+        # Seed the bounded in-memory registry with retired media keys.
+        for n in range(16):
+            key = "media." + f"{n:064x}"
+            self.registry._rolling[key] = replace(receipt, media_key=key, feeds=[])
+        fresh = self.activate("2" * 32)
+        self.assertEqual(len(self.registry._rolling), 16)
+        self.assertIn(MEDIA_KEY, self.registry._rolling)
+        self.assertTrue(self.p4.refresh_for(fresh.session_id))
+        self.assertEqual(len(self.provider.calls), 0)
+        self.run_worker(max_new_windows=1)
+        self.assertEqual(decode_latest_test_only(fresh)["version"], 1)
+
     def test_p4_read_refuses_off_after_previous_successful_activation(self):
         self.run_worker(max_new_windows=1)
         feed = self.activate("f" * 32)

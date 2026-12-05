@@ -357,8 +357,8 @@ class R2OwnerProgressiveRegistry(P3OwnerReadyRegistry):
             with self._lock:
                 if media_key not in self._rolling:
                     if len(self._rolling) >= 16:
-                        if self._voiceover_lane is None:
-                            raise P3ReadyRejected("P4_ROLLING_REGISTRY_FULL")
+                        # Only old in-memory delivery state is evicted.
+                        # The current verified media and all disk checkpoints stay.
                         del self._rolling[next(iter(self._rolling))]
                     self._rolling[media_key] = _RollingReceipt(
                         media, current.tv_session_id, fingerprint, media_key,
@@ -486,8 +486,7 @@ class R2OwnerProgressiveRegistry(P3OwnerReadyRegistry):
             receipt = self._rolling.get(key)
             if (receipt is None or receipt.tv_session != tv_session_id):
                 if receipt is None and len(self._rolling) >= 16:
-                    if self._voiceover_lane is None:
-                        raise P3ReadyRejected("P4_ROLLING_REGISTRY_FULL")
+                    # Same bound for G1 with or without optional narration.
                     del self._rolling[next(iter(self._rolling))]
                 receipt = _RollingReceipt(
                     media, tv_session_id, source_fingerprint, key,
@@ -559,8 +558,8 @@ class R2OwnerProgressiveRegistry(P3OwnerReadyRegistry):
                 if live is not receipt:
                     raise P3ReadyRejected("P4_ROLLING_SUBSCRIBER_CHANGED")
                 if len(live.feeds) >= 8:
-                    if self._voiceover_lane is None:
-                        raise P3ReadyRejected("P4_ROLLING_SUBSCRIBER_CHANGED")
+                    # A new authenticated subscription replaces the oldest
+                    # in-memory subscription even when narration is disabled.
                     live.feeds.pop(0)
                 if live.latest is not None:
                     feed.publish(live.latest)
@@ -592,12 +591,9 @@ class R2OwnerProgressiveRegistry(P3OwnerReadyRegistry):
             validate_current()
 
         def refresh() -> None:
-            if self._voiceover_lane is not None:
-                validate_current()
-            else:
-                current = self._current(receipt.media, receipt.tv_session, receipt.fingerprint)
-                if p4_key_from_verified_current(receipt.media, current) != media_key:
-                    raise P3ReadyRejected("P4_ROLLING_NATIVE_MEDIA_KEY_CHANGED")
+            # Evicted subscribers must not read stale revisions, regardless
+            # of whether the optional voice lane is configured.
+            validate_current()
             self._file(receipt.source_root, receipt.source_file,
                        sha=receipt.source_sha256, cues=receipt.source_cues)
             self._restore_current_checkpoint(media_key)

@@ -31,7 +31,12 @@ from owner_selected_file_resolver import _one_basename
 from owner_torrserver_readonly import OwnerTorrServerReadError
 from owner_torrserver_ffp_tracks import TorrServerProbeBlocked, _read_local_ffp
 from translator_gateway import preflight_antigravity, _validated_antigravity_alias
-from owner_g2_support import run_observed_cli, close_completed_browser
+from agy_owner_warm_session import WarmSessionError
+from owner_g2_support import (
+    run_observed_cli, close_completed_browser,
+    _ensure_browser_listener as _shared_ensure_browser_listener,
+    _session_settings as _shared_session_settings,
+)
 
 SITE = {"opensubtitles.org", "www.opensubtitles.org"}
 TOOLS = ("list_pages", "select_page", "navigate_page", "take_snapshot",
@@ -248,97 +253,17 @@ def _load_settings(path):
 
 
 def _session_settings(run, home):
-    """BT26 session-local config, never edit global settings or permissions."""
-    primary = home / ".gemini/antigravity-cli/settings.json"
-    shared = home / ".gemini/config/config.json"
-    global_mcp = home / ".gemini/config/mcp_config.json"
-    config = _load_settings(primary)
-    other = _load_settings(shared)
-    servers = _load_settings(global_mcp).get("mcpServers", {})
-    if not isinstance(servers, dict) or "ttv-browser" in servers:
-        _hold("GLOBAL_MCP_CONFLICT")
-    if not isinstance(config, dict) or not isinstance(other, dict):
-        _hold("CONFIG_INVALID")
-    relative = re.compile(r"(?:read_file|write_file)\(\.git[/\\]aios[/\\]?\)")
-    # Shared AI Commerce rules belong to AGY's own config loader. Do not
-    # reject a Torrent TV session merely because a relative rule exists.
-    # Preserve the shared config byte-for-byte and let the CLI report errors.
-    permissions = config.setdefault("permissions", {})
-    if not isinstance(permissions, dict):
-        _hold("CONFIG_INVALID")
-    # Keep unfamiliar/absolute/glob rules unchanged. The CLI owns rule
-    # parsing and enforcement; no guessed syntax error is a Torrent TV HOLD.
-    restricted_browser = False
-    for key in ("allow", "deny", "ask"):
-        rules = permissions.setdefault(key, [])
-        if not isinstance(rules, list):
-            _hold("CONFIG_INVALID")
-        for i, rule in enumerate(rules):
-            if not isinstance(rule, str):
-                continue
-            if key != "allow" and (rule.startswith("mcp(ttv-browser") or rule == "mcp(*)"):
-                restricted_browser = True
-            if relative.fullmatch(rule):
-                rules[i] = rule.split("(")[0] + "(" + (run / ".git/aios").as_posix() + ")"
-    # Respect existing deny/ask rules; do not add competing allow entries
-    # for this browser if the owner already configured a restriction.
-    if not restricted_browser:
-        for tool in TOOLS:
-            grant = "mcp(ttv-browser/" + tool + ")"
-            if grant not in permissions["allow"]:
-                permissions["allow"].append(grant)
-    config.pop("agentMode", None)
-    agents = run / ".agents"
-    agents.mkdir()
-    _write(agents / "mcp_config.json", {"mcpServers": {"ttv-browser": {
-        "command": "cmd.exe", "args": ["/d", "/c", "npx", "-y",
-        "chrome-devtools-mcp@1.14.0", "--browser-url=http://127.0.0.1:9555",
-        "--no-usage-statistics"]}}})
-    override = run / "session-settings.json"
-    _write(override, config)
-    return override
+    try:
+        return _shared_session_settings(run, home, browser_port=9555)
+    except WarmSessionError as exc:
+        _hold(str(exc).removeprefix("G2_NATIVE_"))
 
 
 def _ensure_browser_listener(ps, profile):
-    """BT26 recovery: start only the enrolled profile if it is absent.
-
-    Never kill a process, reset a profile, change ports, or touch 9444. Run
-    only inside the native acquisition request, not Owner startup.
-    """
-    env = dict(os.environ, TTV_NATIVE_PROFILE=str(profile))
-    cmd = r"""
-$ErrorActionPreference='Stop'
-$profile=$env:TTV_NATIVE_PROFILE
-function Listeners { @(Get-NetTCPConnection -State Listen -ErrorAction Stop | Where-Object {$_.LocalPort -eq 9555}) }
-$l=@(Listeners)
-if($l.Count -eq 0){
-  $roots=@(Get-CimInstance Win32_Process -Filter "Name='chrome.exe'" | Where-Object {
-    $_.CommandLine -and $_.CommandLine.IndexOf($profile,[StringComparison]::OrdinalIgnoreCase) -ge 0
-  })
-  if($roots.Count -ne 0){exit 4}
-  $chrome=Join-Path $env:ProgramFiles 'Google\Chrome\Application\chrome.exe'
-  if(-not (Test-Path -LiteralPath $profile -PathType Container) -or -not (Test-Path -LiteralPath $chrome -PathType Leaf)){exit 5}
-  Start-Process -FilePath $chrome -ArgumentList @('--user-data-dir="'+$profile+'"','--remote-debugging-port=9555','--remote-debugging-address=127.0.0.1','--no-first-run','--no-default-browser-check','--new-window','https://www.opensubtitles.org/')
-  for($i=0;$i -lt 30;$i++){
-    Start-Sleep -Milliseconds 500
-    $l=@(Listeners)
-    if($l.Count -gt 0){break}
-  }
-}
-$pids=@($l | Select-Object -ExpandProperty OwningProcess -Unique)
-if($pids.Count -ne 1 -or @($l|Where-Object {$_.LocalAddress -notin @('127.0.0.1','::1')}).Count){exit 2}
-$p=Get-CimInstance Win32_Process -Filter ("ProcessId="+$pids[0])
-if($p.Name -ne 'chrome.exe' -or !$p.CommandLine -or $p.CommandLine.IndexOf($profile,[StringComparison]::OrdinalIgnoreCase) -lt 0 -or $p.CommandLine -notmatch '(?:^|\s|")--remote-debugging-port=9555(?:\s|"|\z)'){exit 3}
-exit 0
-"""
     try:
-        code = subprocess.run([ps, "-NoProfile", "-NonInteractive", "-Command", cmd],
-                              env=env, capture_output=True, timeout=40).returncode
-    except (OSError, subprocess.TimeoutExpired):
-        _hold("BROWSER_START_UNVERIFIED")
-    if code:
-        _hold({4: "BROWSER_PROFILE_RUNNING_NO_LISTENER",
-               5: "BROWSER_PROFILE_OR_EXECUTABLE_MISSING"}.get(code, "BROWSER_IDENTITY"))
+        return _shared_ensure_browser_listener(ps, profile, browser_port=9555)
+    except WarmSessionError as exc:
+        _hold(str(exc).removeprefix("G2_NATIVE_"))
 
 
 def _verify_browser(ps, profile):

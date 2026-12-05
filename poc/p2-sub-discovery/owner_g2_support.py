@@ -9,17 +9,17 @@ import json
 import os
 from pathlib import Path
 import re
-import shutil
 import subprocess
 import time
-from typing import Mapping
 from agy_owner_warm_session import WarmSessionError
+from translator_gateway import (
+    _check_owner_account_settings, preflight_antigravity,
+    _validated_antigravity_alias,
+)
 
 TOOLS = ("list_pages", "select_page", "navigate_page", "take_snapshot",
          "click", "fill", "press_key", "wait_for", "evaluate_script")
 MAX_JSON = 16 * 1024 * 1024
-_MODEL_SLUG = re.compile(r"[a-z0-9][a-z0-9._-]{0,127}\Z")
-_THINKING_LEVELS = frozenset({"low", "medium", "high"})
 
 def _hold(code):
     raise WarmSessionError("G2_NATIVE_" + code)
@@ -284,63 +284,6 @@ def _session_settings(run, home, browser_port=9555):
     override = run / "session-settings.json"
     _write(override, config)
     return override
-
-def _check_owner_account_settings(home: Path) -> None:
-    """Reject key-backed/Cloud billing mode, without reading or logging tokens."""
-    settings = home / ".gemini" / "antigravity-cli" / "settings.json"
-    if settings.is_file():
-        try:
-            config = json.loads(settings.read_text(encoding="utf-8"))
-        except (OSError, UnicodeError, ValueError):
-            raise ValueError("AGY_ACCOUNT_SETTINGS_UNREADABLE") from None
-        if not isinstance(config, dict):
-            raise ValueError("AGY_ACCOUNT_SETTINGS_INVALID")
-        if config.get("modelProvider") == "gemini":
-            raise ValueError("AGY_ACCOUNT_REQUIRED_API_KEY_MODE_REFUSED")
-        auth = config.get("auth", {})
-        if isinstance(auth, dict) and auth.get("type") not in (None, "oauth-personal"):
-            raise ValueError("AGY_PERSONAL_ACCOUNT_MODE_REQUIRED")
-    app_config = home / ".gemini" / "config" / "config.json"
-    if app_config.is_file():
-        try:
-            app = json.loads(app_config.read_text(encoding="utf-8"))
-        except (OSError, UnicodeError, ValueError):
-            raise ValueError("AGY_APP_ACCOUNT_SETTINGS_UNREADABLE") from None
-        if not isinstance(app, dict):
-            raise ValueError("AGY_APP_ACCOUNT_SETTINGS_INVALID")
-        user_settings = app.get("userSettings", {})
-        if isinstance(user_settings, dict) and user_settings.get("enableAdc") is True:
-            raise ValueError("AGY_ACCOUNT_REQUIRED_ADC_MODE_REFUSED")
-
-def preflight_antigravity(*, executable: str = "agy",
-                          env: Mapping[str, str] | None = None) -> str:
-    """No model call; verify local CLI availability and owner-account mode."""
-    environment = dict(os.environ if env is None else env)
-    if environment.get("CI", "").lower() == "true" or (
-            environment.get("GITHUB_ACTIONS", "").lower() == "true"):
-        raise ValueError("AGY_LIVE_PROVIDER_FORBIDDEN_IN_CI")
-    home = environment.get("USERPROFILE") or environment.get("HOME")
-    if not home:
-        raise ValueError("AGY_OWNER_HOME_UNAVAILABLE")
-    _check_owner_account_settings(Path(home))
-    resolved = shutil.which(executable, path=environment.get("PATH"))
-    if not resolved:
-        raise ValueError("AGY_CLI_NOT_INSTALLED_FOR_OWNER")
-    return resolved
-
-def _validated_antigravity_alias(model: object, thinking_level: object) -> str:
-    """Require an explicit level-bearing CLI model alias, not an ignored knob.
-
-    This checks internal consistency only. The real CLI's advertised model
-    aliases still need a read-only Windows verification before a provider call.
-    """
-    if not isinstance(model, str) or not _MODEL_SLUG.fullmatch(model):
-        raise ValueError("AGY_MODEL_SLUG_INVALID")
-    if (not isinstance(thinking_level, str) or
-            thinking_level not in _THINKING_LEVELS or
-            not model.endswith("-" + thinking_level)):
-        raise ValueError("AGY_MODEL_THINKING_LEVEL_MISMATCH")
-    return model
 
 def _interactive_windows_session() -> bool:
     """Kernel-sourced Windows session ID, never trust a caller assertion.
