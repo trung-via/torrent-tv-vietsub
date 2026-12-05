@@ -43,87 +43,16 @@ def main():
     except (OSError,ValueError):doc={}
     stamps=doc.get("observed_ms",[])
     ok=(doc.get("schema")=="TTV-CLI-EVENT-OBSERVATION-V1" and doc.get("complete") is True and isinstance(stamps,list) and len(stamps)==len(raw) and all(type(v)is int and 0<=v<=10000000 for v in stamps) and stamps==sorted(stamps))
-    def stamp(i):return stamps[i] if ok and i is not None else "X"
-    def page_arg(params):
-        vals=[params]
-        for k in ("Arguments","arguments","ToolArguments","toolArguments","Args","args","Parameters","parameters"):
-            v=params.get(k)
-            if isinstance(v,str):
-                try:v=json.loads(v)
-                except ValueError:continue
-            if isinstance(v,dict):vals.append(v)
-        return next((v["pageId"] for v in vals if type(v.get("pageId"))is int and v["pageId"]>=0),None)
-    def source_page(output,host):
-        matches=[]
-        if not isinstance(output,str):return None
-        for line in output.splitlines():
-            row=re.match(r"^\s*(\d+):\s*(.*)$",line)
-            if not row:continue
-            urls=re.findall(r"https?://[^\s\]\)<>\"']+",row[2],re.I)
-            if len(urls)!=1:continue
-            try:
-                u=urlsplit(urls[0])
-                if u.scheme=="https" and u.hostname==host and not u.username and not u.password and u.port in (None,443):matches.append(int(row[1]))
-            except ValueError:continue
-        return matches[0] if len(matches)==1 else None
-    first=finalidx=None;outs=[];counts=[0]*6;bad=parsed=errs=0
-    pending=None;byid={};selected=None
-    lp=unique=reads=matched=haslabel=hasmag=both=unbound=wrongpage=nonstring=0
-    all_label=all_mag=all_both=argerr=0
-    sequence=[]
-    names=("list_pages","select_page","navigate_page","evaluate_script","take_snapshot")
-    for i,line in enumerate(raw):
-        try:q=json.loads(line)
-        except ValueError:bad+=1;continue
-        if not isinstance(q,dict):bad+=1;continue
-        parsed+=1
-        if q.get("event")=="result":finalidx=i
-        step=q.get("step_update")
-        if not isinstance(step,dict) or step.get("tool_name")!="call_mcp_tool":continue
-        if first is None:first=i
-        info=step.get("tool_info")
-        if not isinstance(info,dict):continue
-        key=None
-        for obj in (info,step,q):
-            for k in ("tool_call_id","toolCallId","step_id","stepId","call_id","callId"):
-                v=obj.get(k)
-                if type(v) in (str,int) and v!="":key=(k,str(v));break
-            if key is not None:break
-        params=info.get("parameters")
-        if isinstance(params,dict) and params.get("ToolName"):
-            pending=(params["ToolName"],next((params[k] for k in ("ServerName","Server","serverName","server") if k in params),None),page_arg(params))
-            if key is not None:byid[key]=pending
-        err=info.get("error") or step.get("error")
-        if "output" not in info and not err:continue
-        outs.append(i)
-        pair=byid.pop(key,None) if key is not None else pending
-        n=pair[0] if pair else None
-        counts[names.index(n) if n in names else 5]+=1
-        if err:
-            errs+=1
-            if re.search(r"pageid|page id|invalid arguments|invalid params|required argument",str(err),re.I):argerr+=1
-        output=info.get("output")
-        il=bool(label and isinstance(output,str) and label in " ".join(output.casefold().split()))
-        im=bool(magnet and isinstance(output,str) and magnet in output)
-        all_label+=il;all_mag+=im;all_both+=il and im
-        if pair and pair[1]=="ttv-browser":
-            sequence.append({"list_pages":"L","select_page":"S","navigate_page":"N","evaluate_script":"E","take_snapshot":"T"}.get(n,"O")+str(int(il))+str(int(im))+str(int(err is not None and bool(err)))+str(int(selected is not None and pair[2]==selected)))
-        else:sequence.append("U0000")
-        if not pair or pair[1]!="ttv-browser":unbound+=1
-        elif not err:
-            if n=="list_pages":
-                lp+=1
-                pages=[v for h in ("ext.to","www.ext.to") if (v:=source_page(output,h)) is not None]
-                selected=pages[0] if len(pages)==1 else None
-                unique+=selected is not None
-            elif n in ("take_snapshot","evaluate_script"):
-                reads+=1
-                if selected is None or pair[2]!=selected:wrongpage+=1
-                elif not isinstance(output,str) or not output.strip():nonstring+=1
-                else:
-                    matched+=1;haslabel+=il;hasmag+=im;both+=il and im
-        if pair==pending:pending=None
-    return "W_SPLIT_"+"_".join(sequence)
+    records=[q for line in raw if isinstance((q:=json.loads(line)),dict)]
+    if len(records)!=78 or not ok or not label or not magnet or f.get("request_id")!=rid:return "W_RECHECK_UNBOUND"
+    env={"re":re,"json":json,"urlsplit":urlsplit}
+    exec("def _page_argument(params):\n    \"\"\"AGY emits MCP args either as objects or JSON strings.\"\"\"\n    if not isinstance(params, dict):\n        return None\n    values = [params]\n    for key in (\"Arguments\", \"arguments\", \"ToolArguments\", \"toolArguments\", \"Args\", \"args\", \"Parameters\", \"parameters\"):\n        value = params.get(key)\n        if isinstance(value, str):\n            try:\n                value = json.loads(value)\n            except ValueError:\n                continue\n        if isinstance(value, dict):\n            values.append(value)\n    for value in values:\n        p = value.get(\"pageId\")\n        if type(p) is int and p >= 0:\n            return p\n    return None\ndef _source_page(output, host):\n    \"\"\"Native list_pages has optional label/title text before the URL.\"\"\"\n    if not isinstance(output, str):\n        return None\n    matches = []\n    for line in output.splitlines():\n        row = re.match(r\"^\\s*(\\d+):\\s*(.*)$\", line)\n        if not row:\n            continue\n        # Require exactly one HTTP(S) URL in the numbered row; a title\n        # containing a second URL is ambiguous, not additional evidence.\n        urls = re.findall(r\"https?://[^\\s\\]\\)<>\\\"']+\", row[2], re.I)\n        if len(urls) != 1:\n            continue\n        try:\n            u = urlsplit(urls[0])\n            if (u.scheme == \"https\" and u.hostname == host\n                    and not u.username and not u.password and u.port in (None, 443)):\n                matches.append(int(row[1]))\n        except ValueError:\n            continue\n    return matches[0] if len(matches) == 1 else None\n",env)
+    exec("def site_evidence(records, source_page, page_argument, selected_release=None, selected_magnet=None):\n    \"\"\"Observe a bound browser read; never authorize acquisition.\"\"\"\n    pending = None\n    by_id = {}\n    selected = None\n    bound_read = False\n    denial = re.compile(r\"access denied|403 forbidden|verify (?:you are|that you are) human|making sure you.re not a bot|anti.bot challenge|just a moment|captcha\",re.I)\n\n    def identity(event, step, info):\n        for obj in (info, step, event):\n            for key in (\"tool_call_id\",\"toolCallId\",\"step_id\",\"stepId\",\"call_id\",\"callId\"):\n                value = obj.get(key)\n                if type(value) in (str,int) and value != \"\":\n                    return key, str(value)\n        return None\n\n    def normalize(text):\n        return \" \".join(text.casefold().split())\n\n    label = normalize(selected_release) if isinstance(selected_release,str) else \"\"\n    for event in records:\n        step = event.get(\"step_update\")\n        if not isinstance(step,dict) or step.get(\"tool_name\") != \"call_mcp_tool\":\n            continue\n        info = step.get(\"tool_info\")\n        if not isinstance(info,dict):\n            continue\n        key = identity(event,step,info)\n        params = info.get(\"parameters\")\n        if isinstance(params,dict) and params.get(\"ToolName\"):\n            pending = (params[\"ToolName\"],next((params[k] for k in (\"ServerName\",\"Server\",\"serverName\",\"server\") if k in params),None),page_argument(params))\n            if key is not None:\n                by_id[key] = pending\n        if \"output\" not in info and not info.get(\"error\") and not step.get(\"error\"):\n            continue\n        pair = by_id.pop(key,None) if key is not None else pending\n        if pair and pair[1] == \"ttv-browser\" and not info.get(\"error\") and not step.get(\"error\"):\n            output = info.get(\"output\")\n            if pair[0] == \"list_pages\":\n                pages = [source_page(output,h) for h in (\"ext.to\",\"www.ext.to\")]\n                pages = [p for p in pages if p is not None]\n                selected = pages[0] if len(pages)==1 else None\n            elif pair[0] in (\"take_snapshot\",\"evaluate_script\") and selected is not None and pair[2] == selected and isinstance(output,str) and output.strip():\n                if denial.search(output):\n                    return \"ACCESS_BLOCKED\"\n                # The native CLI may return a DOM read via evaluate_script,\n                # rather than a snapshot. For that path require the model's\n                # selected release label in the actual bound read output.\n                if selected_magnet is not None:\n                    if label and label in normalize(output) and selected_magnet in output:\n                        bound_read = True\n                elif pair[0] == \"take_snapshot\" or (label and label in normalize(output)):\n                    bound_read = True\n        if pair == pending:\n            pending = None\n    return \"SITE_READ\" if bound_read else \"SITE_UNVERIFIED\"\n",env)
+    before=env["site_evidence"](records,env["_source_page"],env["_page_argument"],c["release"],magnet)
+    exec("def site_evidence(records, source_page, page_argument, selected_release=None, selected_magnet=None):\n    \"\"\"Observe a bound browser read; never authorize acquisition.\"\"\"\n    pending = None\n    by_id = {}\n    selected = None\n    bound_read = False\n    release_seen = magnet_seen = False\n    page_epoch = 0\n    denial = re.compile(r\"access denied|403 forbidden|verify (?:you are|that you are) human|making sure you.re not a bot|anti.bot challenge|just a moment|captcha\",re.I)\n\n    def identity(event, step, info):\n        for obj in (info, step, event):\n            for key in (\"tool_call_id\",\"toolCallId\",\"step_id\",\"stepId\",\"call_id\",\"callId\"):\n                value = obj.get(key)\n                if type(value) in (str,int) and value != \"\":\n                    return key, str(value)\n        return None\n\n    def normalize(text):\n        return \" \".join(text.casefold().split())\n\n    label = normalize(selected_release) if isinstance(selected_release,str) else \"\"\n    for event in records:\n        step = event.get(\"step_update\")\n        if not isinstance(step,dict) or step.get(\"tool_name\") != \"call_mcp_tool\":\n            continue\n        info = step.get(\"tool_info\")\n        if not isinstance(info,dict):\n            continue\n        key = identity(event,step,info)\n        params = info.get(\"parameters\")\n        if isinstance(params,dict) and params.get(\"ToolName\") and (key is None or key not in by_id):\n            name, server, page = params[\"ToolName\"], next((params[k] for k in (\"ServerName\",\"Server\",\"serverName\",\"server\") if k in params),None), page_argument(params)\n            # Keep separate reads in one page epoch, even if a response arrives late.\n            if server == \"ttv-browser\" and (name == \"navigate_page\" or\n                    (name == \"select_page\" and page != selected)):\n                release_seen = magnet_seen = False\n                page_epoch += 1\n            pending = (name,server,page,page_epoch)\n            if key is not None:\n                by_id[key] = pending\n        if \"output\" not in info and not info.get(\"error\") and not step.get(\"error\"):\n            continue\n        pair = by_id.pop(key,None) if key is not None else pending\n        if pair and pair[1] == \"ttv-browser\" and not info.get(\"error\") and not step.get(\"error\"):\n            output = info.get(\"output\")\n            if pair[0] == \"list_pages\":\n                pages = [source_page(output,h) for h in (\"ext.to\",\"www.ext.to\")]\n                pages = [p for p in pages if p is not None]\n                next_page = pages[0] if len(pages)==1 else None\n                if next_page != selected:\n                    release_seen = magnet_seen = False\n                    page_epoch += 1\n                selected = next_page\n            elif pair[0] == \"navigate_page\":\n                release_seen = magnet_seen = False\n                page_epoch += 1\n            elif pair[0] in (\"take_snapshot\",\"evaluate_script\") and selected is not None and pair[2] == selected and isinstance(output,str) and output.strip():\n                if denial.search(output):\n                    return \"ACCESS_BLOCKED\"\n                # Preserve exact label/link evidence, but accept separate\n                # successful reads within the same bound page/navigation.\n                if selected_magnet is not None:\n                    if pair[3] == page_epoch:\n                        release_seen = release_seen or bool(label and label in normalize(output))\n                        magnet_seen = magnet_seen or bool(selected_magnet and selected_magnet in output)\n                        if release_seen and magnet_seen:\n                            bound_read = True\n                elif pair[0] == \"take_snapshot\" or (label and label in normalize(output)):\n                    bound_read = True\n        if pair == pending:\n            pending = None\n    return \"SITE_READ\" if bound_read else \"SITE_UNVERIFIED\"\n",env)
+    after=env["site_evidence"](records,env["_source_page"],env["_page_argument"],c["release"],magnet)
+    return "W_RECHECK_"+before+"_"+after
+
 try:print(main())
 except Exception:print("W_READ_UNAVAILABLE")
 '@
