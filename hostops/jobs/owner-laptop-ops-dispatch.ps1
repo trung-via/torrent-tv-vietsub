@@ -1062,6 +1062,26 @@ for ($i=0; $i -lt $waitSeconds; $i++) {
         Write-Output ('AVD07_REASON='+$v.reason)
         Write-Output ('AVD07_ARTIFACTS_REF_PROFILE_DEMO='+[int][bool]$v.reference+[int][bool]$v.profile+[int][bool]$v.demo)
     }
+    if ($receipt.operation -ceq 'owner-embedded-live-readonly' -and $receipt.result -ceq 'SUCCESS') {
+        $file=Join-Path $outbox ('embedded-live-'+$nonce+'.json')
+        $item=Get-Item -LiteralPath $file -Force
+        if($item.Length -gt 2048 -or ($item.Attributes -band [IO.FileAttributes]::ReparsePoint)){throw 'EMBEDDED_READ_RECEIPT_INVALID'}
+        $v=Get-Content -LiteralPath $file -Raw|ConvertFrom-Json
+        if($v.nonce -cne $nonce){throw 'EMBEDDED_READ_NONCE'}
+        $enums=@{
+          scope=@('UNVERIFIED','NO_UNIQUE_MANUAL_EVENT','MULTIPLE_MANUAL_EVENTS','UNIQUE_RECENT_MANUAL','PARTIAL_READ','READ_ERROR')
+          event=@('NONE','PENDING','REVIEW','BLOCKED','DONE');retry=@('NONE','EMBEDDED','PREPROVIDER','CLAIMED')
+          mode=@('NONE','EMBEDDED','AUTO_OR_OTHER')
+          p4=@('NONE','OTHER','ACTIVATE_OK','P4_ASSUMED_SOURCE_MISSING','P3_READY_NO_CURRENT_ACCEPTED_SOURCE','P4_PROGRESSIVE_FEED_BIND_FAILED','P4_ROLLING_CURRENT_TV_UNAVAILABLE','P4_ROLLING_TV_SESSION_CHANGED','P3_READY_CURRENT_MEDIA_OR_CONSENT_CHANGED','UNCLASSIFIED')
+          layout=@('UNVERIFIED','SINGLE','MULTI');cache=@('UNVERIFIED','METADATA_OK')
+          header=@('UNKNOWN','COLD','WARM');tail=@('UNKNOWN','COLD','WARM')
+        }
+        foreach($k in $enums.Keys){if($v.$k -cnotin $enums[$k]){throw 'EMBEDDED_READ_ENUM'};Write-Output ('EMBEDDED_'+$k.ToUpperInvariant()+'='+$v.$k)}
+        foreach($k in @('en','index','segments','vi_committed','pieces','complete','claims','dispatches','search_markers')){
+          if($v.$k -isnot [ValueType] -or [long]$v.$k -lt -1 -or [long]$v.$k -gt 10000000){throw 'EMBEDDED_READ_COUNT'}
+          Write-Output ('EMBEDDED_'+$k.ToUpperInvariant()+'='+[long]$v.$k)
+        }
+    }
     if ($receipt.operation -ceq 'owner-avd07-p2-idle-readout' -and $receipt.result -ceq 'SUCCESS') {
         $v=Get-Content -LiteralPath (Join-Path $outbox ('avd07-p2-idle-'+$nonce+'.json')) -Raw|ConvertFrom-Json
         if($v.nonce -cne $nonce){throw 'AVD07_IDLE_RECEIPT_INVALID'}
