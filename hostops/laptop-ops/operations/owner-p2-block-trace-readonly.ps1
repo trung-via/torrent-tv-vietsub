@@ -129,13 +129,32 @@ try:
     if candidates:
         term=max(candidates,key=lambda p:p.stat().st_mtime)
         q=json.loads(term.read_text('utf-8-sig'))
+        # Recover exact literal _hold codes generated at runtime, not raw text.
+        for f in ('agy_v13_native_producer.py','agy_v13_browser_evidence.py','agy_opensubtitles_acquisition.py'):
+            tree=ast.parse((app/'poc/p2-sub-discovery'/f).read_text('utf-8-sig'))
+            for node in ast.walk(tree):
+                if isinstance(node,ast.Call) and isinstance(node.func,ast.Name) and node.func.id=='_hold' and node.args and isinstance(node.args[0],ast.Constant) and isinstance(node.args[0].value,str) and re.fullmatch(r'[A-Z0-9_]{3,65}',node.args[0].value):
+                    known.add('AGY_EN_NATIVE_'+node.args[0].value)
         v=q.get('reason')
-        if isinstance(v,str) and (v in known or (v.startswith('AGY_EN_') and re.fullmatch(r'AGY_EN_[A-Z0-9_]{3,65}',v) and v in (app/'poc/p2-sub-discovery/agy_v13_native_producer.py').read_text('utf-8-sig'))):
-            out['exception_code']=v
-        elif v is None and out['exception_code']=='NOT_OBSERVED':
-            out['exception_code']='TERMINAL_REASON_EMPTY'
-        if out['fault_site']=='NOT_OBSERVED':
-            out['fault_site']='agy_native_terminal'
+        out['exception_code']=v if isinstance(v,str) and v in known else 'TERMINAL_REASON_EMPTY' if v is None else 'TERMINAL_REASON_UNCLASSIFIED'
+        status=q.get('status')
+        if status in ('PRE_PROVIDER_BLOCKED','ACCESS_BLOCKED','NO_SOURCE','SOURCE_REJECTED','RESULT_UNKNOWN_REVIEW_REQUIRED'):
+            out['reason']=status
+        typ=q.get('error_type')
+        out['exception_type']=typ if typ in ('ValueError','OSError','RuntimeError','FileNotFoundError','TimeoutError','SubtitleApiError') else 'OTHER'
+    else:
+        out['exception_code']='TERMINAL_MISSING'
+    # Compact evidence flags: CLI completed timing, stdout, stderr, fresh binary,
+    # evidence, verified receipt, pending marker; no raw output or paths.
+    def has(name):
+        p=job/name
+        return int(p.is_file() and not p.is_symlink() and p.stat().st_size>0)
+    timing=job/'cli-timing.json'
+    c='U'
+    if timing.is_file() and not timing.is_symlink() and 0<timing.stat().st_size<=4096:
+        t=json.loads(timing.read_text('utf-8-sig'))
+        c='Y' if 'cli_ms' in t else 'N' if 'cli_incomplete_observed_ms' in t else 'U'
+    out['fault_site']='CLI_'+c+'_STDOUT'+str(has('agy-stdout.jsonl'))+'_STDERR'+str(has('agy-stderr.txt'))+'_BIN'+str(has('download.bin'))+'_EVID'+str(has('evidence.json'))+'_VER'+str(has('verified.json'))+'_PEND'+str(int((job.parent/'browser.pending').is_file()))
 
 except Exception:
     out['scope']='LOCAL_READ_ERROR'
