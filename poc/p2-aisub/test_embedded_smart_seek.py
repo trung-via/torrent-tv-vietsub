@@ -121,6 +121,7 @@ class EmbeddedSmartSeekTests(unittest.TestCase):
     def test_segment_membership_survives_earlier_insert_and_provider_resume(self):
         from owner_embedded_smart_seek import (
             EmbeddedIndex, prepare_segments, read_segments, aggregate_segments,
+            translate_segments,
         )
         from automatic_lean120_worker import AutomaticLean120Worker
         from test_automatic_lean120_worker import FakeAntigravity, PROFILE
@@ -145,8 +146,9 @@ class EmbeddedSmartSeekTests(unittest.TestCase):
             seg, = prepare_segments(root, first, worker)
             self.assertEqual(seg.ordinals, tuple(range(100,120)))
             self.assertIsNone(aggregate_segments(root, first, worker))
-            worker.run(seg.handoff)
-            early = aggregate_segments(root, first, worker)
+            revisions = []
+            early = translate_segments(root, first, worker, on_aggregate=revisions.append)
+            self.assertEqual(revisions, [early])
             self.assertEqual(early.ordinals, seg.ordinals)
             self.assertFalse(early.index_complete)
             save_capture(root, final)
@@ -155,10 +157,12 @@ class EmbeddedSmartSeekTests(unittest.TestCase):
             self.assertEqual(plans[0], seg)
             self.assertEqual(plans, read_segments(root, final, worker))
             self.assertEqual(plans, prepare_segments(root, final, worker))
-            for p in plans:
-                worker.run(p.handoff)
-            self.assertEqual(sum(map(len, provider.calls)), 145)
+            full = translate_segments(root, final, worker, on_aggregate=revisions.append)
+            self.assertEqual([len(ids) for ids in provider.calls], [20,120,5])
+            self.assertEqual([len(a.ordinals) for a in revisions], [20,140,145])
             calls = list(provider.calls)
+            self.assertEqual(translate_segments(root, final, worker), full)
+            self.assertEqual(provider.calls, calls)
             with patch.object(worker, "run", side_effect=AssertionError("no provider")):
                 latest = aggregate_segments(root, final, worker)
                 self.assertEqual(latest.ordinals, tuple(range(145)))

@@ -151,7 +151,8 @@ class AutomaticLean120Worker:
     def job_fingerprint(self, source: AssumedEnglishSubtitle) -> str:
         return _job_fingerprint(source, self.profile_for_source(source), self.glossary)
 
-    def progressive_session(self, source: AssumedEnglishSubtitle
+    def progressive_session(self, source: AssumedEnglishSubtitle, *,
+                            embedded_continuation: bool = False
                             ) -> ProgressiveSubtitleSession:
         """Use the configured layout for new jobs, preserve 20/50/120 layouts.
 
@@ -164,7 +165,8 @@ class AutomaticLean120Worker:
                 source.source_bytes, source.fmt, source.media_key,
                 first_window_cues=limit)
 
-        session = plan(self.first_window_cues)
+        initial_limit = None if embedded_continuation else self.first_window_cues
+        session = plan(initial_limit)
         folder = self.state_root / self.job_fingerprint(source)
         first = folder / "batch-0001.json"
         inflight = folder / "batch-0001.inflight"
@@ -202,16 +204,33 @@ class AutomaticLean120Worker:
         if ids == session.windows[0].ids:
             return session
         for limit in (20, 50, None):
-            if limit == self.first_window_cues:
+            if limit == initial_limit:
                 continue
             prior = plan(limit)
             if ids == prior.windows[0].ids:
                 return prior
         raise ValueError("AUTO_LEAN120_WINDOW_PLAN_UNVERIFIED")
 
+    def run_embedded_segment(self, handoff: AssumedEnglishSubtitle, *,
+                             continuation: bool,
+                             on_revision: Callable[[SubtitleRevision], object] | None = None
+                             ) -> SubtitleRevision:
+        """Existing worker, separate segment job; no ordinary-prefix callback.
+
+        The first embedded segment is already limited to 20 cues by its
+        durable plan. Subsequent segments use the ordinary 120/char budget.
+        R2's normal per-film callback must not publish segment-local SRTs.
+        """
+        if type(continuation) is not bool:
+            raise ValueError("AUTO_LEAN120_EMBEDDED_LAYOUT_INVALID")
+        return AutomaticLean120Worker.run(
+            self, handoff, on_revision=on_revision,
+            embedded_continuation=continuation)
+
     def run(self, handoff: AssumedEnglishSubtitle, *,
             on_revision: Callable[[SubtitleRevision], object] | None = None,
-            max_new_windows: int | None = None
+            max_new_windows: int | None = None,
+            embedded_continuation: bool = False
             ) -> SubtitleRevision:
         # Explicit first-window-only pilot mode; default behavior still
         # completes the entire film. Rerunning this pilot never advances
@@ -229,7 +248,8 @@ class AutomaticLean120Worker:
             source.cue_count != handoff.cue_count):
             raise ValueError("AUTO_LEAN120_SOURCE_CHANGED")
         selected_profile = self.profile_for_source(source)
-        session = self.progressive_session(source)
+        session = self.progressive_session(source,
+            embedded_continuation=embedded_continuation)
         # Validate ALL windows and the configured glossary BEFORE any on-disk
         # in-flight marker or potentially billable call.
         for window in session.windows:

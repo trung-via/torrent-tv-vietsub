@@ -745,6 +745,32 @@ def aggregate_segments(root, saved, worker):
                              hashlib.sha256(payload).hexdigest(), payload)
 
 
+def translate_segments(root, saved, worker, *, on_aggregate=None):
+    """Run only the existing checkpointed worker on committed EN segments.
+
+    This candidate helper is not an Owner lifecycle entry point. Caller
+    owns the already-authorized request; no acquisition/provider fallback.
+    """
+    from owner_r2_progressive_registry import R2OwnerProgressiveRegistry
+    if on_aggregate is not None and not callable(on_aggregate):
+        raise SmartSeekUnavailable("SMART_SEEK_AGGREGATE_CALLBACK_INVALID")
+    plans = prepare_segments(root, saved, worker)
+    for seg in plans:
+        if worker.job_fingerprint(seg.handoff) != seg.job:
+            raise SmartSeekUnavailable("SMART_SEEK_SEGMENT_JOB_CHANGED")
+        prior = R2OwnerProgressiveRegistry._committed_revision(worker, seg.handoff)
+        if prior is not None and prior.complete:
+            continue
+
+        def publish(_revision):
+            if on_aggregate is not None:
+                on_aggregate(aggregate_segments(root, saved, worker))
+
+        worker.run_embedded_segment(seg.handoff, continuation=seg.number > 1,
+                                    on_revision=publish)
+    return aggregate_segments(root, saved, worker)
+
+
 def selected_capture(config, media, selected, *, private_root=None, prior=None):
     """Entry seam for Owner: caller already authenticated the selected film.
     No global state, no title enumeration, no /ffp or FFmpeg.
