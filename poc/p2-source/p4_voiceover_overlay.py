@@ -282,6 +282,136 @@ def patch_activity(text: str) -> str:
                 "seeker.take()?.let { p4ResetVoiceOnSeek(it); engine.seekTo(it) }")
     return text
 
+# Final composed helper retains the existing atomic G1 digest registry and rollback.
+_EMBEDDED_CACHE_RULES = [
+  [
+    "ctx: Context, bytes: ByteArray, r: PlayRequest, i: Int, expectedMediaKey: String,\n    ): Boolean {",
+    "ctx: Context, bytes: ByteArray, r: PlayRequest, i: Int, expectedMediaKey: String,\n        embeddedSource: String? = null,\n    ): Boolean {"
+  ],
+  [
+    "return saveVerifiedBytes(ctx, bytes, r, i, automatic = true)",
+    "return saveVerifiedBytes(ctx, bytes, r, i, automatic = true, embeddedSource = embeddedSource)"
+  ],
+  [
+    "        val oldBytes: ByteArray?,\n    )",
+    "        val oldBytes: ByteArray?,\n        val oldEmbeddedSource: String? = null,\n    )"
+  ],
+  [
+    "return AutomaticBefore(key, oldSha, oldExt, oldBytes)",
+    "val oldSource = p.getString(\"embedded.$key\", null)\n        if (oldSource != null && !digestRx.matches(oldSource)) return null\n        return AutomaticBefore(key, oldSha, oldExt, oldBytes, oldSource)"
+  ],
+  [
+    "ctx: Context, before: AutomaticBefore, expectedNewBytes: ByteArray,\n    ): Boolean {",
+    "ctx: Context, before: AutomaticBefore, expectedNewBytes: ByteArray,\n        expectedEmbeddedSource: String? = null,\n    ): Boolean {"
+  ],
+  [
+    "p.getString(\"ext.${before.mediaKey}\", null) != newDigest.ext) {",
+    "p.getString(\"ext.${before.mediaKey}\", null) != newDigest.ext ||\n            p.getString(\"embedded.${before.mediaKey}\", null) != expectedEmbeddedSource) {"
+  ],
+  [
+    "        return edit.commit()\n    }\n\n    private fun mediaKeyFromSnapshot",
+    "        if (before.oldEmbeddedSource == null || before.oldSha == null)\n            edit.remove(\"embedded.${before.mediaKey}\")\n        else edit.putString(\"embedded.${before.mediaKey}\", before.oldEmbeddedSource)\n        return edit.commit()\n    }\n\n    private fun mediaKeyFromSnapshot"
+  ],
+  [
+    "ctx: Context, bytes: ByteArray, r: PlayRequest, i: Int, automatic: Boolean,\n    ): Boolean {",
+    "ctx: Context, bytes: ByteArray, r: PlayRequest, i: Int, automatic: Boolean,\n        embeddedSource: String? = null,\n    ): Boolean {"
+  ],
+  [
+    "        if (!automatic) edit.remove(\"ai.$k\")\n        if (!edit.commit()) {",
+    "        if (!automatic) edit.remove(\"ai.$k\")\n        if (embeddedSource != null) {\n            if (!automatic || v.ext != \"srt\" || !digestRx.matches(embeddedSource)) {\n                if (created) target.delete()\n                return false\n            }\n            edit.putString(\"embedded.$k\", embeddedSource)\n        } else edit.remove(\"embedded.$k\")\n        if (!edit.commit()) {"
+  ],
+  [
+    "    fun hasSaved(ctx: Context, r: PlayRequest?, i: Int): Boolean {",
+    "    /** Exact validated cached bytes and ON choice bind a read-only Embedded reattach. */\n    @Synchronized internal fun savedEmbeddedSource(\n        ctx: Context, r: PlayRequest?, i: Int, bytes: ByteArray,\n    ): String? {\n        val k = mediaKey(r, i) ?: return null\n        if (automaticChoice(ctx, r, i) != \"ON\") return null\n        val p = prefs(ctx)\n        if (p.getString(\"sha.$k\", null) != sha(bytes) || p.getString(\"ext.$k\", null) != \"srt\") return null\n        return p.getString(\"embedded.$k\", null)?.takeIf { digestRx.matches(it) }\n    }\n\n    fun hasSaved(ctx: Context, r: PlayRequest?, i: Int): Boolean {"
+  ],
+  [
+    "!p.edit().remove(\"sha.$k\").remove(\"ext.$k\").remove(\"selection.$k\").commit()",
+    "!p.edit().remove(\"sha.$k\").remove(\"ext.$k\").remove(\"selection.$k\").remove(\"embedded.$k\").commit()"
+  ]
+]
+_EMBEDDED_ACTIVITY_RULES = [
+  [
+    "        p4OverlayState = P4OverlayState(r, idx, engine, \"saved-local\", timeline)",
+    "        val embeddedSource = P1ProductionSubtitles.savedEmbeddedSource(applicationContext, r, idx, saved.first)\n        p4OverlayState = P4OverlayState(r, idx, engine, embeddedSource ?: \"saved-local\", timeline,\n            coverage = if (embeddedSource != null) \"embedded_index\" else \"prefix\")"
+  ],
+  [
+    "        android.util.Log.i(\"TorrentTV-Vietsub\", \"P4_TV_SAVED_OVERLAY_RESTORED\")",
+    "        android.util.Log.i(\"TorrentTV-Vietsub\", \"P4_TV_SAVED_OVERLAY_RESTORED\")\n        if (embeddedSource != null && P3SelectedMediaPublisher.enabled(applicationContext)) {\n            // Reuse the existing bounded activation tick; no new viewer-tap or acquisition.\n            p3ActivationAttempts = 0\n            handler.removeCallbacks(p3ActivationTick)\n            handler.postDelayed(p3ActivationTick, 3_000L)\n        }"
+  ],
+  [
+    "    private fun beginP4Activation() {",
+    "    private fun beginP4Activation(expectedEmbeddedSource: String? = null) {"
+  ],
+  [
+    "                val started = same && startP4LanSession(",
+    "                val sourceStillMatches = expectedEmbeddedSource == null ||\n                    (result.sourceSha256 == expectedEmbeddedSource &&\n                     P1ProductionSubtitles.automaticChoice(applicationContext, r, idx) == \"ON\")\n                val started = same && sourceStillMatches && startP4LanSession("
+  ],
+  [
+    "                            before != null && P1ProductionSubtitles.importAutomaticBytes(\n                                applicationContext, bytes, r, idx, nowKey)",
+    "                            before != null && P1ProductionSubtitles.importAutomaticBytes(\n                                applicationContext, bytes, r, idx, nowKey,\n                                if (offer.coverage == \"embedded_index\") offer.sourceSha256 else null)"
+  ],
+  [
+    "                                        applicationContext, before, bytes)",
+    "                                        applicationContext, before, bytes,\n                                        if (offer.coverage == \"embedded_index\") offer.sourceSha256 else null)"
+  ],
+  [
+    "    private var p3ActivationAttempts = 0",
+    "    private fun restoredEmbeddedSource(): String? {\n        val state = p4OverlayState ?: return null\n        if (state.coverage != \"embedded_index\" || state.appliedSessionId != null ||\n            !::session.isInitialized || session.request !== state.request || index() != state.itemIndex ||\n            engine !== state.playbackEngine || engine !is VlcEngine ||\n            P1ProductionSubtitles.automaticChoice(applicationContext, state.request, state.itemIndex) != \"ON\") return null\n        return state.sourceSha256\n    }\n\n    private var p3ActivationAttempts = 0"
+  ],
+  [
+    "            if (!P3SelectedMediaPublisher.viewerRequested(\n                    applicationContext, playing, index(), engine is VlcEngine)) return",
+    "            val explicit = P3SelectedMediaPublisher.viewerRequested(\n                    applicationContext, playing, index(), engine is VlcEngine)\n            val restored = if (explicit) null else restoredEmbeddedSource()\n            if (!explicit && (restored == null || !P3SelectedMediaPublisher.enabled(applicationContext))) return"
+  ],
+  [
+    "                if (p3ActivationAttempts > 0) {",
+    "                if (explicit && p3ActivationAttempts > 0) {"
+  ],
+  [
+    "                p3ActivationAttempts++\n                beginP4Activation()",
+    "                p3ActivationAttempts++\n                beginP4Activation(expectedEmbeddedSource = restored)"
+  ],
+  [
+    "            return \"Tắt Vietsub AI · Sẵn sàng (${p4ReadyCount}/${p4ReadyTotal})\"",
+    "            return if (p4OverlayState?.coverage == \"embedded_index\")\n                \"Tắt Vietsub AI · Chỉ mục (${p4ReadyCount}/${p4ReadyTotal})\"\n            else \"Tắt Vietsub AI · Sẵn sàng (${p4ReadyCount}/${p4ReadyTotal})\""
+  ],
+  [
+    "        return \"Tắt Vietsub AI · Đang chờ bản dịch\"",
+    "        if (restoredEmbeddedSource() != null) return \"Tắt Vietsub AI · Bản dịch đã lưu (một phần)\"\n        return \"Tắt Vietsub AI · Đang chờ bản dịch\""
+  ],
+  [
+    "        p4VoiceMode = \"SUBS\"\n        handler.post(p4VoiceTick)",
+    "        p4VoiceController?.setEmbeddedIndex(restoredEmbeddedSource() == sourceSha256)\n        p4VoiceMode = \"SUBS\"\n        handler.post(p4VoiceTick)"
+  ],
+  [
+    "        if (p4LanScope != null) stopP4LanSession()\n        if (current != null) {",
+    "        if (p4LanScope != null) stopP4LanSession()\n        else if (restoredEmbeddedSource() != null) {\n            P1ProductionSubtitles.setAutomaticOptIn(applicationContext, current, index(), false)\n            clearP4Overlay()\n        }\n        if (current != null) {"
+  ],
+  [
+    "        add(if (p4LanScope != null || p4ActivationInFlight ||\n                (::session.isInitialized &&",
+    "        add(if (p4LanScope != null || p4ActivationInFlight || restoredEmbeddedSource() != null ||\n                (::session.isInitialized &&"
+  ],
+  [
+    "            if (p4LanScope != null || p4ActivationInFlight || waiting) {",
+    "            if (p4LanScope != null || p4ActivationInFlight || waiting || restoredEmbeddedSource() != null) {"
+  ],
+  [
+    "                                    \"Vietsub AI đã sẵn sàng\", false)",
+    "                                    if (offer.coverage == \"embedded_index\") \"Đã có Vietsub AI theo dữ liệu phim\"\n                                    else \"Vietsub AI đã sẵn sàng\", false)"
+  ]
+]
+
+def patch_embedded_cache(text: str) -> str:
+    for old, new in _EMBEDDED_CACHE_RULES:
+        text = once(text, old, new)
+    return text
+
+
+def patch_embedded_activity(text: str) -> str:
+    for old, new in _EMBEDDED_ACTIVITY_RULES:
+        text = once(text, old, new)
+    return text
+
+
 def patch_vlc(text: str) -> str:
     # The upstream VLC engine remains untouched by narration.
     return text
@@ -290,7 +420,9 @@ def apply(root: Path) -> None:
     package = root / "android/app/src/main/java/com/spacesarmat/omp/player"
     activity, vlc = package / "PlayerActivity.kt", package / "VlcEngine.kt"
     # Prepare all changes before writing any composed source.
-    patched = [(activity, patch_activity(activity.read_text(encoding="utf-8"))),
+    g1 = package / "P1ProductionSubtitles.kt"
+    patched = [(activity, patch_embedded_activity(patch_activity(activity.read_text(encoding="utf-8")))),
+               (g1, patch_embedded_cache(g1.read_text(encoding="utf-8"))),
                (vlc, patch_vlc(vlc.read_text(encoding="utf-8")))]
     native = Path(__file__).resolve().parents[1] / "p4-auto-sub"
     for name in NATIVE:
