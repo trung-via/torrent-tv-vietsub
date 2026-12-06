@@ -67,7 +67,7 @@ class AuthenticatedProgressiveSource:
     source_sha256: str
     subscribe: Callable[[SessionRevisionFeed], None]
     refresh: Callable[[], None] | None = None
-    validate_voice: Callable[[], None] | None = None
+    validate_voice: Callable[..., None] | None = None
 
 
 def derive_session_secret(device_secret: bytes, session_id: str,
@@ -190,7 +190,7 @@ class PairedActivation:
         self.__feeds: dict[str, SessionRevisionFeed] = {}
         self.__voice_nonces: dict[tuple[str, str], float] = {}
         self.__refreshers: dict[str, Callable[[], None]] = {}
-        self.__voice_refreshers: dict[str, Callable[[], None]] = {}
+        self.__voice_refreshers: dict[str, Callable[..., None]] = {}
         self.__last_used: dict[str, float] = {}
         self.__seen: dict[str,float] = {}
         self.__lock = Lock()
@@ -361,7 +361,7 @@ class PairedActivation:
         if (not isinstance(session_id, str)
                 or not SESSION_RX.fullmatch(session_id)
                 or not isinstance(scope, str)
-                or not re.fullmatch(r"(manifest:[0-9]{1,6}(?::[0-9]{1,12})?|audio:[0-9a-f]{64})", scope)
+                or not re.fullmatch(r"(manifest:[0-9]{1,6}(?::[0-9]{1,12}(?::[A-Za-z0-9_-]{1,64})?)?|audio:[0-9a-f]{64})", scope)
                 or not isinstance(nonce, str)
                 or not NONCE_RX.fullmatch(nonce)
                 or not isinstance(signature, str)
@@ -434,16 +434,21 @@ class PairedActivation:
         except Exception:
             return False
 
-    def validate_voice_for(self, session_id: str) -> bool:
+    def validate_voice_for(self, session_id: str, *, voice_id: str | None = None,
+                           at_ms: int | None = None) -> bool:
         """Check live scope, not every P2 checkpoint for each WAV."""
         with self.__lock:
             if session_id not in self.__feeds:
                 return False
-            check = self.__voice_refreshers.get(session_id) or self.__refreshers.get(session_id)
+            voice_check = self.__voice_refreshers.get(session_id)
+            check = voice_check or self.__refreshers.get(session_id)
         if check is None:
             return False
         try:
-            check()
+            if voice_id is not None and voice_check is not None:
+                check(voice_id=voice_id, at_ms=at_ms)
+            else:
+                check()
             with self.__lock:
                 return session_id in self.__feeds
         except Exception:
@@ -523,6 +528,8 @@ def make_paired_handler(
             feed = controller.feed_for(sid)
             if feed is None:
                 self.send_error(404); return
+            voice_id = None
+            at_ms = None
             if is_manifest:
                 raw_cursor = self.headers.get("X-P4-After-Cue", "0")
                 if (not re.fullmatch(r"(0|[1-9][0-9]{0,5})", raw_cursor)
@@ -538,6 +545,11 @@ def make_paired_handler(
                 scope = "manifest:" + raw_cursor
                 if at_ms is not None:
                     scope += ":" + raw_position
+                voice_id = self.headers.get("X-P4-Voice-Id")
+                if voice_id is not None:
+                    if at_ms is None or not re.fullmatch(r"[A-Za-z0-9_-]{1,64}", voice_id):
+                        self.send_error(400); return
+                    scope += ":" + voice_id
             else:
                 tts_key = parts[3]
                 if not re.fullmatch(r"[0-9a-f]{64}", tts_key):
@@ -547,14 +559,16 @@ def make_paired_handler(
                     sid, self.headers.get("X-P4-Nonce"),
                     self.headers.get("X-P4-Authorization"), scope):
                 self.send_error(401); return
-            if not controller.validate_voice_for(sid):
+            if voice_id is not None and voice_id not in voiceover_lane.voice_ids:
+                self.send_error(404); return
+            if not controller.validate_voice_for(sid, voice_id=voice_id, at_ms=at_ms):
                 report("P4_VOICE_CURRENT_SOURCE_HOLD")
                 self.send_error(403); return
             try:
                 if is_manifest:
                     payload = voiceover_lane.manifest(
                         feed, signer=controller.sign_voiceover, after_cue=after_cue,
-                        at_ms=at_ms)
+                        at_ms=at_ms, voice_id=voice_id)
                     has_offers = bool(json.loads(payload)["offers"])
                     if not has_offers:
                         self.send_response(204)

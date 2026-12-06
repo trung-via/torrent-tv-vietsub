@@ -14,6 +14,8 @@ import javax.crypto.spec.SecretKeySpec
 internal object P4VoiceoverLanClient {
     private val SESSION = Regex("[A-Za-z0-9_-]{16,80}")
     private val SHA = Regex("[0-9a-f]{64}")
+    internal const val MAI_ANH = "mai_anh_v3turbo_385_int8_cpu8_avd1"
+    internal const val HA_MY = "duyen_ha_my_v3turbo_385_int8_cpu8_avd1_ba9a7cb7"
     private const val MAX_JSON = 160_000
     private const val MAX_WAV = 3_000_000
     internal data class Page(val offers: List<P4VoiceoverOffer>, val more: Boolean)
@@ -24,7 +26,7 @@ internal object P4VoiceoverLanClient {
     private fun fetch(
         host: String, port: Int, sid: String, secret: ByteArray, pin: String,
         scope: String, path: String, accept: String, cap: Int, cursor: Int? = null,
-        atMs: Long? = null,
+        atMs: Long? = null, voiceId: String? = null,
     ): Pair<Int, ByteArray> {
         if (Looper.myLooper() == Looper.getMainLooper())
             throw IllegalStateException("P4_VOICE_MAIN_THREAD_FORBIDDEN")
@@ -51,6 +53,7 @@ internal object P4VoiceoverLanClient {
             if (cursor != null)
                 conn.setRequestProperty("X-P4-After-Cue", cursor.toString())
             if (atMs != null) conn.setRequestProperty("X-P4-At-Ms", atMs.toString())
+            if (voiceId != null) conn.setRequestProperty("X-P4-Voice-Id", voiceId)
             val code = conn.responseCode
             if (code == 204) return 204 to ByteArray(0)
             if (code == 401 || code == 403) throw P4LanAuthorizationRejected()
@@ -78,13 +81,14 @@ internal object P4VoiceoverLanClient {
 
     internal fun listCues(
         host: String, port: Int, sid: String, secret: ByteArray,
-        pin: String, afterCue: Int, atMs: Long,
+        pin: String, afterCue: Int, atMs: Long, voiceId: String = MAI_ANH,
     ): Page {
         if (afterCue !in 0..100_000) throw IllegalArgumentException("P4_VOICE_CURSOR_INVALID")
         require(atMs in 0L..999_999_999_999L) { "P4_VOICE_POSITION_INVALID" }
+        require(voiceId in setOf(MAI_ANH, HA_MY)) { "P4_VOICE_SELECTION_INVALID" }
         val (code, body) = fetch(
-            host, port, sid, secret, pin, "manifest:$afterCue:$atMs",
-            "/voice/$sid", "application/json", MAX_JSON, afterCue, atMs)
+            host, port, sid, secret, pin, "manifest:$afterCue:$atMs:$voiceId",
+            "/voice/$sid", "application/json", MAX_JSON, afterCue, atMs, voiceId)
         if (code == 204) return Page(emptyList(), false)
         val root = JSONObject(String(body, Charsets.UTF_8))
         if (root.keys().asSequence().toSet() != setOf(
@@ -114,7 +118,7 @@ internal object P4VoiceoverLanClient {
                 o.getInt("duration_ms"), o.getString("signature"))
             if (cue.sessionId != sid || cue.mediaKey != root.getString("media_key") ||
                 cue.sourceSha256 != root.getString("source_sha256") ||
-                cue.cueNumber <= afterCue)
+                cue.cueNumber <= afterCue || cue.voiceId != voiceId)
                 throw IllegalArgumentException("P4_VOICE_CUE_IDENTITY_INVALID")
             cue // The caller must verify HMAC through P4VoiceoverReceiver.
         }

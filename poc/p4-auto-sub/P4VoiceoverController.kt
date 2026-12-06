@@ -27,6 +27,7 @@ internal class P4VoiceoverController(
     private var generation = 0
     private var closed = false
     private var mode = "SUBS"
+    private var voiceId = P4VoiceoverLanClient.MAI_ANH
     private var cursor = 0
     private var inflight = false
     private var lastFetchAt = 0L
@@ -38,15 +39,18 @@ internal class P4VoiceoverController(
     private var failedCueAttempts = 0
     internal val hasPreparedAudio: Boolean get() = player.hasAudio
 
-    internal fun setMode(next: String) {
+    internal fun setMode(next: String, voice: String = voiceId) {
         require(next in setOf("SUBS", "VOICE", "BOTH")) { "P4_VOICE_MODE_INVALID" }
-        if (closed || mode == next) return
+        require(voice in setOf(P4VoiceoverLanClient.MAI_ANH, P4VoiceoverLanClient.HA_MY))
+        if (closed || (mode == next && voiceId == voice)) return
+        val changedVoice = voiceId != voice
+        voiceId = voice
         mode = next
         generation++
         inflight = false
         // Switching OFF narration must cut audio immediately. The committed
         // WAV cache remains on the PC and can be rebound to this film later.
-        if (next == "SUBS") {
+        if (next == "SUBS" || changedVoice) {
             player.reset()
             receiver.resetForSeek(sid, mediaKey)
             cursor = 0
@@ -100,10 +104,11 @@ internal class P4VoiceoverController(
         inflight = true
         val token = generation
         val after = cursor
+        val requestedVoice = voiceId
         Thread {
             val page = try {
                 P4VoiceoverLanClient.listCues(host, port, sid, secret, certPin, after,
-                    positionMs.coerceAtLeast(0L))
+                    positionMs.coerceAtLeast(0L), requestedVoice)
             } catch (exc: Exception) {
                 main.post {
                     if (closed || generation != token) return@post
@@ -139,6 +144,7 @@ internal class P4VoiceoverController(
                     throw IllegalArgumentException("P4_VOICE_CUE_ORDER_INVALID")
                 }
                 receiver.verify(offer, sid, mediaKey)
+                require(offer.voiceId == voiceId) { "P4_VOICE_SELECTION_MISMATCH" }
                 previous = offer.cueNumber
                 // Relevance is evaluated against the current VLC clock, not
                 // the frozen seek/enable epoch. Never begin expired dialogue.

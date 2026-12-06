@@ -79,14 +79,14 @@ VOICE_FIELDS = """    private var p4VoiceController: P4VoiceoverController? = nu
         if (media != null) p4VoiceController?.seeked(scope.sessionId, media, targetMs)
     }
 
-    private fun setP4VoiceMode(next: String) {
+    private fun setP4VoiceMode(next: String, voice: String? = null) {
         if (next == "ORIGINAL") {
             cancelP3ViewerAndP4(if (::session.isInitialized) session.request else null)
             return
         }
         val controller = p4VoiceController ?: return
         p4VoiceMode = next
-        controller.setMode(next)
+        if (voice == null) controller.setMode(next) else controller.setMode(next, voice)
     }
 
     private fun cancelP3ViewerAndP4(current: PlayRequest?) {
@@ -104,8 +104,9 @@ START = """        p4LanScope = P4LanScope(host, port, sessionId, secret.clone()
 
 MENU = """        if (p4LanScope != null) {
             add("Chỉ Vietsub AI", "AD01.20") { setP4VoiceMode("SUBS") }
-            add("Thuyết minh Mai Anh", "AD01.21") { setP4VoiceMode("VOICE") }
+            add("Thuyết minh Mai Anh", "AD01.21") { setP4VoiceMode("VOICE", P4VoiceoverLanClient.MAI_ANH) }
             add("Vietsub AI + thuyết minh", "AD01.22") { setP4VoiceMode("BOTH") }
+            add("Thuyết minh Duyên Hà My", "AD01.24") { setP4VoiceMode("VOICE", P4VoiceoverLanClient.HA_MY) }
             add("Chỉ âm gốc (tắt AI)", "AD01.23") { setP4VoiceMode("ORIGINAL") }
         }
 """

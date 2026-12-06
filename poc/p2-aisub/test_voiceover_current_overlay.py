@@ -34,6 +34,8 @@ class VoiceCurrentOverlayTests(unittest.TestCase):
         self.assertEqual(out.count("Vietsub AI đã sẵn sàng"), 1)
         self.assertNotIn("p4VoiceDuck", out)
         self.assertIn("Thuyết minh Mai Anh", out)
+        self.assertIn("Thuyết minh Duyên Hà My", out)
+        self.assertIn("P4VoiceoverLanClient.HA_MY", out)
         self.assertNotIn("Thuyết minh Ngọc Linh", out)
         self.assertIn("cancelP3ViewerAndP4(current)", out)
         self.assertEqual(out.count("P3SelectedMediaPublisher.cancelViewer("), 1)

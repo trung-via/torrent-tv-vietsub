@@ -21,7 +21,7 @@ from paired_activation import (
 )
 from voiceover_audio_lane import VoiceoverAudioLane
 from voiceover_audio_store import VoiceoverWavStore
-from voiceover_revision import plan_voiceover
+from voiceover_revision import plan_voiceover, HA_MY_VOICE_ID
 from voiceover_signed_offer import SignedVoiceoverOffer, PairedVoiceoverReceiver
 from voiceover_vieneu import DEFAULT_VOICE_CACHE_ID
 
@@ -97,6 +97,29 @@ class PairedAudioLaneTests(unittest.TestCase):
         handler.wfile = BytesIO()
         handler.do_GET()
         return responses[-1], dict(fields), handler.wfile.getvalue()
+
+    def test_voice_choice_is_signed_and_cache_isolated(self):
+        lane = VoiceoverAudioLane(store=self.store, voice_ids=(DEFAULT_VOICE_CACHE_ID, HA_MY_VOICE_ID))
+        lane.on_audio_ready(self.revision, self.cue, self.receipt)
+        other = plan_voiceover(self.revision, voice_id=HA_MY_VOICE_ID).new_cues[0]
+        self.assertNotEqual(other.tts_key, self.cue.tts_key)
+        receipt, _ = self.store.synthesize(other, [[0.2] * 1440])
+        lane.on_audio_ready(self.revision, other, receipt, voice_id=HA_MY_VOICE_ID)
+        url = "/p4/voice/" + self.sid
+        for i, voice in enumerate((DEFAULT_VOICE_CACHE_ID, HA_MY_VOICE_ID, DEFAULT_VOICE_CACHE_ID)):
+            headers = self._auth(f"manifest:0:0:{voice}", str(i+1)*32)
+            headers.update({"X-P4-At-Ms": "0", "X-P4-Voice-Id": voice})
+            code, _, data = self._get(url, headers, lane=lane)
+            self.assertEqual(code, 200)
+            offers = json.loads(data)["offers"]
+            self.assertEqual([o["voice_id"] for o in offers], [voice])
+            self.assertEqual(offers[0]["tts_key"], other.tts_key if voice == HA_MY_VOICE_ID else self.cue.tts_key)
+        tampered = self._auth(f"manifest:0:0:{DEFAULT_VOICE_CACHE_ID}", "4"*32)
+        tampered.update({"X-P4-At-Ms": "0", "X-P4-Voice-Id": HA_MY_VOICE_ID})
+        self.assertEqual(self._get(url, tampered, lane=lane)[0], 401)
+        code, _, data = self._get(url, self._auth("manifest:0", "5"*32), lane=lane)
+        self.assertEqual(code, 200)
+        self.assertEqual(json.loads(data)["offers"][0]["voice_id"], DEFAULT_VOICE_CACHE_ID)
 
     def test_manifest_and_actual_wav_have_exact_paired_scope(self):
         url = "/p4/voice/" + self.sid

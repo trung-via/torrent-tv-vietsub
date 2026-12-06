@@ -31,6 +31,8 @@ class TranslationRevision(Protocol):
 _VOICE = re.compile(r"[a-zA-Z0-9_-]{1,64}\Z")
 # Profile binds the grouping/timing policy as well as voice/model precision.
 ADAPTIVE_VOICE_ID = "mai_anh_v3turbo_385_int8_cpu8_avd1"
+HA_MY_VOICE_ID = "duyen_ha_my_v3turbo_385_int8_cpu8_avd1_ba9a7cb7"
+ADAPTIVE_VOICE_IDS = frozenset((ADAPTIVE_VOICE_ID, HA_MY_VOICE_ID))
 
 
 @dataclass(frozen=True)
@@ -106,13 +108,13 @@ def _narration_units(revision: TranslationRevision, cues: tuple[Cue, ...],
         first = cues[i]
         # A partial revision ending on an open continuation can be extended
         # on the next committed revision. Never change an already sent unit.
-        if (voice_id == ADAPTIVE_VOICE_ID and i == len(cues) - 1
+        if (voice_id in ADAPTIVE_VOICE_IDS and i == len(cues) - 1
                 and revision.translated_count < revision.total_count
                 and _plain_continuation(first)
                 and first.text.rstrip().endswith(",")):
             break
         group = (first,)
-        if (voice_id == ADAPTIVE_VOICE_ID and i + 1 < len(cues)
+        if (voice_id in ADAPTIVE_VOICE_IDS and i + 1 < len(cues)
                 and _can_join(first, cues[i + 1])):
             group = (first, cues[i + 1])
         if len(group) == 1:
