@@ -7,6 +7,7 @@ on:
       - 'poc/p2-aisub/**'
       - 'poc/p2-sub-discovery/**'
       - 'poc/p3-vietsub-trigger/**'
+      - 'poc/p4-auto-sub/P4Voiceover*.kt'
       - '.github/workflows/tv-p2-aisub-ci.yml'
 
 permissions:
@@ -37,3 +38,10 @@ jobs:
         run: |
           set -euo pipefail
           python3 -m unittest -v test_agy_opensubtitles_acquisition test_agy_v13_browser_evidence test_agy_v13_native_producer test_owner_r2_progressive test_owner_session_bridge test_voiceover_owner_wiring
+
+      - name: Verify native voice timeline and phrase policy offline
+        shell: bash
+        run: |
+          set -euo pipefail
+          kotlinc poc/p4-auto-sub/P4VoiceoverTimeline.kt poc/p4-auto-sub/P4VoiceoverTimelineSmoke.kt -include-runtime -d "$RUNNER_TEMP/p4-voice-timing.jar"
+          java -jar "$RUNNER_TEMP/p4-voice-timing.jar"

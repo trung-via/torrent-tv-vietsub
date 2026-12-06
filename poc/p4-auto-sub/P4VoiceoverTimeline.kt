@@ -39,6 +39,74 @@ internal object P4VoiceoverTimeline {
         return (durationMs.toDouble() / available.toDouble()).coerceIn(1.0, 1.25).toFloat()
     }
 
+    // One unambiguous interior quiet interval, not a word/speaker alignment.
+    // Work in 20ms PCM blocks; no waveform deletion or inserted silence.
+    data class QuietWindow(val fromFrame: Int, val untilFrame: Int)
+
+    fun quietWindow(wav: ByteArray): QuietWindow? {
+        // Caller has verified canonical 48kHz mono PCM16 WAV.
+        if (wav.size < 44 + 48_000 * 2 * 2) return null
+        val frames = (wav.size - 44) / 2
+        val block = 960
+        val peaks = IntArray(frames / block)
+        for (i in peaks.indices) {
+            var peak = 0
+            for (j in 0 until block) {
+                val at = 44 + (i * block + j) * 2
+                val value = ((wav[at].toInt() and 255) or
+                    (wav[at + 1].toInt() shl 8)).toShort().toInt()
+                peak = maxOf(peak, kotlin.math.abs(value))
+            }
+            peaks[i] = peak
+        }
+        val maximum = peaks.maxOrNull() ?: return null
+        if (maximum < 1024) return null
+        val threshold = minOf(450, maxOf(64, maximum / 50))
+        var found: QuietWindow? = null
+        var i = 0
+        while (i < peaks.size) {
+            if (peaks[i] > threshold) { i++; continue }
+            val start = i
+            while (i < peaks.size && peaks[i] <= threshold) i++
+            // 260ms quiet plus at least 500ms speech context on either side.
+            if (i - start < 13 || start < 25 || peaks.size - i < 25) continue
+            if (peaks.take(start).none { it > threshold * 4 } ||
+                peaks.drop(i).none { it > threshold * 4 }) continue
+            if (found != null) return null // ambiguous: retain whole-unit tempo
+            // Guard the edges, where a low-energy syllable may begin/end.
+            found = QuietWindow((start + 1) * block, (i - 1) * block)
+        }
+        return found
+    }
+
+    /** Prefer natural ending cadence when a measurable deficit warrants it.
+     * No extra rate change if the whole unit fits or no useful split exists.
+     */
+    fun firstPhraseRate(durationMs: Int, positionMs: Long, deadlineMs: Long,
+                        quiet: QuietWindow?): Float {
+        val uniform = adaptiveRate(durationMs, positionMs, deadlineMs)
+        if (quiet == null || uniform == 1.0f || uniform >= 1.21f) return uniform
+        val firstMs = (quiet.fromFrame + quiet.untilFrame) / 96.0
+        val remainingMs = durationMs - firstMs
+        val budget = deadlineMs - positionMs
+        if (firstMs <= 0 || remainingMs <= 0 || budget <= 0) return uniform
+        val firstBudget = budget - remainingMs
+        val early = if (firstBudget > 0) (firstMs / firstBudget)
+            .coerceIn(uniform.toDouble(), 1.25) else 1.25
+        val tailBudget = budget - firstMs / early
+        if (tailBudget <= 0) return uniform
+        val tailRate = (remainingMs / tailBudget).coerceAtLeast(1.0)
+        return if (early - tailRate >= 0.04) early.toFloat() else uniform
+    }
+
+    fun tailPhraseRate(frames: Int, head: Int, positionMs: Long, deadlineMs: Long,
+                       quiet: QuietWindow, current: Float): Float? {
+        if (head < quiet.fromFrame || head >= quiet.untilFrame || head >= frames) return null
+        val remaining = ((frames - head + 47) / 48).coerceAtLeast(1)
+        val rate = adaptiveRate(remaining, positionMs, deadlineMs)
+        return if (current - rate >= 0.04f) rate else null
+    }
+
     fun decision(
         positionMs: Long, startMs: Long,
         playing: Boolean, buffering: Boolean,

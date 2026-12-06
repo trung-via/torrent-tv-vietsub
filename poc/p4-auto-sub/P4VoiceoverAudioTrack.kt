@@ -22,8 +22,11 @@ internal class P4VoiceoverAudioTrack {
     internal class Prepared private constructor(
         val offer: P4VoiceoverOffer, private val player: AudioTrack,
         private val frames: Int,
+        private val quiet: P4VoiceoverTimeline.QuietWindow?,
     ) {
         private var running = false
+        private var appliedSpeed = 1.0f
+        private var phraseDeadline: Long? = null
         internal fun complete(): Boolean = player.playbackHeadPosition >= frames
         internal fun play() {
             if (!running) {
@@ -31,23 +34,56 @@ internal class P4VoiceoverAudioTrack {
                 running = true
             }
         }
-        /** Apply once, on the actual VLC-clock start; pause/resume retain rate. */
-        internal fun start(speed: Float) {
-            if (speed > 1.0f) {
-                if (Build.VERSION.SDK_INT >= 23) {
-                    try {
-                        player.playbackParams = PlaybackParams()
-                            .setSpeed(speed).setPitch(1.0f)
-                            .setAudioFallbackMode(PlaybackParams.AUDIO_FALLBACK_MODE_FAIL)
-                    } catch (_: Exception) {
-                        // Unsupported native stretching must not drop/mute speech.
-                        Log.w("TorrentTV-Vietsub", "P4_VOICE_ADAPTIVE_RATE_FALLBACK")
-                    }
-                } else {
-                    Log.w("TorrentTV-Vietsub", "P4_VOICE_ADAPTIVE_RATE_FALLBACK")
+        private fun applyRate(speed: Float): Boolean {
+            if (speed == appliedSpeed) return true
+            if (Build.VERSION.SDK_INT >= 23) {
+                try {
+                    player.playbackParams = PlaybackParams()
+                        .setSpeed(speed).setPitch(1.0f)
+                        .setAudioFallbackMode(PlaybackParams.AUDIO_FALLBACK_MODE_FAIL)
+                    appliedSpeed = speed
+                    return true
+                } catch (_: Exception) {
+                    // Unsupported stretching must not drop/mute speech.
                 }
             }
+            Log.w("TorrentTV-Vietsub", "P4_VOICE_ADAPTIVE_RATE_FALLBACK")
+            return false
+        }
+
+        /** Reuse the active AudioTrack; never cut/requeue the waveform. */
+        internal fun start(speed: Float, positionMs: Long, deadlineMs: Long?) {
+            val first = if (deadlineMs == null) speed else
+                P4VoiceoverTimeline.firstPhraseRate(offer.durationMs,
+                    positionMs, deadlineMs, quiet)
+            if (applyRate(first) && first > speed && quiet != null) {
+                phraseDeadline = deadlineMs
+            } else if (first > speed && appliedSpeed == 1.0f) {
+                applyRate(speed)
+            }
             play()
+            if (deadlineMs != null &&
+                positionMs + kotlin.math.ceil(offer.durationMs / appliedSpeed.toDouble()).toLong()
+                    > deadlineMs + 20L) {
+                Log.w("TorrentTV-Vietsub", "P4_VOICE_ADAPTIVE_TIMING_MISS")
+            }
+        }
+
+        /** Switch once only within the observed quiet interval on the PCM clock.
+         * If the main-thread tick misses it, finish at the existing safe rate.
+         * Pause/buffer never changes rate; a seek discards this Prepared object.
+         */
+        internal fun adaptPhrase(positionMs: Long) {
+            val deadline = phraseDeadline ?: return
+            val boundary = quiet ?: return
+            val head = player.playbackHeadPosition
+            if (head < boundary.fromFrame) return
+            phraseDeadline = null
+            val tail = P4VoiceoverTimeline.tailPhraseRate(
+                frames, head, positionMs, deadline, boundary, appliedSpeed) ?: return
+            if (applyRate(tail)) {
+                Log.i("TorrentTV-Vietsub", "P4_VOICE_ADAPTIVE_PHRASE_SWITCH")
+            }
         }
         internal fun pause() {
             if (running) {
@@ -102,7 +138,9 @@ internal class P4VoiceoverAudioTrack {
                         track.state != AudioTrack.STATE_INITIALIZED) {
                         throw IllegalStateException("P4_VOICE_AUDIO_TRACK_NOT_READY")
                     }
-                    return Prepared(offer, track, pcmLength / 2)
+                    val quiet = if (offer.voiceId == P4VoiceoverTimeline.ADAPTIVE_VOICE_ID)
+                        P4VoiceoverTimeline.quietWindow(wav) else null
+                    return Prepared(offer, track, pcmLength / 2, quiet)
                 } catch (exc: Exception) {
                     track.release()
                     throw exc
@@ -147,7 +185,10 @@ internal class P4VoiceoverAudioTrack {
                 active = null
             } else {
                 try {
-                    if (playing && !buffering) current.play() else current.pause()
+                    if (playing && !buffering) {
+                        current.play()
+                        current.adaptPhrase(positionMs)
+                    } else current.pause()
                     return playing && !buffering
                 } catch (_: Exception) {
                     current.close()
@@ -174,12 +215,7 @@ internal class P4VoiceoverAudioTrack {
                         val speed = if (window == null) 1.0f else
                             P4VoiceoverTimeline.adaptiveRate(cue.durationMs,
                                 positionMs, window.deadlineMs)
-                        if (window != null &&
-                            positionMs + kotlin.math.ceil(cue.durationMs / speed.toDouble()).toLong()
-                                > window.deadlineMs + 20L) {
-                            Log.w("TorrentTV-Vietsub", "P4_VOICE_ADAPTIVE_TIMING_MISS")
-                        }
-                        ready.start(speed)
+                        ready.start(speed, positionMs, window?.deadlineMs)
                         previousEndMs = cue.endMs
                         active = ready
                         return true
