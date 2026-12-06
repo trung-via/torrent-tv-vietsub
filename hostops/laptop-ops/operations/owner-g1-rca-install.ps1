@@ -52,15 +52,58 @@ function Workers {
         [string]$_.CommandLine -match 'owner_p3_p4_entrypoint\.py|owner_session_bridge\.py'
     })
 }
-function NoWork {
+function NoWork([int]$minimumSeconds=0,[switch]$AfterStop) {
     $claim = Join-Path $env:LOCALAPPDATA 'TorrentTVVietsub\subtitle-trials\.native-v13\browser.pending'
     if (Test-Path -LiteralPath $claim) { Fail 'NATIVE_BROWSER_CLAIM_PRESENT' }
     $inbox = Join-Path $owner 'inbox'
     if (-not (Test-Path -LiteralPath $inbox -PathType Container)) { Fail 'INBOX_MISSING' }
-    if (@(Get-ChildItem -LiteralPath $inbox -File -Filter 'event-*.json').Count -gt 0) {
-        Fail 'PENDING_OWNER_EVENT'
-    }
     NoP2InFlight
+    $pending = @(Get-ChildItem -LiteralPath $inbox -File -Filter 'event-*.json')
+    if ($pending.Count -eq 0) { return 'IDLE' }
+    if ($pending.Count -ne 1) { Fail 'PENDING_OWNER_EVENT' }
+    $file = $pending[0]
+    ExactFile $file.FullName
+    if ($file.Name -cnotmatch '^event-([a-f0-9]{32})\.json$' -or $file.Length -gt 768) { Fail 'PENDING_OWNER_EVENT' }
+    $id=$Matches[1]
+    $claimFile=Join-Path $inbox ('claim-'+$id)
+    if(Test-Path -LiteralPath $claimFile){Fail 'EMBEDDED_ACTIVE_CLAIM'}
+    $retry=Join-Path $inbox ('preprovider-retry-'+$id+'.json')
+    if(!(Test-Path -LiteralPath $retry -PathType Leaf)){Fail 'PENDING_OWNER_EVENT'}
+    ExactFile $retry
+    if((Get-Item -LiteralPath $retry).Length -gt 256){Fail 'PENDING_OWNER_EVENT'}
+    $eventHash=Hash $file.FullName
+    $retryHash=Hash $retry
+    $event=Get-Content -LiteralPath $file.FullName -Raw|ConvertFrom-Json
+    $record=Get-Content -LiteralPath $retry -Raw|ConvertFrom-Json
+    if($event.schema -cne 'TTV-OWNER-VIDEO-EVENT-V4' -or $event.event_id -cne $id -or
+       $event.authorized_selection.source_mode -cne 'embedded' -or
+       $event.tv_session_id -cnotmatch '^[A-Za-z0-9_-]{1,128}$' -or
+       $event.source_fingerprint -cnotmatch '^[a-f0-9]{64}$' -or
+       $record.schema -cne 'TTV-OWNER-EMBEDDED-RESUME-V1' -or
+       (@($record.PSObject.Properties.Name|Sort-Object) -join ',') -cne 'attempts,not_before_epoch,schema' -or
+       $record.attempts -isnot [ValueType] -or [long]$record.attempts -lt 1 -or [long]$record.attempts -gt 3 -or
+       $record.not_before_epoch -isnot [ValueType]){Fail 'PENDING_OWNER_EVENT'}
+    if(!$AfterStop){
+        $remaining=[long]$record.not_before_epoch-[DateTimeOffset]::UtcNow.ToUnixTimeSeconds()
+        if($remaining -lt $minimumSeconds -or $remaining -gt 30){Fail 'EMBEDDED_RETRY_WINDOW'}
+    }
+    if((Hash $file.FullName) -cne $eventHash -or (Hash $retry) -cne $retryHash -or
+       (Test-Path -LiteralPath $claimFile) -or
+       @(Get-ChildItem -LiteralPath $inbox -File -Filter 'event-*.json').Count -ne 1){Fail 'EMBEDDED_ACTIVE_CLAIM'}
+    NoP2InFlight
+    return ('EMBEDDED:'+ $id + ':' + $eventHash + ':' + $retryHash)
+}
+function WaitMaintenanceWindow {
+    # Read-only admission wait, once within this install; never retry an install.
+    $deadline=[DateTimeOffset]::UtcNow.AddSeconds(45)
+    do {
+        try { return (NoWork 20) }
+        catch {
+            if($_.Exception.Message -cnotin @('SELECTOR_EMBEDDED_RETRY_WINDOW','SELECTOR_EMBEDDED_ACTIVE_CLAIM','SELECTOR_P2_ACTIVE_OR_UNCERTAIN')){throw}
+            if([DateTimeOffset]::UtcNow -ge $deadline){throw}
+            Start-Sleep -Milliseconds 500
+        }
+    } while ($true)
 }
 function NoP2InFlight {
     if (Test-Path -LiteralPath $stateRoot) {
@@ -102,16 +145,25 @@ function WaitOwner([long]$oldPid) {
     return $false
 }
 function Quiesce {
-    NoWork
+    $window=WaitMaintenanceWindow
     $task = Task
     if ([string]$task.State -notin @('Running','Ready')) { Fail 'TASK_NOT_RUNNABLE' }
     Disable-ScheduledTask -TaskName $taskName -TaskPath '\' -ErrorAction Stop | Out-Null
+    try {
+        if((NoWork 12) -cne $window){Fail 'EMBEDDED_WINDOW_CHANGED'}
+    } catch {
+        Enable-ScheduledTask -TaskName $taskName -TaskPath '\' -ErrorAction Stop | Out-Null
+        throw
+    }
     $script:stopped = $true
     if ([string]$task.State -ceq 'Running') {
         Stop-ScheduledTask -TaskName $taskName -TaskPath '\' -ErrorAction Stop
     }
     for ($i = 0; $i -lt 8; $i++) {
-        if (@(Workers).Count -eq 0) { return }
+        if (@(Workers).Count -eq 0) {
+            if((NoWork -AfterStop) -cne $window){Fail 'EMBEDDED_WINDOW_CHANGED'}
+            return
+        }
         Start-Sleep -Seconds 1
     }
     # Windows may stop the scheduled-task wrapper yet leave its child Python
@@ -143,10 +195,14 @@ function Quiesce {
             $who.ReturnValue -ne 0 -or $who.Sid -cne $sid) {
             Fail 'RESIDUAL_WORKER_CHANGED'
         }
+        if((NoWork 3) -cne $window){Fail 'EMBEDDED_WINDOW_CHANGED'}
         Stop-Process -Id ([int]$worker.ProcessId) -Force -ErrorAction Stop
     }
     for ($i = 0; $i -lt 10; $i++) {
-        if (@(Workers).Count -eq 0) { return }
+        if (@(Workers).Count -eq 0) {
+            if((NoWork -AfterStop) -cne $window){Fail 'EMBEDDED_WINDOW_CHANGED'}
+            return
+        }
         Start-Sleep -Seconds 1
     }
     Fail 'OWNER_WORKER_STILL_RUNNING'
@@ -168,7 +224,7 @@ function ReadReadyPid {
 }
 function RestoreOriginal {
     if(@(Workers).Count -ne 0){Quiesce}
-    NoP2InFlight
+    $null=NoWork -AfterStop
     foreach($row in $recipe){
         $dest=Destination $row;$before=$original[$row.path];$actual=CurrentBlob $dest
         if($actual -ceq $before){continue}
@@ -201,7 +257,7 @@ try{
     }
     elseif($count -ne 0){Fail 'PARTIAL_INSTALL_NEEDS_RECONCILIATION'}
     else{
-        NoWork
+        # Stage and back up source before waiting for the short retry window.
         $phase='STAGE'
         $stage=Join-Path $env:TEMP ('ttv-ef-r05d-install-'+$request.nonce)
         [IO.Directory]::CreateDirectory($stage)|Out-Null
@@ -222,7 +278,7 @@ try{
             if((CurrentBlob $file) -cne $original[$row.path]){Fail 'BACKUP_HASH_MISMATCH'}
         }
         [IO.File]::WriteAllText((Join-Path $backup 'recovery.json'),(@{source_commit=$sourceCommit;original=$original;target=@($recipe|ForEach-Object{@{path=$_.path;sha=$_.sha}})}|ConvertTo-Json -Depth 5),[Text.UTF8Encoding]::new($false))
-        $phase='STOP';Quiesce;NoP2InFlight
+        $phase='STOP';Quiesce; $null=NoWork -AfterStop
         $phase='APPLY'
         foreach($row in $recipe){
             $dest=Destination $row
@@ -247,7 +303,12 @@ try{
         try{
             if($touched){RestoreOriginal}
             elseif(@(Workers).Count -eq 0){if(!(WaitOwner $oldPid)){Fail 'OLD_OWNER_NOT_READY'}}
-            else{Fail 'OWNER_STOP_UNCERTAIN'}
+            else{
+                # No source was replaced. Restore scheduling without starting
+                # a duplicate while an exact Owner worker may still be alive.
+                Enable-ScheduledTask -TaskName $taskName -TaskPath '\' -ErrorAction Stop | Out-Null
+                Fail 'OWNER_STOP_UNCERTAIN'
+            }
             $code='ROLLED_BACK_OWNER_READY';$count=0
         }catch{$code='ROLLBACK_UNCERTAIN';$count=0}
     }else{
