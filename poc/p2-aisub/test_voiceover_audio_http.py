@@ -98,6 +98,21 @@ class PairedAudioLaneTests(unittest.TestCase):
         handler.do_GET()
         return responses[-1], dict(fields), handler.wfile.getvalue()
 
+    def test_immutable_registration_plan_reused_without_skipping_wav_validation(self):
+        from progressive_handoff import SubtitleRevision
+        from unittest.mock import patch
+        rev=SubtitleRevision(1,self.source_sha,MEDIA,"srt",1,12,1500,
+                             self.revision.sha256,self.revision.payload)
+        with patch("voiceover_audio_lane.plan_voiceover",wraps=plan_voiceover) as planner:
+            self.lane.on_audio_ready(rev,self.cue,self.receipt)
+            self.lane.on_audio_ready(rev,self.cue,self.receipt)
+            self.assertEqual(planner.call_count,1)
+            with (self.store.root/self.receipt.filename).open("ab") as f:
+                f.write(b"tamper")
+            with self.assertRaisesRegex(ValueError,"CACHE_VERIFY_FAILED"):
+                self.lane.on_audio_ready(rev,self.cue,self.receipt)
+            self.assertEqual(planner.call_count,1)
+
     def test_voice_choice_is_signed_and_cache_isolated(self):
         lane = VoiceoverAudioLane(store=self.store, voice_ids=(DEFAULT_VOICE_CACHE_ID, HA_MY_VOICE_ID))
         lane.on_audio_ready(self.revision, self.cue, self.receipt)

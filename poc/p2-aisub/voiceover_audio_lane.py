@@ -12,6 +12,7 @@ import re
 from threading import Lock
 
 from lan_revision_feed import SessionRevisionFeed
+from progressive_handoff import SubtitleRevision
 from voiceover_audio_store import AudioReceipt, VoiceoverWavStore
 from voiceover_revision import NarrationCue, TranslationRevision, plan_voiceover
 from voiceover_vieneu import DEFAULT_VOICE_CACHE_ID
@@ -42,6 +43,8 @@ class VoiceoverAudioLane:
         # Bind only an already-verified film/source mapping, never by SHA alone.
         self._aliases: dict[tuple[str, str], str] = {}
         self._preferred: tuple[str, str] | None = None
+        # Memoize one immutable production revision and voice only.
+        self._registration_plan: tuple[SubtitleRevision, str, dict[str, NarrationCue]] | None = None
         # TV session is deliberately NOT part of cache identity. Revisit A
         # reuses its WAV, but a stale session can never obtain its bytes.
         self._entries: dict[tuple[str, str, str, int],
@@ -81,8 +84,19 @@ class VoiceoverAudioLane:
         selected = self.voice_id if voice_id is None else voice_id
         if selected not in self.voice_ids:
             raise ValueError("P4_VOICE_ID_INVALID")
-        plan = plan_voiceover(revision, voice_id=selected)
-        if cue not in plan.new_cues or receipt.tts_key != cue.tts_key:
+        cached = self._registration_plan
+        if (type(revision) is SubtitleRevision and cached is not None
+                and cached[0] is revision and cached[1] == selected):
+            planned = cached[2].get(cue.tts_key)
+        else:
+            plan = plan_voiceover(revision, voice_id=selected)
+            if type(revision) is SubtitleRevision:
+                units = {unit.tts_key: unit for unit in plan.new_cues}
+                self._registration_plan = (revision, selected, units)
+                planned = units.get(cue.tts_key)
+            else:
+                planned = next((unit for unit in plan.new_cues if unit.tts_key == cue.tts_key), None)
+        if cue != planned or receipt.tts_key != cue.tts_key:
             raise ValueError("P4_VOICE_REVISION_CUE_MISMATCH")
         if self.store.read(cue) != receipt:
             raise ValueError("P4_VOICE_UNVERIFIED_RECEIPT")
