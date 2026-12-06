@@ -181,6 +181,31 @@ if ($manifest.operation -ceq 'tr-ttv-teacher-receipt-readonly') {
     return
 }
 
+# G1 training exact completed receipt only; do not start Owner or Neon again.
+if ($manifest.operation -ceq 'owner-g1-neon-training') {
+    $spool=Join-Path $env:ProgramData 'TorrentTVVietsub\LaptopHostOps'
+    $request=Get-Content -LiteralPath (Join-Path $spool 'Requests\request.json') -Raw|ConvertFrom-Json
+    $receipt=Get-Content -LiteralPath (Join-Path $spool 'Receipts\receipt.json') -Raw|ConvertFrom-Json
+    if($request.source_commit -cne '849fe1cf88ec8acc2ee5ecce8e6ef32ce1838a71' -or $request.nonce -cnotmatch '^[a-f0-9]{32}$' -or $receipt.nonce -cne $request.nonce -or $receipt.source_commit -cne $request.source_commit -or $receipt.operation -cne $manifest.operation -or $receipt.result -cne 'SUCCESS'){throw 'G1_TRAINING_READBACK_BINDING'}
+    $stage=Join-Path $spool ('Receipts\odyssey-stage-'+$request.nonce+'.json')
+    if(Test-Path -LiteralPath $stage -PathType Leaf){
+        $v=Get-Content -LiteralPath $stage -Raw|ConvertFrom-Json
+        if($v.schema -cne 'TTV-ODYSSEY-STAGE-V1' -or $v.nonce -cne $request.nonce -or $v.reason -cnotmatch '^[A-Z0-9_]{3,90}$'){throw 'G1_TRAINING_STAGE_INVALID'}
+        Write-Output ('G1_TRAINING_RESULT='+$v.reason)
+    }else{Write-Output 'G1_TRAINING_STAGE_MISSING'}
+    $file=Join-Path $spool ('Receipts\g21-full-report-'+$request.nonce+'.json')
+    if(Test-Path -LiteralPath $file -PathType Leaf){
+        $v=Get-Content -LiteralPath $file -Raw|ConvertFrom-Json
+        if($v.schema -cne 'G21_TRAINING_FULL_REPORT_V1' -or $v.nonce -cne $request.nonce -or @($v.lines).Count -gt 100){throw 'G1_TRAINING_REPORT_INVALID'}
+        foreach($line in @($v.lines)){
+            if($line -isnot [string] -or $line -cnotmatch '^G21_FULL_R[12]_(?:SUMMARY|RECIPE|TIMING|A[0-9]{1,2}|C[0-9]{1,2})=[A-Z0-9_:+,]{1,500}$'){throw 'G1_TRAINING_LINE_INVALID'}
+            Write-Output $line
+        }
+    }else{Write-Output 'G1_TRAINING_REPORT_MISSING'}
+    Write-Output 'G1_TRAINING_READBACK_NO_REPLAY'
+    return
+}
+
 # Receipt-only readback for the exact completed diagnostic. No task start, no spool mutation.
 if ($manifest.operation -ceq 'owner-flow3-agy-trace-comparison') {
     if ($manifest.category -cne 'diagnostics' -or $manifest.arguments.Count -ne 0 -or
