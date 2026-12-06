@@ -54,174 +54,68 @@ try:
         if line=='AUTO_PROVIDER_DOWNLOAD=ATTEMPTED_ONCE': out['provider_claim']='YES'
         if line=='AUTO_SUBTITLE_CACHED=YES': out['cache']='YES'
         if 'P4_REVISION_HTTP_200' in line: out['p4']='REVISION_READY'
-    blocks=[i for i,line in enumerate(current) if "OWNER_FULL_TRACE 'P2_EVENT_BLOCKED'" in line]
-    if not blocks:
-        finish(); sys.exit(0)
-    out['blocked']='YES'
-    after=current[blocks[-1]+1:blocks[-1]+101]
-    known={'NO_APPROVED_DOWNLOAD','CANDIDATE_BINDING_MISMATCH',
-           'BAD_DOWNLOAD_SCHEMA','BAD_SUBTITLE_TIMELINE','EMPTY_SUBTITLE',
-           'INVALID_SUBTITLE_SIZE_OR_FORMAT','SUBTITLE_NOT_UTF8',
-           'UNSAFE_SUBTITLE_TEXT','UNSAFE_CACHE_ROOT','CACHE_COLLISION',
-           'BAD_API_JSON','RESPONSE_TOO_LARGE','RATE_LIMITED_429',
-           'API_AUTH_DENIED','API_NETWORK_ERROR','UNTRUSTED_URL',
-           'CROSS_HOST_AUTH_REDIRECT','MEDIA_BINDING_MISMATCH',
-           'EN_DOWNLOAD_ALREADY_ATTEMPTED','MANUAL_DOWNLOAD_ALREADY_ATTEMPTED',
-           'API_DOWNLOAD_INVALID_FILE_ID_406','API_DOWNLOAD_QUOTA_406',
-           'API_DOWNLOAD_REJECTED_406',
-           'AUTO_SOURCE_CACHE_INDEX_INVALID','AUTO_SOURCE_CACHE_DIGEST_MISMATCH',
-           'BAD_CONTENT_DIGEST','BAD_CUE_COUNT'}
-    known.update(["AGY_ACCOUNT_REQUIRED_ADC_MODE_REFUSED","AGY_ACCOUNT_REQUIRED_API_KEY_MODE_REFUSED","AGY_ACCOUNT_SETTINGS_INVALID","AGY_ACCOUNT_SETTINGS_UNREADABLE","AGY_ADC_AUTH","AGY_APP_ACCOUNT_SETTINGS_INVALID","AGY_APP_ACCOUNT_SETTINGS_UNREADABLE","AGY_CLI_NOT_INSTALLED_FOR_OWNER","AGY_EN_NO_MATCH","AGY_EVENT_INVALID","AGY_LIVE_PROVIDER_FORBIDDEN_IN_CI","AGY_MODEL_SLUG_INVALID","AGY_MODEL_THINKING_LEVEL_MISMATCH","AGY_MULTIPLE_RESULTS","AGY_NO_SUCCESSFUL_RESULT","AGY_OWNER_HOME_UNAVAILABLE","AGY_OWNER_PREFLIGHT_UNAVAILABLE","AGY_PERSONAL_ACCOUNT_MODE_REQUIRED","AGY_PROCESS_FAILED_RESULT_UNKNOWN","AGY_PROCESS_START_FAILED","AGY_RESPONSE_TOO_LARGE","AGY_STRUCTURED_OUTPUT_REQUIRED","AGY_TIMEOUT_RESULT_UNKNOWN","AGY_TRANSLATION_COUNT_INVALID","AGY_TRANSLATION_ENVELOPE_INVALID","AGY_TRANSLATION_ID_OR_TEXT_INVALID","AGY_TRANSLATION_TEXT_EMPTY","AGY_TRANSLATION_TEXT_MARKUP_UNSUPPORTED","AGY_TRANSLATION_TEXT_NUL","AGY_TRANSLATION_TEXT_TOO_LONG","AGY_TRANSLATION_TEXT_UTF8_INVALID","AGY_UNEXPECTED_TOOL_USAGE","AUTO_AGY_EN_INCOMPLETE_TRANSLATION","AUTO_AGY_EN_SOURCE_INVALID","AUTO_AGY_SOURCE_ACQUIRER_INVALID","AUTO_CACHED_VI_FINAL_INVALID","AUTO_DUAL_VERIFIED_MEDIA_REQUIRED","AUTO_LEAN120_ABANDONED_JOB_HOLD","AUTO_LEAN120_ABSOLUTE_PRIVATE_STATE_REQUIRED","AUTO_LEAN120_AUTHORIZED_EN_HANDOFF_REQUIRED","AUTO_LEAN120_CHECKPOINT_DIGEST_MISMATCH","AUTO_LEAN120_CHECKPOINT_INVALID","AUTO_LEAN120_FINAL_FILE_COLLISION","AUTO_LEAN120_FINAL_TIMELINE_INVALID","AUTO_LEAN120_FIRST_WINDOW_CUE_LIMIT_INVALID","AUTO_LEAN120_INCOMPLETE","AUTO_LEAN120_JOB_KEY_INVALID","AUTO_LEAN120_PILOT_WINDOW_LIMIT_INVALID","AUTO_LEAN120_PRIOR_PROVIDER_INFLIGHT_HOLD","AUTO_LEAN120_PROVIDER_NOT_ENABLED","AUTO_LEAN120_RUNNER_INVALID","AUTO_LEAN120_SOURCE_CHANGED","AUTO_LEAN120_UNCERTAIN_BATCH_MANUAL_RECONCILE","AUTO_LEAN120_WINDOW_PLAN_UNCERTAIN","AUTO_LEAN120_WINDOW_PLAN_UNVERIFIED","AUTO_LOCAL_EN_INCOMPLETE_TRANSLATION","AUTO_PROVIDER_SEARCH_DISABLED","AUTO_SOURCE_CACHE_DIGEST_MISMATCH","AUTO_SOURCE_CACHE_FILENAME_INVALID","AUTO_SOURCE_CACHE_FILE_MISSING","AUTO_SOURCE_CACHE_FILE_UNREADABLE","AUTO_SOURCE_CACHE_INDEX_CONFLICT","AUTO_SOURCE_CACHE_INDEX_INVALID","AUTO_TORRENT_EMBEDDED_READER_INVALID","AUTO_TORRENT_EN_INCOMPLETE_TRANSLATION","AUTO_TORRENT_SIDECAR_READER_INVALID","AUTO_V3_LOCAL_SOURCE_IDENTITY_MISMATCH","AUTO_V3_LOCAL_SOURCE_REQUIRES_MEDIA","AUTO_V3_SOURCE_FINGERPRINT_MISMATCH","AUTO_V3_VERIFIED_MEDIA_REQUIRED","AUTO_VIETSUB_BAD_SOURCE_LANGUAGE","AUTO_VIETSUB_INCOMPLETE_TRANSLATION","AUTO_VIETSUB_INVALID_CONFIGURATION","AUTO_VIETSUB_INVALID_MEDIA_NAME","AUTO_VIETSUB_LIVE_PROVIDER_FORBIDDEN_IN_CI","AUTO_VIETSUB_OWNER_SETTING_DISABLED","AUTO_VIETSUB_PERMISSIONS_NOT_ENABLED","AUTO_VIETSUB_PRIVATE_ROOT_REQUIRED","AUTO_VIETSUB_PROVIDER_NOT_ENABLED","AUTO_VIETSUB_SOURCE_FINGERPRINT_INVALID","AUTO_VIETSUB_TRANSLATION_NOT_ENABLED","BRAIN_EN_CACHE_CONFLICT","BRAIN_EN_DESTINATION_UNTRUSTED","BRAIN_EN_FINGERPRINT_INVALID","BRAIN_EN_INBOX_SYMLINK","BRAIN_EN_INPUT_FILE_INVALID","BRAIN_EN_INPUT_UNREADABLE","BRAIN_EN_NOT_STAGED","BRAIN_EN_PRIVATE_ROOT_INVALID","BRAIN_EN_RECEIPT_INVALID","BRAIN_EN_RELEASE_MISMATCH","BRAIN_EN_SOURCE_METADATA_INVALID","BRAIN_EN_SRT_CHANGED","BRAIN_EN_SRT_QA_FAILED","BRAIN_EN_SRT_SIZE_INVALID","BRAIN_EN_STAGE_CONFLICT","BRAIN_EN_STAGE_UNTRUSTED","BRAIN_EN_VERIFIED_MEDIA_REQUIRED","BRAIN_EN_VIDEO_NAME_INVALID","LEAN120_GLOSSARY_INVALID","LEAN120_WINDOW_INVALID","OWNER_BRIDGE_AGENT_LOCK_OPEN_FAILED","OWNER_BRIDGE_AGENT_LOCK_SYMLINK","OWNER_BRIDGE_ALREADY_RUNNING","OWNER_BRIDGE_BACKGROUND_SELECTION_INVALID","OWNER_BRIDGE_BAD_POLL_INTERVAL","OWNER_BRIDGE_BAD_PROCESSOR","OWNER_BRIDGE_BAD_VIDEO_NAME","OWNER_BRIDGE_DIAGNOSTIC_CALLBACK_INVALID","OWNER_BRIDGE_EVENT_","OWNER_BRIDGE_EVENT_BAD_SCHEMA","OWNER_BRIDGE_EVENT_BLOCKED_NO_RETRY","OWNER_BRIDGE_EVENT_CORRUPT","OWNER_BRIDGE_EVENT_INVALID","OWNER_BRIDGE_EVENT_PREPROVIDER_DEFERRED","OWNER_BRIDGE_EVENT_PREPROVIDER_DEFER_HOLD","OWNER_BRIDGE_EVENT_REJECTED","OWNER_BRIDGE_EVENT_REJECTED_SYMLINK","OWNER_BRIDGE_EVENT_TOO_LARGE","OWNER_BRIDGE_EVENT_UNTRUSTED","OWNER_BRIDGE_HEALTH_STATE_INVALID","OWNER_BRIDGE_HEALTH_SYMLINK","OWNER_BRIDGE_INVALID_RESULT","OWNER_BRIDGE_NO_OWNER_RUNTIME_IN_CI","OWNER_BRIDGE_PREPROVIDER_REASON_INVALID","OWNER_BRIDGE_PRIVATE_INBOX_SYMLINK","OWNER_BRIDGE_PRIVATE_ROOT_INVALID","OWNER_BRIDGE_RETRY_STATE_INVALID","OWNER_BRIDGE_SOURCE_FINGERPRINT_INVALID","OWNER_BRIDGE_STARTED","OWNER_BRIDGE_STARTUP_BLOCKED_PRIVATE_REVIEW","OWNER_BRIDGE_TRUSTED_V3_FACTORY_INVALID","OWNER_BRIDGE_TRUSTED_V3_PROCESSOR_INVALID","OWNER_BRIDGE_V3_SESSION_INVALID","P4_ACTIVATE_AUTH_INVALID","P4_ACTIVATE_HTTP_200","P4_ACTIVATE_REJECTED_","P4_ACTIVATE_REPLAY","P4_ACTIVATE_SCHEMA_INVALID","P4_ACTIVATION_REQUEST_INVALID","P4_ASSUMED_SOURCE_MAP_INVALID","P4_ASSUMED_SOURCE_MISSING","P4_DERIVATION_SCOPE_INVALID","P4_DEVICE_SECRET_INVALID","P4_EVENT_CALLBACK_INVALID","P4_HTTPS_TLS_CONTEXT_REQUIRED","P4_MOCK_FACTORY_MEDIA_MISMATCH","P4_MOCK_ONE_MEDIA_ONLY","P4_MOCK_SOURCE_FACTORY_SCOPE_INVALID","P4_PAIRED_PORT_INVALID","P4_PROGRESSIVE_FACTORY_SCOPE_INVALID","P4_PROGRESSIVE_FEED_BIND_FAILED","P4_PROGRESSIVE_SOURCE_MISMATCH","P4_READY_FACTORY_MEDIA_MISMATCH","P4_READY_FEED_PUBLISH_FAILED","P4_REVISION_CURRENT_SOURCE_HOLD","P4_REVISION_HTTP_200","P4_REVISION_HTTP_204","P4_ROLLING_ABANDONED_JOB_HOLD","P4_ROLLING_CHECKPOINT_GAP","P4_ROLLING_CHECKPOINT_HASH_CHANGED","P4_ROLLING_CHECKPOINT_INVALID","P4_ROLLING_CHECKPOINT_NOT_VERIFIED","P4_ROLLING_CURRENT_TV_UNAVAILABLE","P4_ROLLING_REVISION_IDENTITY_INVALID","P4_ROLLING_SELECTED_MEDIA_CHANGED","P4_ROLLING_SOURCE_CHANGED","P4_ROLLING_SOURCE_INDEX_INVALID","P4_ROLLING_SOURCE_NOT_VERIFIED","P4_ROLLING_SOURCE_RECEIPT_INVALID","P4_ROLLING_TORRSERVER_FILE_CHANGED","P4_ROLLING_TV_SESSION_CHANGED","P4_SOURCE_FACTORY_INVALID","P4_SOURCE_FACTORY_MEDIA_MISMATCH","P4_TOO_MANY_SESSIONS","P4_TOO_MANY_SOURCES","P4_TRANSLATION_START_FAILED","P4_VARIANT_FACTORY_SCOPE_INVALID","P4_VARIANT_SOURCE_MISMATCH","P4_VARIANT_UNSUPPORTED","P4_VERIFIED_VI_FACTORY_SCOPE_INVALID","RESOLVER_AMBIGUOUS_LOCAL_EN","RESOLVER_LOCAL_VIDEO_NAME_MISMATCH","RESOLVER_LOCAL_VIDEO_SIZE_MISMATCH","RESOLVER_NOT_ACTIVE_AUTHENTICATED_PLAY","RESOLVER_OWNER_MAPPING_INVALID","RESOLVER_OWNER_MAPPING_UNAVAILABLE","RESOLVER_OWNER_MEDIA_ROOT_INVALID","RESOLVER_OWNER_OR_VIEWER_GATE_BLOCKED","RESOLVER_PLAYBACK_READER_UNAVAILABLE","RESOLVER_SELECTED_MEDIA_MISMATCH","RESOLVER_SERVER_FILE_MISMATCH","RESOLVER_SERVER_PATH_INVALID","RESOLVER_SIDECAR_DIRECTORY_MISMATCH","RESOLVER_SIDECAR_NAME_MISMATCH","RESOLVER_SIDECAR_SYMLINK_REFUSED","RESOLVER_SOURCE_FINGERPRINT_MISMATCH","RESOLVER_TORRSERVER_READER_UNAVAILABLE","RESOLVER_TRUSTED_SNAPSHOT_REQUIRED","RESOLVER_TV_SESSION_MISMATCH","RESOLVER_UNTRUSTED_PRIVATE_PATH","V3_CURRENT_MEDIA_UNAVAILABLE","V3_CURRENT_SOURCE_MISMATCH","V3_EPISODE_METADATA_CONFLICT","V3_SERVER_READER_UNAVAILABLE","V3_SESSION_AND_FINGERPRINT_REQUIRED","V3_TV_READER_UNAVAILABLE","V3_TV_REFRESH_UNAVAILABLE","V3_TV_SELECTION_CHANGED"])
-    # Recognize only literal exception codes in installed Python source; no dynamic text export.
-    app=root/'app'
-    modules={}
-    for folder in (app/'poc/p2-sub-discovery', app/'poc/p2-aisub'):
-        for file in folder.glob('*.py'):
-            if file.is_symlink() or file.name.startswith('test_') or file.stat().st_size>1000000: continue
-            try:
-                tree=ast.parse(file.read_text('utf-8-sig'))
-                modules[file.name]=file
-                for node in ast.walk(tree):
-                    if isinstance(node,ast.Constant) and isinstance(node.value,str) and re.fullmatch(r'[A-Z][A-Z0-9_]{3,90}',node.value):
-                        known.add(node.value)
-            except (OSError,UnicodeError,SyntaxError): continue
-    sites={'download_selected','download_manual_vi','download_manual_en',
-           '_request','_claim_one_post','validate_timed_text',
-           'write_private_cache','_remember_source','selected_media',
-           'run_claimed','_safe_https','_json','_milliseconds'}
-    site='NOT_OBSERVED'; site_line=0
-    for line in after:
-        if "OWNER_FULL_TRACE 'P3_SELECTION_ACCEPTED'" in line: break
-        m=re.search(r'File "[^"]*[/\\]([a-zA-Z0-9_]+\.py)", line (\d{1,5}), in ([a-zA-Z_][a-zA-Z0-9_]*)',line)
-        if m and m.group(1) in modules:
-            site=m.group(1).removesuffix('.py')+'_'+m.group(3)
-            site=site[:65]; site_line=int(m.group(2))
-        m=re.fullmatch(r'(?:[a-zA-Z_][a-zA-Z_0-9]*\.)?([A-Za-z]+Error):\s*([A-Z][A-Z0-9_]{3,100})',line.strip())
+
+    # Latest event from this loaded Owner, not a prior failed request.
+    claimed=[]
+    for line in current:
+        m=re.search(r"OWNER_FULL_TRACE 'P2_EVENT_CLAIMED' (\{.*\})",line)
         if m:
-            out['exception_type']=m.group(1) if m.group(1) in {'SubtitleApiError','ValueError','OSError','RuntimeError','FileNotFoundError','TimeoutError'} else 'OTHER'
-            code=m.group(2)
-            out['exception_code']=code if code in known or re.fullmatch(r'API_HTTP_[345]\d\d',code) else 'OTHER'
-        if line.startswith('OWNER_BRIDGE_BLOCK_REASON='):
-            code=line.partition('=')[2]
-            out['reason']=code if code in known or code=='UNCLASSIFIED' else 'OTHER'
-    out['fault_site']=site+'_'+str(site_line) if site_line else site
-    # Bind latest blocked event to the requested film before reporting it.
-    m=re.search(r"OWNER_FULL_TRACE 'P2_EVENT_BLOCKED' (\{.*\})",current[blocks[-1]])
-    ev_id=ast.literal_eval(m.group(1)).get('event_id') if m else None
-    if not isinstance(ev_id,str) or not re.fullmatch(r'[a-f0-9]{32}',ev_id):
-        out.update(scope='LOCAL_READ_ERROR',reason='THE_RIP_EVENT_UNBOUND'); finish(); sys.exit(0)
-    ep=root/'inbox'/('event-'+ev_id+'.blocked')
-    if ep.is_symlink() or not ep.is_file() or not 0<ep.stat().st_size<=65536:
-        out.update(scope='LOCAL_READ_ERROR',reason='THE_RIP_EVENT_UNAVAILABLE'); finish(); sys.exit(0)
-    ev=json.loads(ep.read_text('utf-8-sig'))
-    name=re.sub(r'[^a-z0-9]+',' ',str(ev.get('selected_video_filename','')).lower())
-    fp=ev.get('source_fingerprint')
-    if ev.get('event_id')!=ev_id or not re.search(r'\bthe rip\b',name) or not isinstance(fp,str) or not re.fullmatch(r'[a-f0-9]{64}',fp) or not 0<=time.time()-ep.stat().st_mtime<=7200:
-        out.update(scope='LOCAL_READ_ERROR',reason='THE_RIP_EVENT_NOT_BOUND'); finish(); sys.exit(0)
-    base=root.parent/'subtitle-trials'
-    job=base/'.native-v13'/fp
-    out['provider_claim']='YES' if (job/'provider.started.json').is_file() else 'NO'
-    out['cache']='YES' if (base/('.dual-source-native-v13-'+fp+'-ai_en.json')).is_file() else 'NO'
-    candidates=[job/'terminal.json']
-    if job.parent.is_dir() and not job.parent.is_symlink():
-        candidates += [p/'terminal.json' for p in list(job.parent.glob(fp+'.preprovider-*'))[:16]]
-    candidates=[p for p in candidates if p.is_file() and not p.is_symlink() and not p.parent.is_symlink() and 0<p.stat().st_size<=4096]
-    if candidates:
-        term=max(candidates,key=lambda p:p.stat().st_mtime)
-        q=json.loads(term.read_text('utf-8-sig'))
-        # Recover exact literal _hold codes generated at runtime, not raw text.
-        for f in ('agy_v13_native_producer.py','agy_v13_browser_evidence.py','agy_opensubtitles_acquisition.py'):
-            tree=ast.parse((app/'poc/p2-sub-discovery'/f).read_text('utf-8-sig'))
-            for node in ast.walk(tree):
-                if isinstance(node,ast.Call) and isinstance(node.func,ast.Name) and node.func.id=='_hold' and node.args and isinstance(node.args[0],ast.Constant) and isinstance(node.args[0].value,str) and re.fullmatch(r'[A-Z0-9_]{3,65}',node.args[0].value):
-                    known.add('AGY_EN_NATIVE_'+node.args[0].value)
-        v=q.get('reason')
-        out['exception_code']=v if isinstance(v,str) and v in known else 'TERMINAL_REASON_EMPTY' if v is None else 'TERMINAL_REASON_UNCLASSIFIED'
-        status=q.get('status')
-        if status in ('PRE_PROVIDER_BLOCKED','ACCESS_BLOCKED','NO_SOURCE','SOURCE_REJECTED','RESULT_UNKNOWN_REVIEW_REQUIRED'):
-            out['reason']=status
-        typ=q.get('error_type')
-        out['exception_type']=typ if typ in ('ValueError','OSError','RuntimeError','FileNotFoundError','TimeoutError','SubtitleApiError') else 'OTHER'
-    else:
-        out['exception_code']='TERMINAL_MISSING'
-    # Compact evidence flags: CLI completed timing, stdout, stderr, fresh binary,
-    # evidence, verified receipt, pending marker; no raw output or paths.
-    def has(name):
-        p=job/name
-        return int(p.is_file() and not p.is_symlink() and p.stat().st_size>0)
-    timing=job/'cli-timing.json'
-    c='U'
-    if timing.is_file() and not timing.is_symlink() and 0<timing.stat().st_size<=4096:
-        t=json.loads(timing.read_text('utf-8-sig'))
-        c='Y' if 'cli_ms' in t else 'N' if 'cli_incomplete_observed_ms' in t else 'U'
-    out['fault_site']='CLI_'+c+'_STDOUT'+str(has('agy-stdout.jsonl'))+'_STDERR'+str(has('agy-stderr.txt'))+'_BIN'+str(has('download.bin'))+'_EVID'+str(has('evidence.json'))+'_VER'+str(has('verified.json'))+'_PEND'+str(int((job.parent/'browser.pending').is_file()))
-
-
-
-    if ev_id!='d61bd6fba777499e3c16c6755d3a74c6':
-        out['reason']='LATEST_EVENT_NOT_USER_EVENT'; finish(); sys.exit(0)
-    # Inspect exact installed predicate without mutating a file or running AGY.
-    sys.path[:0]=[str(app/'poc'/x) for x in ('p2-aisub','p2-sub-discovery','p3-vietsub-trigger','p2-source')]
-    import agy_v13_native_producer as native
-    import sqlite3
-    from contextlib import closing
-    profile=root.parent/'NativeBrowserTest/CDP9555Profile'
+            q=ast.literal_eval(m.group(1))
+            claimed.append(q)
+    if not claimed:
+        out['reason']='NO_CURRENT_CLAIM'; finish(); sys.exit(0)
+    ev=claimed[-1]; eid=ev.get('event_id')
+    if not isinstance(eid,str) or not re.fullmatch(r'[a-f0-9]{32}',eid):
+        out['reason']='EVENT_UNBOUND'; finish(); sys.exit(0)
+    paths=[root/'inbox'/('event-'+eid+ext) for ext in ('.json','.done','.blocked','.review')]
+    paths=[p for p in paths if p.is_file() and not p.is_symlink()]
+    if len(paths)!=1:
+        out['reason']='EVENT_FILE_UNBOUND'; finish(); sys.exit(0)
+    ep=paths[0]; e=json.loads(ep.read_text('utf-8-sig'))
+    name=re.sub(r'[^a-z0-9]+',' ',str(e.get('selected_video_filename','')).lower())
+    fp=e.get('source_fingerprint')
+    if e.get('event_id')!=eid or not re.search(r'\bthe rip\b',name) or not isinstance(fp,str) or not re.fullmatch(r'[a-f0-9]{64}',fp):
+        out['reason']='THE_RIP_EVENT_NOT_BOUND'; finish(); sys.exit(0)
+    base=root.parent/'subtitle-trials'; job=base/'.native-v13'/fp
+    archives=list(job.parent.glob(fp+'.download-failed-*'))
     pending=job.parent/'browser.pending'
     same=pending.is_file() and not pending.is_symlink() and pending.read_text('utf-8').strip()==job.name
-    out['exception_code']='AGY_EN_NATIVE_PRIOR_ATTEMPT_REVIEW_REQUIRED'
-    if not same:
-        out['reason']='CLAIM_NOT_BOUND'; finish(); sys.exit(0)
-    # Match the product predicate step by step. Count history and files separately.
-    q=native._json(job/'terminal.json',4096)
-    timing=native._json(job/'cli-timing.json',4096)
-    wall=native._json(job/'provider.started.json',4096).get('started')
-    if q.get('status')!='RESULT_UNKNOWN_REVIEW_REQUIRED' or q.get('reason')!='AGY_EN_NATIVE_DOWNLOAD_UNVERIFIED':
-        out['reason']='TERMINAL_MISMATCH'; finish(); sys.exit(0)
-    if any((job/n).exists() or (job/n).is_symlink() for n in ('download.bin','evidence.json','verified.json')):
-        out['reason']='JOB_ARTIFACT_PRESENT'; finish(); sys.exit(0)
-    if timing.get('schema')!='TTV-CLI-PHASE-TIMING-V1' or type(timing.get('cli_ms')) is not int or timing['cli_ms']<0 or type(wall) not in (int,float) or not 0<wall<=time.time():
-        out['reason']='TIMING_INVALID'; finish(); sys.exit(0)
-    try:dest=native._download_destination(profile)
-    except Exception:
-        out['reason']='DOWNLOAD_DEST_INVALID'; finish(); sys.exit(0)
-    from urllib.request import build_opener,ProxyHandler
-    from urllib.parse import urlsplit
-    cdp='UNKNOWN'; tabcount=-1
+    def has(n):return int((job/n).is_file() and not (job/n).is_symlink())
+    provider=has('provider.started.json'); fresh=False
+    if provider:
+        start=json.loads((job/'provider.started.json').read_text('utf-8-sig')).get('started')
+        fresh=isinstance(start,(int,float)) and start>=int(lines[marks[-1][0]].split('epoch=')[-1])-1
+    out['provider_claim']='YES' if fresh else 'NO'
+    out['cache']='YES' if (base/('.dual-source-native-v13-'+fp+'-ai_en.json')).is_file() else 'NO'
+    out['blocked']='YES' if ep.suffix=='.blocked' else 'NO'
+    state={'.json':'PENDING','.done':'DONE','.blocked':'BLOCKED','.review':'REVIEW'}[ep.suffix]
+    out['reason']='R2_'+state
+    out['exception_code']='NOT_OBSERVED'
+    if has('terminal.json'):
+        term=json.loads((job/'terminal.json').read_text('utf-8-sig'))
+        val=term.get('reason')
+        if isinstance(val,str) and re.fullmatch(r'AGY_EN_NATIVE_[A-Z0-9_]{3,75}',val):
+            out['exception_code']=val
+    for line in current:
+        m=re.search(r'AGY_EN_NATIVE_[A-Z0-9_]{3,75}',line)
+        if m and out['blocked']=='YES':out['exception_code']=m.group(0)
+    cdp='OFF'
     try:
-        op=build_opener(ProxyHandler({}))
-        with op.open('http://127.0.0.1:9555/json/list',timeout=3) as f:
-            tabs=[v for v in json.loads(f.read(65536)) if v.get('type')=='page']
-        tabcount=len(tabs)
-        cdp='PROVIDER' if tabcount==1 and urlsplit(tabs[0].get('url','')).hostname in native.SITE else 'OTHER'
-    except Exception:cdp='OFFLINE'
-    cutoff=int((wall+11644473600)*1000000)
-    hist=profile/'Default/History'
-    h='OK'; active=-1; done=-1; interrupted=-1; later=-1; same_dest=-1; refs=-1; total=-1
-    try:
-        with closing(sqlite3.connect(hist.resolve().as_uri()+'?mode=ro',uri=True,timeout=3)) as con:
-            rows=con.execute('select id,state,start_time,received_bytes,target_path from downloads order by id limit 10001').fetchall()
-            total=len(rows)
-            active=sum(row[1] not in (1,2,3) for row in rows)
-            recent=[row for row in rows if row[2]>=cutoff]
-            done=sum(row[1]==1 for row in recent)
-            interrupted=sum(row[1] in (2,3) for row in recent)
-            same_dest=sum(row[1]==1 and Path(row[4]).parent.resolve()==dest.resolve() for row in recent)
-            refs=sum(row[1]==1 and bool(native._download_refs(x[0] for x in con.execute('select url from downloads_url_chains where id=? order by chain_index',(row[0],)))) for row in recent)
-    except Exception:h='ERR'
-    fs=list(dest.iterdir())
-    partial=sum(p.suffix.lower() in ('.crdownload','.part','.tmp','.download') for p in fs)
-    links=sum(p.is_symlink() for p in fs)
-    late=sum(p.is_file() and p.suffix.lower() in ('.srt','.zip') and p.stat().st_mtime>=wall-1 for p in fs)
-    id_ok=False
-    try:id_ok=native._browser_identity() is not None
+        from urllib.request import build_opener,ProxyHandler
+        with build_opener(ProxyHandler({})).open('http://127.0.0.1:9555/json/version',timeout=2) as f:
+            if json.loads(f.read(65536)).get('Browser','').startswith('Chrome/'):cdp='ON'
     except Exception:pass
-    before=native._download_observation(profile,dest)
-    out['reason']='OBSERVATION_UNAVAILABLE' if before is None else 'COMPLETED_HISTORY_PRESENT' if done>0 else 'LATE_FILE_PRESENT' if late else 'PREDICATE_STABLE_CHECK'
-    if before is not None and done==0 and late==0:
-        time.sleep(2)
-        out['reason']='NOW_IDLE' if native._download_observation(profile,dest)==before else 'OBSERVATION_CHANGED'
-    def count(n):return str(n) if n>=0 else 'U'
-    out['fault_site']=('CDP_'+cdp+'_T'+count(tabcount)+'_ID'+str(int(id_ok))+'_H'+h+'_A'+count(active)+'_D'+count(done)+'_I'+count(interrupted)+'_SD'+count(same_dest)+'_R'+count(refs)+'_P'+count(partial)+'_L'+count(late)+'_S'+count(links))[:79].rstrip('_')
+    tools=0; click=0
+    if fresh and has('agy-stdout.jsonl'):
+        for line in (job/'agy-stdout.jsonl').read_text('utf-8',errors='replace').splitlines():
+            try:
+                q=json.loads(line)
+                step=q.get('step_update',{})
+                if step.get('tool_name')=='call_mcp_tool':
+                    tools+=1
+                    if re.search(r'"clicked"\s*:\s*true',str(step.get('tool_info',{}).get('output','')),re.I):click=1
+            except (ValueError,AttributeError):pass
+    out['fault_site']=('ARC'+str(len(archives))+'_NEW'+str(int(fresh))+'_PEND'+str(int(same))+'_CDP'+cdp+'_TOOLS'+str(tools)+'_CLICK'+str(click)+'_BIN'+str(has('download.bin'))+'_EVID'+str(has('evidence.json'))+'_VER'+str(has('verified.json'))+'_TIM'+str(has('cli-timing.json')))[:79]
 
 except Exception:
     out['scope']='LOCAL_READ_ERROR'
