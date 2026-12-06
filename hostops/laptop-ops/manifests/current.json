@@ -4,6 +4,6 @@
   "category": "diagnostics",
   "risk": "ROUTINE",
   "script_path": "hostops/laptop-ops/operations/owner-p2-block-trace-readonly.ps1",
-  "script_sha256": "67b1d4c8cce2b711682ae540b3a9a76e251ce6dbf3a080644a31188b326989e8",
+  "script_sha256": "5937ee250832bf7c047e75dfc15b206fd542025f370b379fdc6357a335d4619d",
   "arguments": []
 }
