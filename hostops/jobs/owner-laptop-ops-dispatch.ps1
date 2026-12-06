@@ -1079,7 +1079,7 @@ for ($i=0; $i -lt $waitSeconds; $i++) {
         foreach($k in $enums.Keys){if($v.$k -cnotin $enums[$k]){throw 'EMBEDDED_READ_ENUM'};Write-Output ('EMBEDDED_'+$k.ToUpperInvariant()+'='+$v.$k)}
         if($v.reason -cnotmatch '^(NONE|SMART_SEEK_[A-Z0-9_]{1,80})$'){throw 'EMBEDDED_READ_REASON_INVALID'}
         Write-Output ('EMBEDDED_CAPTURE_REASON='+$v.reason)
-        foreach($k in @('en','index','segments','vi_committed','pieces','complete','claims','dispatches','search_markers','event_steps','event_en','event_vi','pid_p4_activate','pid_p4_200','pid_p4_204')){
+        foreach($k in @('en','index','segments','vi_committed','pieces','complete','claims','dispatches','search_markers','event_steps','event_en','event_vi','pid_p4_activate','pid_p4_200','pid_p4_204','en_near','vi_near','index_near','en_end_ms','vi_end_ms','voice_near','voice_end_ms','voice_a_ready','voice_b_ready','voice_a_near','voice_b_near','voice_a_bad','voice_b_bad','voice_a_end_ms','voice_b_end_ms','voice_a_missing_ms','voice_b_missing_ms','pid_voice_fail','pid_voice_partial','pid_voice_yield','pid_voice_register_fail','trace_read_ok')){
           if($v.$k -isnot [ValueType] -or [long]$v.$k -lt -1 -or [long]$v.$k -gt 10000000){throw 'EMBEDDED_READ_COUNT'}
           Write-Output ('EMBEDDED_'+$k.ToUpperInvariant()+'='+[long]$v.$k)
         }

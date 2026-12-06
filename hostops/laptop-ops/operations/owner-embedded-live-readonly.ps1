@@ -1,4 +1,4 @@
-# EF-R05E exact-event readback; no provider or media range call.
+# Read-only Cunk narration checkpoint/timeline diagnostic; no provider or media range call.
 Set-StrictMode -Version Latest
 $ErrorActionPreference='Stop'
 if($env:GITHUB_ACTIONS -eq 'true' -or -not [Environment]::UserInteractive){throw 'OWNER_CONTEXT_REQUIRED'}
@@ -12,7 +12,7 @@ class NoRedirect(HTTPRedirectHandler):
     def redirect_request(self,*args): return None
 root=pathlib.Path(os.environ["LOCALAPPDATA"])/"TorrentTVVietsub"
 owner=root/"OwnerBridge"
-out=dict(scope="UNVERIFIED",event="NONE",retry="NONE",mode="NONE",p4="NONE",layout="UNVERIFIED",cache="UNVERIFIED",header="UNKNOWN",tail="UNKNOWN",en=-1,index=-1,segments=-1,vi_committed=-1,pieces=-1,complete=-1,claims=0,dispatches=0,search_markers=0,reason="NONE",event_steps=0,event_en=-1,event_vi=-1,pid_p4_activate=0,pid_p4_200=0,pid_p4_204=0)
+out=dict(scope="UNVERIFIED",event="NONE",retry="NONE",mode="NONE",p4="NONE",layout="UNVERIFIED",cache="UNVERIFIED",header="UNKNOWN",tail="UNKNOWN",en=-1,index=-1,segments=-1,vi_committed=-1,pieces=-1,complete=-1,claims=0,dispatches=0,search_markers=0,reason="NONE",event_steps=0,event_en=-1,event_vi=-1,pid_p4_activate=0,pid_p4_200=0,pid_p4_204=0,en_near=-1,vi_near=-1,index_near=-1,en_end_ms=-1,vi_end_ms=-1,voice_near=-1,voice_end_ms=-1,voice_a_ready=-1,voice_b_ready=-1,voice_a_near=-1,voice_b_near=-1,voice_a_bad=-1,voice_b_bad=-1,voice_a_end_ms=-1,voice_b_end_ms=-1,voice_a_missing_ms=-1,voice_b_missing_ms=-1,pid_voice_fail=0,pid_voice_partial=0,pid_voice_yield=0,pid_voice_register_fail=0,trace_read_ok=0)
 def read(p,cap):
     if p.is_symlink() or not p.is_file() or not 0<p.stat().st_size<=cap:raise ValueError("READ")
     return json.loads(p.read_bytes())
@@ -51,6 +51,10 @@ def main():
     out["pid_p4_activate"]=sum("'code': 'P4_ACTIVATE_HTTP_200'" in l and "P4_DELIVERY_STATUS" in l for l in ls)
     out["pid_p4_200"]=sum("'code': 'P4_REVISION_HTTP_200'" in l and "P4_DELIVERY_STATUS" in l for l in ls)
     out["pid_p4_204"]=sum("'code': 'P4_REVISION_HTTP_204'" in l and "P4_DELIVERY_STATUS" in l for l in ls)
+    out["pid_voice_fail"]=sum("VOICEOVER_CUE_FAILED_" in l or "VOICEOVER_TTS_HOLD_SUBTITLE_UNAFFECTED" in l for l in ls)
+    out["pid_voice_partial"]=sum("VOICEOVER_COVERAGE_PARTIAL" in l for l in ls)
+    out["pid_voice_yield"]=sum("VOICEOVER_YIELD_TO_CURRENT_FILM" in l for l in ls)
+    out["pid_voice_register_fail"]=sum("VOICEOVER_AUDIO_REGISTRATION_FAILED" in l for l in ls)
     if not claimed:return
     # A PID-local claim is required for each candidate, including resumed events.
     hits=[]
@@ -61,8 +65,8 @@ def main():
             e=read(p,8192);a=e.get("authorized_selection",{})
             if a.get("source_mode")!="embedded":continue
             eid=e.get("event_id","");fp=e.get("source_fingerprint","")
-            # Exact opaque event selector supplied by the Owner; no raw media identifier in source.
-            if not isinstance(eid,str) or hashlib.sha256(eid.encode("ascii")).hexdigest()!="de5385cdab6fb7b7b9bfbbac9b9c586479c74cf25c34be6137f7822daf6e257d":continue
+            # Select one matching film event, not arbitrary newest filename.
+            if not re.search(r"\bcunk[ ._-]+on[ ._-]+earth\b",str(e.get("selected_video_filename","")),re.I):continue
             if eid not in claimed or e.get("schema")!="TTV-OWNER-VIDEO-EVENT-V4" or not re.fullmatch("[a-f0-9]{32}",eid) or p.stem!="event-"+eid or not re.fullmatch("[a-f0-9]{64}",fp):continue
             if not re.fullmatch("[a-f0-9]{40}|[a-f0-9]{64}",a.get("torrent_hash","")) or type(a.get("file_index")) is not int or not isinstance(a.get("server_id"),str):continue
             if hashlib.sha256("\0".join((a["server_id"],a["torrent_hash"],str(a["file_index"]))).encode()).hexdigest()!=fp:continue
@@ -122,6 +126,71 @@ def main():
                 job=root/"P2"/"auto-lean120-state"/q["job"]
                 # Count only committed batch files, not tentative provider replies.
                 out["vi_committed"]+=len([b for b in job.glob("batch-*.json") if re.fullmatch(r"batch-\d{4}\.json",b.name)])
+    # Same installed pure read/plan functions; no call to worker.run,
+    # recover_local_attempt, synthesize, or voice consumer.
+    if out["en"]>0:
+        try:
+            poc=owner/"app"/"poc"
+            for foldername in ("p2-sub-discovery","p2-aisub","p3-vietsub-trigger"):
+                sys.path.insert(0,str(poc/foldername))
+            from owner_embedded_smart_seek import load_capture,aggregate_segments
+            from automatic_lean120_worker import AutomaticLean120Worker
+            from lean120_api import load_profile
+            from progressive_handoff import SubtitleRevision
+            from cue_pipeline import parse_cues
+            from voiceover_revision import plan_voiceover,ADAPTIVE_VOICE_ID,HA_MY_VOICE_ID
+            from voiceover_audio_store import VoiceoverWavStore
+            rootcache=root/"subtitle-trials"
+            saved=load_capture(rootcache,fp,pl["index"]["file_size"])
+            if saved is None:raise ValueError("CAPTURE")
+            worker=AutomaticLean120Worker(state_root=root/"P2"/"auto-lean120-state",
+                profile=load_profile(poc/"p2-aisub"/"translator_profile.json"),
+                glossary={},first_window_cues=20,preserve_hydrogen_jobs=True)
+            lo,hi=99000,129000
+            out["en_near"]=sum(a<hi and b>lo for _,a,b,_ in saved.cues)
+            out["index_near"]=sum(lo<=round(x[0]*saved.index.scale/1000000)<hi for x in saved.index.points)
+            out["en_end_ms"]=max((b for _,a,b,_ in saved.cues),default=0)
+            agg=aggregate_segments(rootcache,saved,worker)
+            if agg is not None:
+                cues=parse_cues(agg.payload,"srt")
+                out["vi_near"]=sum(c.start_ms<hi and c.end_ms>lo for c in cues)
+                out["vi_end_ms"]=max(c.end_ms for c in cues)
+                doc={"schema":"TTV-P4-EMBEDDED-INDEX-V1","fingerprint":fp,
+                     "size":saved.index.file_size,"track":saved.index.track,"index":saved.index.sha256}
+                src=hashlib.sha256(json.dumps(doc,sort_keys=True,separators=(",",":")).encode("ascii")).hexdigest()
+                # Historical derived media key only; positive WAV match proves
+                # this key, absence cannot rule out a distinct native TV key.
+                mk="media."+hashlib.sha256(("\0".join(("prod",a["server_id"],th,str(idx)))).encode()).hexdigest()
+                rev=SubtitleRevision(len(cues),src,mk,"srt",len(cues),agg.indexed_count,
+                    cues[-1].end_ms,agg.sha256,agg.payload,coverage="embedded_index",
+                    embedded_ordinals=agg.ordinals,embedded_voice_runs=agg.voice_runs)
+                store=VoiceoverWavStore(rootcache/"vieneu-mai-anh-wav")
+                for voice,label in ((ADAPTIVE_VOICE_ID,"a"),(HA_MY_VOICE_ID,"b")):
+                    units=plan_voiceover(rev,voice_id=voice).new_cues
+                    near=[u for u in units if u.start_ms<hi and u.end_ms>lo]
+                    out["voice_near"]=len(near)
+                    out["voice_end_ms"]=max((u.end_ms for u in units),default=0)
+                    ready=[];bad=0;missing=[]
+                    # Verify WAV hashes only for bounded near-boundary sample
+                    # and preceding units; count later receipt pairs as presence.
+                    for u in units:
+                        try:
+                            receipt=store.read(u) if u.start_ms<hi else None
+                            if u.start_ms>=hi:
+                                wav,rec,_=store._paths(u)
+                                exists=wav.is_file() and rec.is_file() and not wav.is_symlink() and not rec.is_symlink()
+                            else:exists=receipt is not None
+                            if exists:ready.append(u)
+                            else:missing.append(u)
+                        except Exception:bad+=1;missing.append(u)
+                    out["voice_"+label+"_ready"]=len(ready)
+                    out["voice_"+label+"_near"]=sum(u.start_ms<hi and u.end_ms>lo for u in ready)
+                    out["voice_"+label+"_bad"]=bad
+                    out["voice_"+label+"_end_ms"]=max((u.end_ms for u in ready),default=0)
+                    out["voice_"+label+"_missing_ms"]=min((u.start_ms for u in missing if u.end_ms>lo),default=-1)
+            out["trace_read_ok"]=1
+        except Exception:
+            out["trace_read_ok"]=0
     policy=read(owner/"p3-p4-policy.json",32768)
     port=policy.get("torrserver_port")
     if type(port) is not int or not 1024<=port<=65535 or policy.get("profile_id")!=a["server_id"]:return
