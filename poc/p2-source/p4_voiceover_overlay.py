@@ -424,8 +424,8 @@ def patch_manual_publisher(text: str) -> str:
     text = once(text, 'val selected = Current(randomHex(), hash, fileIndex, mediaKey, kind)',
                 '''val selected = Current(randomHex(), hash, fileIndex, mediaKey, kind,
             P1ProductionSubtitles.automaticSourceMode(ctx, request, itemIndex) == "embedded")''')
-    text = once(text, 'nativeVlc: Boolean, onDelivery: (Boolean) -> Unit,',
-                'nativeVlc: Boolean, manualEmbedded: Boolean = false, onDelivery: (Boolean) -> Unit,')
+    text = once(text, '    internal fun requestViewer(\n        ctx: Context, request: PlayRequest?, selectedIndex: Int,\n        nativeVlc: Boolean, onDelivery: (Boolean) -> Unit,',
+                '    internal fun requestViewer(\n        ctx: Context, request: PlayRequest?, selectedIndex: Int,\n        nativeVlc: Boolean, manualEmbedded: Boolean = false, onDelivery: (Boolean) -> Unit,')
     text = once(text, 'previous.fileIndex == index && previous.mediaKey == mediaKey) previous',
                 'previous.fileIndex == index && previous.mediaKey == mediaKey &&\n            previous.manualEmbedded == manualEmbedded) previous')
     text = once(text, 'else Current(randomHex(), hash, index, mediaKey, "PLAY_REQUEST_ACCEPTED")',
@@ -535,16 +535,19 @@ def patch_manual_activity(text: str) -> str:
             showMessage("Đang cập nhật phụ đề, hãy thử lại.", true)
             return
         }
-        if (manualEmbedded && current == null) return
-        if (manualEmbedded) {
+        if (current == null || engine !is VlcEngine || !::session.isInitialized ||
+            session.request !== current) return
+        if (manualEmbedded && (p4LanScope != null || p4ActivationInFlight ||
+                p4OverlayState != null || P3SelectedMediaPublisher.viewerRequested(
+                    applicationContext, current, index(), true))) {
             // Reuse the existing OFF path before switching sources, not a
             // second P4 session or a second job for the same media.
             cancelP3ViewerAndP4(current)
-        }
-        clearP4Overlay()
-        engine.selectSubtitle(null)''')
+        }''')
     text = once(text, 'applicationContext, current, selectedIndex, engine is VlcEngine\n        ) { acknowledged ->',
                 'applicationContext, current, selectedIndex, engine is VlcEngine, manualEmbedded\n        ) { acknowledged ->')
+    text = once(text, '        if (allowed) {\n            p3ActivationAttempts = 0',
+                '        if (allowed) {\n            clearP4Overlay()\n            engine.selectSubtitle(null)\n            p3ActivationAttempts = 0')
     text = once(text, 'showMessage("Đang gửi yêu cầu tìm Vietsub cho phim này đến PC...", false)',
                 '''showMessage(if (manualEmbedded) "Đang đọc phụ đề EN trong phim..."
                 else "Đang gửi yêu cầu tìm Vietsub cho phim này đến PC...", false)''')
@@ -554,9 +557,14 @@ def patch_manual_activity(text: str) -> str:
                 if (!explicit || p3LastDelivery == true)
                     beginP4Activation(expectedEmbeddedSource = restored)''')
     text = once(text, '        add(if (p4BackgroundEnabled()) "Nền mờ phụ đề: Bật"',
-                '''        add("Dịch phụ đề EN trong phim", "AD01.26") {
+                '''        val embeddedActive = ::session.isInitialized &&
+            P1ProductionSubtitles.automaticSourceMode(applicationContext, session.request, index()) == "embedded" &&
+            (p4LanScope != null || p4ActivationInFlight || restoredEmbeddedSource() != null ||
+                P3SelectedMediaPublisher.viewerRequested(applicationContext, session.request, index(), engine is VlcEngine))
+        add(if (embeddedActive) "Tắt dịch EN trong phim" else "Dịch phụ đề EN trong phim", "AD01.26") {
             val current = if (::session.isInitialized) session.request else null
-            requestVietsubForCurrent(current, manualEmbedded = true)
+            if (embeddedActive) cancelP3ViewerAndP4(current)
+            else requestVietsubForCurrent(current, manualEmbedded = true)
         }
         add(if (p4BackgroundEnabled()) "Nền mờ phụ đề: Bật"''')
     text = once(text, '        val receiver = p4SignedReceiver ?: return "P4_NOT_PAIRED"',

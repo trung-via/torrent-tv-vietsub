@@ -251,6 +251,20 @@ class R2RollingTests(unittest.TestCase):
         processor = wiring.trusted_v3_factory(self.flow)
         if manual:
             self.current = replace(self.current, source_mode="embedded")
+            # A real verified native external EN pointer must not win when
+            # the user explicitly selected embedded EN.
+            from agy_v13_browser_evidence import VERIFICATION_REVISION
+            from agy_v13_native_producer import _job, _write
+            raw = self.source.read_bytes()
+            asset = Asset(0, "en", "srt", raw, hashlib.sha256(raw).hexdigest(), 240)
+            job = _job(self.cache, MEDIA)
+            job.mkdir(parents=True)
+            _write(job / "verified.json", {"filename": MEDIA.filename,
+                "sha256": asset.sha256, "cues": 240,
+                "verification_revision": VERIFICATION_REVISION})
+            external = DualSubtitleCatalog(self.cache, native=True)
+            external.record(MEDIA, FP, "ai_en", asset, self.source, release_matched=True)
+            self.assertEqual(external.read(MEDIA, FP, "ai_en").sha256, asset.sha256)
         self.assertIs(processor.flow.worker, self.worker)
         self.assertIs(processor.flow.torrent_embedded_en._config, read_selected.config)
         p4 = wiring.p4_gateway
@@ -340,6 +354,8 @@ class R2RollingTests(unittest.TestCase):
             self.assertEqual(self.provider.calls,calls)
             if manual:
                 proof.assert_not_called()
+                self.assertEqual(external.read(MEDIA, FP, "ai_en").sha256, asset.sha256)
+                self.assertEqual(self.source.read_bytes(), raw)
 
     def test_first_120_available_before_full_240_with_one_p2_job(self):
         pending = self.activate("1" * 32)
