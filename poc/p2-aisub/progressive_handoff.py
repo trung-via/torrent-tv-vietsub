@@ -43,10 +43,12 @@ class SubtitleRevision:
     last_end_ms: int
     sha256: str
     payload: bytes
+    coverage: str = "prefix"
 
     @property
     def complete(self) -> bool:
-        return self.translated_count == self.total_count
+        # Embedded Cues index coverage is not full-film subtitle coverage.
+        return self.coverage == "prefix" and self.translated_count == self.total_count
 
 
 def _windows(

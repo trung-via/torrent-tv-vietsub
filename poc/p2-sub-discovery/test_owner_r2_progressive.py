@@ -186,6 +186,83 @@ class R2RollingTests(unittest.TestCase):
             return self.worker.run(
                 self.handoff, max_new_windows=max_new_windows)
 
+
+    def test_embedded_aggregate_signed_feed_restores_and_never_claims_full_film(self):
+        from owner_embedded_smart_seek import (
+            EmbeddedIndex, EmbeddedCapture, save_capture, translate_segments,
+        )
+        from owner_selected_file_resolver import TorrServerSelectedFile
+        from revision_delivery import SignedSubtitleOffer, PairedSubtitleReceiver
+        from paired_activation import derive_session_secret
+        from progressive_handoff import SubtitleRevision
+        from dataclasses import replace
+        from unittest.mock import patch
+        import base64
+        # Existing normal cache deliberately absent: native source proof owns
+        # the fallback selection. No actual browser or TorrServer operations.
+        self.flow.source_acquirer = type("Acquirer", (), {"native_v13": True})()
+        selected = TorrServerSelectedFile(MEDIA.file_index, MEDIA.filename, 10000)
+        index = EmbeddedIndex(FP, 10000, 7, 1000000, 0, 10000,
+                              "c"*64, tuple((i*2000,i*10,0) for i in range(22)))
+        def captured(ids):
+            return EmbeddedCapture(index, tuple((i,i*2000,i*2000+1000,
+                 "Synthetic EN %d" % i) for i in ids), "SMART_SEEK_PARTIAL", len(ids))
+        registry = R2OwnerProgressiveRegistry(
+            read_verified_current_playback=lambda: self.current,
+            read_verified_torrserver_file=lambda *_: selected)
+        registry.bind_existing_flow(self.flow)
+        p4 = PairedActivation(device_secret=KEY, supplied={},
+                              authenticated_progressive_factory=registry.resolve_progressive)
+        def activate(n):
+            nonce = format(n, "032x")
+            return p4.activate(dict(schema="TTV-P4-ACTIVATE-V1",media_key=MEDIA_KEY,
+                nonce=nonce,auth=activation_request_mac(KEY,MEDIA_KEY,nonce)))
+        def decode(feed):
+            data=json.loads(feed.latest())
+            return SignedSubtitleOffer(session_id=data["session_id"],media_key=data["media_key"],
+                source_sha256=data["source_sha256"],version=data["version"],fmt=data["fmt"],
+                translated_count=data["translated_count"],total_count=data["total_count"],
+                last_end_ms=data["last_end_ms"],payload_sha256=data["payload_sha256"],
+                payload=base64.b64decode(data["payload_b64"]),signature=data["signature"],
+                coverage=data["coverage"])
+        with patch("agy_v13_native_producer.retained_native_no_source", return_value=True):
+            first = captured(range(2,22))
+            save_capture(self.cache, first)
+            translate_segments(self.cache, first, self.worker)
+            a = activate(1)
+            sid = a["session_id"]
+            feed = p4.feed_for(sid)
+            old = decode(feed)
+            self.assertEqual((old.version,old.translated_count,old.total_count),(20,20,22))
+            self.assertEqual(json.loads(feed.latest())["schema"],"TTV-P4-LAN-REVISION-V2")
+            self.assertFalse(p4.validate_voice_for(sid))
+            final = captured(range(22))
+            save_capture(self.cache, final)
+            translate_segments(self.cache, final, self.worker)
+            calls = list(self.provider.calls)
+            with patch.object(self.worker, "run", side_effect=AssertionError("no provider")):
+                self.assertTrue(p4.refresh_for(sid))
+                new = decode(feed)
+                self.assertEqual(new.source_sha256,old.source_sha256)
+                self.assertEqual((new.version,new.translated_count,new.total_count),(22,22,22))
+                self.assertFalse(SubtitleRevision(new.version,new.source_sha256,new.media_key,
+                    new.fmt,new.translated_count,new.total_count,new.last_end_ms,
+                    new.payload_sha256,new.payload,coverage=new.coverage).complete)
+                # Signature authenticates the coverage mode, not merely bytes.
+                receiver=PairedSubtitleReceiver(session_id=sid,media_key=MEDIA_KEY,
+                    source_sha256=new.source_sha256,
+                    pairing_secret=derive_session_secret(KEY,sid,MEDIA_KEY,new.source_sha256))
+                args=dict(active_session=sid,active_media_key=MEDIA_KEY,
+                    subtitles_choice="ON",engine="VLC",on_g2_apply=lambda *_: True)
+                with self.assertRaisesRegex(ValueError,"AUTHENTICATION_FAILED"):
+                    receiver.receive(replace(new,coverage="prefix"),**args)
+                self.assertEqual(receiver.receive(old,**args),"APPLIED_TO_G2")
+                self.assertEqual(receiver.receive(new,**args),"APPLIED_TO_G2")
+                self.assertEqual(decode(p4.feed_for(activate(2)["session_id"])).payload,new.payload)
+                self.current=replace(self.current,viewer_choice="OFF")
+                self.assertFalse(p4.refresh_for(sid))
+            self.assertEqual(self.provider.calls,calls)
+
     def test_first_120_available_before_full_240_with_one_p2_job(self):
         pending = self.activate("1" * 32)
         self.assertIsNone(pending.latest())  # P4 GET 204 before first batch.

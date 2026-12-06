@@ -53,7 +53,8 @@ class R2OwnerProgressiveRegistry(P3OwnerReadyRegistry):
     def __init__(self, *, read_verified_current_playback: Callable,
                  on_status: Callable[[str], None] | None = None,
                  voiceover_lane: object | None = None,
-                 voiceover_consumer: object | None = None):
+                 voiceover_consumer: object | None = None,
+                 read_verified_torrserver_file: Callable | None = None):
         super().__init__(
             read_verified_current_playback=read_verified_current_playback)
         if on_status is not None and not callable(on_status):
@@ -66,6 +67,9 @@ class R2OwnerProgressiveRegistry(P3OwnerReadyRegistry):
             raise P3ReadyRejected("P4_VOICE_MEDIA_BINDER_INVALID")
         self._voiceover_lane = voiceover_lane
         self._voiceover_consumer = voiceover_consumer
+        if read_verified_torrserver_file is not None and not callable(read_verified_torrserver_file):
+            raise P3ReadyRejected("P4_EMBEDDED_READER_INVALID")
+        self._embedded_selected = read_verified_torrserver_file
 
     def _status(self, code: str) -> None:
         """Only source-owned enum; status reporting cannot affect delivery."""
@@ -523,9 +527,124 @@ class R2OwnerProgressiveRegistry(P3OwnerReadyRegistry):
             except Exception:
                 self._status("VOICEOVER_MEDIA_BIND_FAILED")
 
+    def _resolve_embedded(self, media_key: str) -> AuthenticatedProgressiveSource | None:
+        """Read committed embedded VI through the existing authenticated feed.
+
+        No worker invocation, cache extraction, new queue or persisted P4
+        state. The source identity is stable across growing ordinal coverage.
+        This seam is only used by a composition supplying the verified reader.
+        """
+        from owner_embedded_smart_seek import aggregate_segments
+        from owner_selected_file_resolver import TorrServerSelectedFile
+        from agy_v13_native_producer import retained_native_no_source
+        with self._lock:
+            flow = self._flow
+        if (self._embedded_selected is None or flow is None
+                or getattr(getattr(flow, "source_acquirer", None), "native_v13", False) is not True):
+            return None
+        current = self._read()
+        if not isinstance(current, CurrentPlaying):
+            raise P3ReadyRejected("P4_EMBEDDED_CURRENT_TV_MISSING")
+        media = Media(current.server_id, current.torrent_hash.lower(),
+                      current.file_index, current.video_name)
+        fingerprint = _fingerprint(current.server_id, current.torrent_hash,
+                                   current.file_index)
+        session = current.tv_session_id
+        self._current(media, session, fingerprint)
+        if p4_key_from_verified_current(media, current) != media_key:
+            return None
+        catalog = DualSubtitleCatalog(flow.cache_root, native=True)
+        if (catalog.read(media, fingerprint, "ai_en") is not None
+                or not retained_native_no_source(flow.cache_root, media)):
+            return None
+
+        def read_capture():
+            live = self._current(media, session, fingerprint)
+            if p4_key_from_verified_current(media, live) != media_key:
+                raise P3ReadyRejected("P4_EMBEDDED_MEDIA_KEY_CHANGED")
+            record = self._embedded_selected(media.server_profile_id,
+                         media.torrent_hash, media.file_index)
+            if not isinstance(record, TorrServerSelectedFile):
+                raise P3ReadyRejected("P4_EMBEDDED_SELECTED_FILE_MISSING")
+            if catalog.read(media, fingerprint, "ai_en") is not None:
+                raise P3ReadyRejected("P4_EMBEDDED_SOURCE_CHANGED")
+            return record, catalog.read_embedded(media, fingerprint, record)
+
+        selected, saved = read_capture()
+        if saved is None:
+            return None
+
+        def identity(capture):
+            idx = capture.index
+            doc = json.dumps({"schema": "TTV-P4-EMBEDDED-INDEX-V1",
+                              "fingerprint": idx.source_fingerprint,
+                              "size": idx.file_size, "track": idx.track,
+                              "index": idx.sha256}, sort_keys=True,
+                             separators=(",", ":")).encode("ascii")
+            return hashlib.sha256(doc).hexdigest()
+
+        source_sha = identity(saved)
+        bound = None
+        latest = None
+        from threading import Lock
+        refresh_lock = Lock()
+
+        def refresh():
+            nonlocal latest
+            with refresh_lock:
+                record, snapshot = read_capture()
+                if (snapshot is None or identity(snapshot) != source_sha
+                        or (record.id, record.path, record.length) !=
+                           (selected.id, selected.path, selected.length)):
+                    raise P3ReadyRejected("P4_EMBEDDED_SOURCE_CHANGED")
+                aggregate = aggregate_segments(flow.cache_root, snapshot, flow.worker)
+                live = self._current(media, session, fingerprint)
+                if p4_key_from_verified_current(media, live) != media_key:
+                    raise P3ReadyRejected("P4_EMBEDDED_MEDIA_KEY_CHANGED")
+                if aggregate is None:
+                    if latest is not None:
+                        raise P3ReadyRejected("P4_EMBEDDED_CHECKPOINT_LOST")
+                    return
+                if latest is not None:
+                    # Existing committed ordinal/text pairs may never vanish
+                    # or change. Insertion before/between/after is allowed.
+                    old = dict(zip(latest.ordinals, parse_cues(latest.payload, "srt")))
+                    new = dict(zip(aggregate.ordinals, parse_cues(aggregate.payload, "srt")))
+                    if any(o not in new or (c.start_ms,c.end_ms,c.text) !=
+                           (new[o].start_ms,new[o].end_ms,new[o].text)
+                           for o,c in old.items()):
+                        raise P3ReadyRejected("P4_EMBEDDED_REVISION_NOT_MONOTONIC")
+                cues = parse_cues(aggregate.payload, "srt")
+                count = len(aggregate.ordinals)
+                mapped = SubtitleRevision(count, source_sha, media_key, "srt",
+                    count, aggregate.indexed_count, cues[-1].end_ms,
+                    aggregate.sha256, aggregate.payload, coverage="embedded_index")
+                bound.publish(mapped)
+                latest = aggregate
+
+        def subscribe(feed):
+            nonlocal bound
+            if (not isinstance(feed, SessionRevisionFeed) or bound is not None
+                    or feed.media_key != media_key or feed.source_sha256 != source_sha):
+                raise P3ReadyRejected("P4_EMBEDDED_FEED_INVALID")
+            bound = feed
+            refresh()
+
+        def validate_voice():
+            # Ordinary voiceover is unchanged. Segment-local job IDs are
+            # not a valid narration stream for this aggregate source.
+            raise P3ReadyRejected("P4_EMBEDDED_VOICE_NOT_BOUND")
+
+        return AuthenticatedProgressiveSource(media_key, source_sha, subscribe,
+                                              refresh, validate_voice)
+
     def resolve_progressive(self, media_key: str
                             ) -> AuthenticatedProgressiveSource | None:
         status = self._restore_current_checkpoint(media_key)
+        if status == "EN_INDEX_NOT_READY":
+            embedded = self._resolve_embedded(media_key)
+            if embedded is not None:
+                return embedded
         with self._lock:
             receipt = self._rolling.get(media_key)
         if receipt is None or receipt.media_key != media_key:
