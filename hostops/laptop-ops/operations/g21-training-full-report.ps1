@@ -27,10 +27,19 @@ def run():
     assert MODEL=='gemini-4-neon-low'
     # Bind original successful R2 run by exact media fingerprint and install epoch;
     # never export the fingerprint, raw media title, candidate ID, path or URL.
-    fp='f7ebad4c93a00d9386fbc5df0faa788ab31fa189ed5b5b18e8d6d2dc5a3ee970'
-    cache=root.parent/'subtitle-trials';job=cache/'.native-v13'/fp
-    proof=read(job/'evidence.json');media=Media(**proof['media'])
-    assert _job(cache,media)==job and re.search(r'\bthe rip\b',re.sub(r'[^a-z0-9]+',' ',media.filename.lower()))
+    cache=root.parent/'subtitle-trials';matches=[]
+    for candidate in (cache/'.native-v13').iterdir():
+        if not candidate.is_dir() or candidate.is_symlink() or not re.fullmatch(r'[a-f0-9]{64}',candidate.name):continue
+        try:
+            if not (candidate/'verified.json').is_file():continue
+            started=read(candidate/'provider.started.json',4096)['started']
+            if started<1796548575:continue
+            p=read(candidate/'evidence.json');m=Media(**p['media'])
+            if _job(cache,m)!=candidate or not re.search(r'\bthe rip\b',re.sub(r'[^a-z0-9]+',' ',m.filename.lower())) or len(p['outcomes'])!=36:continue
+            matches.append((candidate,p,m))
+        except (ValueError,OSError,KeyError,TypeError):continue
+    assert len(matches)==1
+    job,proof,media=matches[0]
     _,asset=_retained_verified(job,media)
     wall=read(job/'provider.started.json',4096)['started']
     assert wall>=1796548575
