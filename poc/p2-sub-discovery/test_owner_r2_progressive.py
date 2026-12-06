@@ -203,7 +203,11 @@ class R2RollingTests(unittest.TestCase):
         from owner_torrserver_readonly import OwnerLocalTorrServer
         from p3_owner_state_wiring import OwnerP3StatusComposition
         from p3_owner_state_wiring_r2 import compose_owner_redmi_status
+        from voiceover_audio_lane import VoiceoverAudioLane
+        from voiceover_revision import plan_voiceover, ADAPTIVE_VOICE_ID, HA_MY_VOICE_ID
         import base64
+        voice_lane = Mock(spec=VoiceoverAudioLane)
+        voice_consumer = Mock()
         # Native R2 composition, not a manually injected registry/translator.
         # The retained source decision prevents another discovery call.
         acquirer = Mock(side_effect=AssertionError("no acquisition replay"))
@@ -227,7 +231,8 @@ class R2RollingTests(unittest.TestCase):
         with patch("p3_owner_state_wiring_r2._compose_r0", return_value=base), \
                 patch("p3_owner_state_wiring_r2.make_p3_p4_handler_r0"):
             wiring = compose_owner_redmi_status(paired_device_secret=KEY,
-                enable_verified_vietsub_ready=True)
+                enable_verified_vietsub_ready=True, voiceover_lane=voice_lane,
+                voiceover_consumer=voice_consumer)
         processor = wiring.trusted_v3_factory(self.flow)
         self.assertIs(processor.flow.worker, self.worker)
         self.assertIs(processor.flow.torrent_embedded_en._config, read_selected.config)
@@ -264,7 +269,13 @@ class R2RollingTests(unittest.TestCase):
             old = decode(feed)
             self.assertEqual((old.version,old.translated_count,old.total_count),(20,20,22))
             self.assertEqual(json.loads(feed.latest())["schema"],"TTV-P4-LAN-REVISION-V2")
-            self.assertFalse(p4.validate_voice_for(sid))
+            voice_consumer.offer.assert_not_called()
+            self.assertTrue(p4.validate_voice_for(sid, voice_id=ADAPTIVE_VOICE_ID, at_ms=4000))
+            first_voice = voice_consumer.offer.call_args.args[0]
+            old_units = plan_voiceover(first_voice, voice_id=ADAPTIVE_VOICE_ID).new_cues
+            self.assertEqual(tuple(c.number for c in old_units), tuple(range(3, 23)))
+            self.assertTrue(p4.validate_voice_for(sid, voice_id=ADAPTIVE_VOICE_ID, at_ms=5000))
+            voice_consumer.offer.assert_called_once()
             final = captured(range(22))
             outcome = step(final, resume=True)
             self.assertEqual((outcome.embedded_state, outcome.translated_cues), ("INDEX_TRANSLATED", 22))
@@ -288,9 +299,24 @@ class R2RollingTests(unittest.TestCase):
                     receiver.receive(replace(new,coverage="prefix"),**args)
                 self.assertEqual(receiver.receive(old,**args),"APPLIED_TO_G2")
                 self.assertEqual(receiver.receive(new,**args),"APPLIED_TO_G2")
-                self.assertEqual(decode(p4.feed_for(activate(2)["session_id"])).payload,new.payload)
-                self.current=replace(self.current,viewer_choice="OFF")
+                self.assertTrue(p4.validate_voice_for(sid, voice_id=ADAPTIVE_VOICE_ID, at_ms=5000))
+                full_voice = voice_consumer.offer.call_args.args[0]
+                recovered = plan_voiceover(full_voice, voice_id=ADAPTIVE_VOICE_ID,
+                    completed_keys=tuple(c.tts_key for c in old_units))
+                self.assertEqual(tuple(c.number for c in recovered.new_cues), (1, 2))
+                self.assertEqual(recovered.completed_count, 20)
+                self.assertTrue(p4.validate_voice_for(sid, voice_id=HA_MY_VOICE_ID, at_ms=5000))
+                self.assertNotEqual(plan_voiceover(full_voice, voice_id=HA_MY_VOICE_ID).new_cues[-1].tts_key,
+                                    old_units[-1].tts_key)
+                # A fresh session can reuse A without replay; old A scope is revoked.
+                self.current=replace(self.current,tv_session_id="c"*32)
+                reopened = activate(2)["session_id"]
+                self.assertEqual(decode(p4.feed_for(reopened)).payload,new.payload)
                 self.assertFalse(p4.refresh_for(sid))
+                self.assertTrue(p4.validate_voice_for(reopened, voice_id=ADAPTIVE_VOICE_ID, at_ms=4000))
+                self.current=replace(self.current,viewer_choice="OFF")
+                self.assertFalse(p4.refresh_for(reopened))
+                self.assertFalse(p4.validate_voice_for(reopened, voice_id=ADAPTIVE_VOICE_ID))
             self.assertEqual(self.provider.calls,calls)
 
     def test_first_120_available_before_full_240_with_one_p2_job(self):

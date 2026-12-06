@@ -44,6 +44,9 @@ class SubtitleRevision:
     sha256: str
     payload: bytes
     coverage: str = "prefix"
+    # Owner-local only; signed subtitle payload remains the existing V1/V2.
+    embedded_ordinals: tuple[int, ...] = ()
+    embedded_voice_runs: tuple[tuple[int, ...], ...] = ()
 
     @property
     def complete(self) -> bool:

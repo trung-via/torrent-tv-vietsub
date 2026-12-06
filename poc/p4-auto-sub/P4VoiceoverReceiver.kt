@@ -96,6 +96,14 @@ internal class P4VoiceoverReceiver(
         }
     }
 
+    /** Sparse rescans may revisit an already queued offer; never fetch its WAV again. */
+    @Synchronized
+    fun alreadyAccepted(offer: P4VoiceoverOffer): Boolean {
+        val prior = heard[offer.ttsKey] ?: return false
+        require(prior == offer.wavSha256) { "P4_VOICE_KEY_COLLISION" }
+        return true
+    }
+
     @Synchronized
     fun close() {
         secret.fill(0)

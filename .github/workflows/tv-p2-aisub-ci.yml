@@ -57,6 +57,8 @@ jobs:
           test "$(git -C "$p4_root" rev-parse FETCH_HEAD)" = "$p4_base"
           git -C "$p4_root" checkout --quiet "$p4_base" -- poc/p4-auto-sub poc/p2-aisub
           python3 poc/p2-source/p4_applied_cursor.py --baseline-root "$p4_root"
+          kotlinc "$p4_root/poc/p4-auto-sub/P4SignedReceiver.kt" "$p4_root/poc/p4-auto-sub/P4SignedReceiverSmoke.kt" -include-runtime -d "$RUNNER_TEMP/p4-signed-receiver.jar"
+          java -jar "$RUNNER_TEMP/p4-signed-receiver.jar"
           kotlinc -classpath "$android_jar" \
             "$p4_root/poc/p4-auto-sub/P4LanClient.kt" \
             "$p4_root/poc/p4-auto-sub/P4PinnedTls.kt" \

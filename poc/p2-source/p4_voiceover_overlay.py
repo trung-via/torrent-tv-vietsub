@@ -260,6 +260,7 @@ def patch_activity(text: str) -> str:
                                 p4ReadySession = sid
                                 p4ReadyCount = offer.translatedCount
                                 p4ReadyTotal = offer.totalCount
+                                p4VoiceController?.setEmbeddedIndex(offer.coverage == "embedded_index")
                                 if (firstReady) showMessage(
                                     "Vietsub AI đã sẵn sàng", false)
                                 android.util.Log.i("TorrentTV-Vietsub", "P4_TV_OVERLAY_INSTALLED")''')

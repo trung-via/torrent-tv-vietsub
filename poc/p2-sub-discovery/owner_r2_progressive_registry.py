@@ -586,11 +586,16 @@ class R2OwnerProgressiveRegistry(P3OwnerReadyRegistry):
         source_sha = identity(saved)
         bound = None
         latest = None
+        voice_revision = None
+        voice_requested = False
+        requested_voice = None
+        requested_at = None
+        offered_version = None
         from threading import Lock
         refresh_lock = Lock()
 
         def refresh():
-            nonlocal latest
+            nonlocal latest, voice_revision
             with refresh_lock:
                 record, snapshot = read_capture()
                 if (snapshot is None or identity(snapshot) != source_sha
@@ -618,9 +623,12 @@ class R2OwnerProgressiveRegistry(P3OwnerReadyRegistry):
                 count = len(aggregate.ordinals)
                 mapped = SubtitleRevision(count, source_sha, media_key, "srt",
                     count, aggregate.indexed_count, cues[-1].end_ms,
-                    aggregate.sha256, aggregate.payload, coverage="embedded_index")
+                    aggregate.sha256, aggregate.payload, coverage="embedded_index",
+                    embedded_ordinals=aggregate.ordinals,
+                    embedded_voice_runs=aggregate.voice_runs)
                 bound.publish(mapped)
                 latest = aggregate
+                voice_revision = mapped
 
         def subscribe(feed):
             nonlocal bound
@@ -630,10 +638,34 @@ class R2OwnerProgressiveRegistry(P3OwnerReadyRegistry):
             bound = feed
             refresh()
 
-        def validate_voice():
-            # Ordinary voiceover is unchanged. Segment-local job IDs are
-            # not a valid narration stream for this aggregate source.
-            raise P3ReadyRejected("P4_EMBEDDED_VOICE_NOT_BOUND")
+        def validate_voice(*, voice_id: str | None = None, at_ms: int | None = None):
+            nonlocal voice_requested, requested_voice, requested_at, offered_version
+            if self._voiceover_lane is None or self._voiceover_consumer is None:
+                raise P3ReadyRejected("P4_EMBEDDED_VOICE_NOT_BOUND")
+            live = self._current(media, session, fingerprint)
+            if p4_key_from_verified_current(media, live) != media_key:
+                raise P3ReadyRejected("P4_EMBEDDED_MEDIA_KEY_CHANGED")
+            # Existing authenticated WAV reads only validate scope. Manifest
+            # reads can reoffer newer committed VI, never invoke translation.
+            if voice_requested and voice_id is None:
+                return
+            refresh()
+            self._voiceover_lane.bind_verified_media(worker_media_key=media_key,
+                tv_media_key=media_key, source_sha256=source_sha)
+            changed = (not voice_requested or voice_id != requested_voice or
+                (at_ms is not None and requested_at is not None and abs(at_ms - requested_at) > 20_000))
+            if changed:
+                self._voiceover_consumer.request_media(media_key, source_sha,
+                    voice_id=voice_id, at_ms=at_ms)
+                voice_requested = True
+                requested_voice = voice_id
+            if voice_id is not None:
+                requested_at = at_ms
+            revision = voice_revision
+            if revision is not None and (changed or offered_version != revision.version):
+                self._voiceover_consumer.offer(revision)
+                offered_version = revision.version
+            self._current(media, session, fingerprint)
 
         return AuthenticatedProgressiveSource(media_key, source_sha, subscribe,
                                               refresh, validate_voice)

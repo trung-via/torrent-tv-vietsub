@@ -609,6 +609,7 @@ class EmbeddedAggregate:
     indexed_count: int
     sha256: str
     payload: bytes
+    voice_runs: tuple[tuple[int, ...], ...] = ()
 
     @property
     def index_complete(self):
@@ -721,6 +722,7 @@ def aggregate_segments(root, saved, worker):
     found = _validate_capture(saved, saved.index.source_fingerprint,
                               saved.index.file_size)
     translated = {}
+    voice_runs = []
     for seg in read_segments(root, saved, worker):
         revision = R2OwnerProgressiveRegistry._committed_revision(worker, seg.handoff)
         if revision is None:
@@ -733,6 +735,17 @@ def aggregate_segments(root, saved, worker):
             if (cue.start_ms, cue.end_ms) != (start, end) or ordinal in translated:
                 raise SmartSeekUnavailable("SMART_SEEK_SEGMENT_VI_INVALID")
             translated[ordinal] = cue
+        # Freeze narration grouping at immutable completed segment boundaries.
+        # Never group across missing ordinals or a later inserted segment.
+        if revision.complete:
+            run = []
+            for ordinal in seg.ordinals:
+                if run and ordinal != run[-1] + 1:
+                    voice_runs.append(tuple(run))
+                    run = []
+                run.append(ordinal)
+            if run:
+                voice_runs.append(tuple(run))
     if not translated:
         return None
     ordinals = tuple(sorted(translated))
@@ -742,7 +755,8 @@ def aggregate_segments(root, saved, worker):
     parse_cues(payload, "srt")
     return EmbeddedAggregate(saved.index.source_fingerprint, saved.index.sha256,
                              saved.index.track, ordinals, len(saved.index.points),
-                             hashlib.sha256(payload).hexdigest(), payload)
+                             hashlib.sha256(payload).hexdigest(), payload,
+                             tuple(sorted(voice_runs)))
 
 
 def translate_segments(root, saved, worker, *, on_aggregate=None):
