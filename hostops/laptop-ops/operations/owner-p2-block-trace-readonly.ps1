@@ -28,8 +28,8 @@ try:
     if health.get('schema')!='TTV-OWNER-AGENT-HEALTH-V1' or health.get('state')!='READY' or not 0<=age<=30 or type(health.get('pid')) is not int:
         out['scope']='HEALTH_STALE'; finish(); sys.exit(0)
     with log.open('rb') as f:
-        size=f.seek(0,2); start=max(0,size-524288)
-        f.seek(start); body=f.read(524288)
+        size=f.seek(0,2); start=max(0,size-8388608)
+        f.seek(start); body=f.read(8388608)
     if start: body=body.partition(b'\n')[2]
     lines=body.decode('utf-8','replace').splitlines()
     marks=[(i,int(m.group(1))) for i,line in enumerate(lines)
@@ -105,6 +105,38 @@ try:
             code=line.partition('=')[2]
             out['reason']=code if code in known or code=='UNCLASSIFIED' else 'OTHER'
     out['fault_site']=site+'_'+str(site_line) if site_line else site
+    # Bind latest blocked event to the requested film before reporting it.
+    m=re.search(r"OWNER_FULL_TRACE 'P2_EVENT_BLOCKED' (\{.*\})",current[blocks[-1]])
+    ev_id=ast.literal_eval(m.group(1)).get('event_id') if m else None
+    if not isinstance(ev_id,str) or not re.fullmatch(r'[a-f0-9]{32}',ev_id):
+        out.update(scope='LOCAL_READ_ERROR',reason='THE_RIP_EVENT_UNBOUND'); finish(); sys.exit(0)
+    ep=root/'inbox'/('event-'+ev_id+'.blocked')
+    if ep.is_symlink() or not ep.is_file() or not 0<ep.stat().st_size<=65536:
+        out.update(scope='LOCAL_READ_ERROR',reason='THE_RIP_EVENT_UNAVAILABLE'); finish(); sys.exit(0)
+    ev=json.loads(ep.read_text('utf-8-sig'))
+    name=re.sub(r'[^a-z0-9]+',' ',str(ev.get('selected_video_filename','')).lower())
+    fp=ev.get('source_fingerprint')
+    if ev.get('event_id')!=ev_id or not re.search(r'\bthe rip\b',name) or not isinstance(fp,str) or not re.fullmatch(r'[a-f0-9]{64}',fp) or not 0<=time.time()-ep.stat().st_mtime<=7200:
+        out.update(scope='LOCAL_READ_ERROR',reason='THE_RIP_EVENT_NOT_BOUND'); finish(); sys.exit(0)
+    base=root.parent/'subtitle-trials'
+    job=base/'.native-v13'/fp
+    out['provider_claim']='YES' if (job/'provider.started.json').is_file() else 'NO'
+    out['cache']='YES' if (base/('.dual-source-native-v13-'+fp+'-ai_en.json')).is_file() else 'NO'
+    candidates=[job/'terminal.json']
+    if job.parent.is_dir() and not job.parent.is_symlink():
+        candidates += [p/'terminal.json' for p in list(job.parent.glob(fp+'.preprovider-*'))[:16]]
+    candidates=[p for p in candidates if p.is_file() and not p.is_symlink() and not p.parent.is_symlink() and 0<p.stat().st_size<=4096]
+    if candidates:
+        term=max(candidates,key=lambda p:p.stat().st_mtime)
+        q=json.loads(term.read_text('utf-8-sig'))
+        v=q.get('reason')
+        if isinstance(v,str) and (v in known or (v.startswith('AGY_EN_') and re.fullmatch(r'AGY_EN_[A-Z0-9_]{3,65}',v) and v in (app/'poc/p2-sub-discovery/agy_v13_native_producer.py').read_text('utf-8-sig'))):
+            out['exception_code']=v
+        elif v is None and out['exception_code']=='NOT_OBSERVED':
+            out['exception_code']='TERMINAL_REASON_EMPTY'
+        if out['fault_site']=='NOT_OBSERVED':
+            out['fault_site']='agy_native_terminal'
+
 except Exception:
     out['scope']='LOCAL_READ_ERROR'
 finish()
