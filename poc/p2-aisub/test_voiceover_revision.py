@@ -108,6 +108,21 @@ class VoiceoverRevisionTests(unittest.TestCase):
         # Legacy cache identity and behavior remain independent.
         self.assertEqual(len(plan_voiceover(make(3), voice_id="legacy").new_cues), 3)
 
+    def test_ha_my_reuses_adaptive_grouping_but_not_mai_anh_cache(self):
+        from voiceover_revision import HA_MY_VOICE_ID
+        import hashlib
+        rows = (Cue(1, 0, 1000, "Nghe này,"), Cue(2, 1100, 2300, "chúng ta đi thôi."))
+        payload = render(rows, "srt")
+        rev = SubtitleRevision(1, "e"*64, A, "srt", 2, 2, 2300,
+                               hashlib.sha256(payload).hexdigest(), payload)
+        a = plan_voiceover(rev, voice_id=ADAPTIVE_VOICE_ID).new_cues
+        b = plan_voiceover(rev, voice_id=HA_MY_VOICE_ID).new_cues
+        self.assertEqual(len(a), 1)
+        self.assertEqual(len(b), 1)
+        self.assertEqual((a[0].number, a[0].last_number, a[0].start_ms, a[0].end_ms, a[0].text),
+                         (b[0].number, b[0].last_number, b[0].start_ms, b[0].end_ms, b[0].text))
+        self.assertNotEqual(a[0].tts_key, b[0].tts_key)
+
     def test_adaptive_does_not_join_explicit_turns_or_large_gap(self):
         import hashlib
         for text, start in (("- hãy chờ tôi.", 1050),

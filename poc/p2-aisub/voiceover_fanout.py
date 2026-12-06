@@ -41,7 +41,8 @@ class DualSubtitleVoiceConsumer:
         self._pending: dict[tuple[str, str], TranslationRevision] = {}
         self._seen: dict[tuple[str, str], tuple[int, str]] = {}
         self._require_request = require_request
-        self._requested: dict[tuple[str, str], None] = {}
+        self._requested: dict[tuple[str, str], tuple[str, int | None]] = {}
+        self._active_request: tuple[str, int | None] | None = None
         self._running = False
         self._active_key: tuple[str, str] | None = None
         self._preferred: tuple[str, str] | None = None
@@ -94,14 +95,19 @@ class DualSubtitleVoiceConsumer:
                 self._seen.pop(key, None)
                 excess -= 1
 
-    def request_media(self, media_key: str, source_sha256: str) -> None:
+    def request_media(self, media_key: str, source_sha256: str, *,
+                      voice_id: str | None = None, at_ms: int | None = None) -> None:
         """Remember explicit authenticated narration intent for this exact source."""
         with self._lock:
             if self._closed:
                 return
             key = (media_key, source_sha256)
+            selected = self.voice_id if voice_id is None else voice_id
+            if selected != self.voice_id and (not isinstance(self.voice_sink, VieNeuBatchConsumer)
+                    or selected not in self.voice_sink.voice_ids):
+                raise ValueError("VOICEOVER_VOICE_NOT_AVAILABLE")
             self._requested.pop(key, None)
-            self._requested[key] = None
+            self._requested[key] = (selected, at_ms)
             self._preferred = key
             self._trim_history()
 
@@ -110,9 +116,13 @@ class DualSubtitleVoiceConsumer:
         with self._lock:
             self._preferred = (media_key, source_sha256)
 
-    def _should_yield(self, key: tuple[str, str]) -> bool:
+    def _selection(self, key: tuple[str, str]) -> tuple[str, int | None]:
+        return self._requested.get(key, (self.voice_id, None))
+
+    def _should_yield(self, key: tuple[str, str], selection: tuple[str, int | None]) -> bool:
         with self._lock:
-            return self._preferred != key and self._preferred in self._pending
+            return (self._selection(key) != selection or
+                    (self._preferred != key and self._preferred in self._pending))
 
     def _offer(self, revision: TranslationRevision) -> None:
         key = revision.media_key, revision.source_sha256
@@ -135,7 +145,8 @@ class DualSubtitleVoiceConsumer:
                     # Reoffering an unchanged revision after an earlier TTS
                     # failure must be possible. The WAV receipt/inflight
                     # check (not _seen) decides whether a provider call is safe.
-                    if key in self._pending or key == self._active_key:
+                    if key in self._pending or (key == self._active_key
+                            and self._active_request == self._selection(key)):
                         return
             if key not in self._pending and len(self._pending) >= self.max_waiting_films:
                 if key != self._preferred:
@@ -163,18 +174,23 @@ class DualSubtitleVoiceConsumer:
                 if not self._pending:
                     self._running = False
                     self._active_key = None
+                    self._active_request = None
                     self._trim_history()
                     return
                 key = self._preferred if self._preferred in self._pending else next(iter(self._pending))
                 revision = self._pending.pop(key)
                 self._active_key = key
+                selection = self._selection(key)
+                self._active_request = selection
             try:
                 if isinstance(self.voice_sink, VieNeuBatchConsumer):
                     _, interrupted = self.voice_sink.consume(
-                        revision, should_yield=lambda: self._should_yield(key))
+                        revision, voice_id=selection[0], at_ms=selection[1],
+                        should_yield=lambda: self._should_yield(key, selection))
                     if interrupted:
                         with self._lock:
-                            if key not in self._pending and len(self._pending) < self.max_waiting_films:
+                            if (self._selection(key) == selection and key not in self._pending
+                                    and len(self._pending) < self.max_waiting_films):
                                 self._pending[key] = revision
                         self._note("VOICEOVER_YIELD_TO_CURRENT_FILM")
                 elif self.voice_sink is not None:
@@ -196,6 +212,7 @@ class VieNeuBatchConsumer:
 
     def __init__(self, *, wav_store: object, tts: object,
                  voice_id: str = DEFAULT_VOICE_CACHE_ID,
+                 voice_ids: tuple[str, ...] | None = None,
                  on_audio_ready: Callable[[TranslationRevision, object, object],
                                           object] | None = None,
                  status: Callable[[str], object] | None = None):
@@ -204,6 +221,7 @@ class VieNeuBatchConsumer:
         self.wav_store = wav_store
         self.tts = tts
         self.voice_id = voice_id
+        self.voice_ids = voice_ids or (voice_id,)
         # Optional *already session-gated* consumer; no LAN or TV listener
         # is installed by this class.
         self.on_audio_ready = on_audio_ready
@@ -215,9 +233,13 @@ class VieNeuBatchConsumer:
         return receipts
 
     def consume(self, revision: TranslationRevision, *,
-                should_yield: Callable[[], bool] = lambda: False
+                should_yield: Callable[[], bool] = lambda: False,
+                voice_id: str | None = None, at_ms: int | None = None,
                 ) -> tuple[tuple[object, ...], bool]:
-        full = plan_voiceover(revision, voice_id=self.voice_id)
+        selected = self.voice_id if voice_id is None else voice_id
+        if selected not in self.voice_ids:
+            raise ValueError("VOICEOVER_VOICE_NOT_AVAILABLE")
+        full = plan_voiceover(revision, voice_id=selected)
         # Local TTS retry counters belong to the exact EN source; the sole
         # consumer retains at most the same number of recent film histories.
         key = (revision.media_key, revision.source_sha256)
@@ -226,7 +248,11 @@ class VieNeuBatchConsumer:
         if len(self._failures) > _HISTORY_FILMS:
             self._failures.pop(next(iter(self._failures)))
         receipts = []
-        for cue in full.new_cues:
+        cues = full.new_cues
+        if at_ms is not None:
+            # Current clock first, then backfill earlier audio in the same slot.
+            cues = tuple(c for c in cues if c.end_ms > at_ms) + tuple(c for c in cues if c.end_ms <= at_ms)
+        for cue in cues:
             if should_yield():
                 return tuple(receipts), True
             try:
@@ -239,7 +265,9 @@ class VieNeuBatchConsumer:
                     prepare = getattr(self.tts, "prepare", None)
                     if callable(prepare):
                         prepare()
-                    present, _ = self.wav_store.synthesize(cue, self.tts.stream(cue))
+                    stream = (self.tts.stream(cue) if selected == self.voice_id
+                              else self.tts.stream(cue, voice_id=selected))
+                    present, _ = self.wav_store.synthesize(cue, stream)
                 failures.pop(cue.tts_key, None)
             except Exception as exc:
                 failures[cue.tts_key] = failures.get(cue.tts_key, 0) + 1
@@ -252,7 +280,10 @@ class VieNeuBatchConsumer:
             # Subtitle display duration is not a voice playback budget.
             if self.on_audio_ready is not None:
                 try:
-                    self.on_audio_ready(revision, cue, present)
+                    if selected == self.voice_id:
+                        self.on_audio_ready(revision, cue, present)
+                    else:
+                        self.on_audio_ready(revision, cue, present, voice_id=selected)
                 except Exception:
                     self._note("VOICEOVER_AUDIO_REGISTRATION_FAILED")
         # A grouped WAV may cover two source cues. A deferred open tail is
