@@ -51,6 +51,7 @@ class CurrentPlaying:
     # Native P4 media identity from authenticated signed P3 V2 heartbeat.
     # None is the original V1 fallback for older OMP versions.
     native_p4_media_key: str | None = None
+    source_mode: str = "auto"
 
 
 @dataclass(frozen=True)

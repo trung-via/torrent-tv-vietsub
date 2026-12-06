@@ -164,7 +164,7 @@ class DualSubtitleCatalog:
             os.fsync(handle.fileno())
         return receipt
 
-    def _verify_embedded_selection(self, media, fingerprint, selected):
+    def _verify_embedded_selection(self, media, fingerprint, selected, *, manual_embedded=False):
         """Same authenticated selected-file coordinates as the ordinary catalog."""
         from owner_selected_file_resolver import TorrServerSelectedFile, _one_basename
         from agy_v13_native_producer import retained_native_no_source
@@ -175,24 +175,29 @@ class DualSubtitleCatalog:
                 or _one_basename(selected.path) != media.filename
                 or not selected.path.lower().endswith(".mkv")):
             raise SubtitleApiError("DUAL_EMBEDDED_SELECTION_INVALID")
-        if not retained_native_no_source(self.root, media):
+        if type(manual_embedded) is not bool:
+            raise SubtitleApiError("DUAL_EMBEDDED_SELECTION_INVALID")
+        if not manual_embedded and not retained_native_no_source(self.root, media):
             raise SubtitleApiError("DUAL_EMBEDDED_NO_SOURCE_UNVERIFIED")
 
-    def read_embedded(self, media, fingerprint, selected):
+    def read_embedded(self, media, fingerprint, selected, *, manual_embedded=False):
         """Read a partial EN capture, never an ordinary complete ai_en Asset."""
         from owner_embedded_smart_seek import load_capture
-        self._verify_embedded_selection(media, fingerprint, selected)
+        self._verify_embedded_selection(media, fingerprint, selected,
+                                        manual_embedded=manual_embedded)
         return load_capture(self.root, fingerprint, selected.length)
 
-    def capture_embedded(self, media, fingerprint, selected, reader):
+    def capture_embedded(self, media, fingerprint, selected, reader, *, manual_embedded=False):
         """One warm-only step through the existing Owner's configured reader."""
         from owner_torrserver_embedded_en import OwnerTorrServerEmbeddedEnglishReader
         from owner_embedded_smart_seek import EmbeddedCapture
-        self._verify_embedded_selection(media, fingerprint, selected)
+        self._verify_embedded_selection(media, fingerprint, selected,
+                                        manual_embedded=manual_embedded)
         if not isinstance(reader, OwnerTorrServerEmbeddedEnglishReader):
             raise SubtitleApiError("DUAL_EMBEDDED_READER_INVALID")
         saved = reader.extract_warm(media, selected=selected, private_root=self.root)
-        durable = self.read_embedded(media, fingerprint, selected)
+        durable = self.read_embedded(media, fingerprint, selected,
+                                     manual_embedded=manual_embedded)
         if (not isinstance(saved, EmbeddedCapture) or durable is None
                 or saved.index != durable.index or saved.cues != durable.cues):
             raise SubtitleApiError("DUAL_EMBEDDED_CAPTURE_UNCOMMITTED")

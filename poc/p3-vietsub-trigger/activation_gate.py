@@ -35,6 +35,7 @@ class PlaybackSelected:
     subtitle_choice: str  # ON | REQUESTED | OFF | OTHER
     media_rights_approved: bool
     local_vi_state: str  # PRESENT | ABSENT | UNKNOWN
+    source_mode: str = "auto"  # signed TV viewer choice, separate from on/off
 
 
 @dataclass(frozen=True)
@@ -71,6 +72,8 @@ def evaluate_playback(event: PlaybackSelected) -> TriggerDecision:
         return TriggerDecision("HOLD", "MEDIA_IDENTITY_UNVERIFIED")
     if event.owner_auto_enabled is not True:
         return TriggerDecision("SKIP", "OWNER_AUTO_DISABLED")
+    if event.source_mode not in ("auto", "embedded"):
+        return TriggerDecision("HOLD", "SUBTITLE_CHOICE_UNKNOWN")
     if event.subtitle_choice not in ("ON", "REQUESTED", "OFF", "OTHER"):
         return TriggerDecision("HOLD", "SUBTITLE_CHOICE_UNKNOWN")
     if event.subtitle_choice not in ("ON", "REQUESTED"):
@@ -91,7 +94,8 @@ def evaluate_playback(event: PlaybackSelected) -> TriggerDecision:
         str(event.file_index),
     )
     fingerprint = sha256("\x00".join(parts).encode("utf-8")).hexdigest()
-    return TriggerDecision("DISPATCH", "SEARCH_VI_FAST_THEN_EN", fingerprint)
+    return TriggerDecision("DISPATCH", "EMBEDDED_EN_DIRECT" if event.source_mode == "embedded"
+                           else "SEARCH_VI_FAST_THEN_EN", fingerprint)
 
 
 class ActivationDeduplicator:
@@ -101,7 +105,7 @@ class ActivationDeduplicator:
     remain the authoritative protection against duplicate provider/model calls.
     """
     def __init__(self) -> None:
-        self._last: tuple[str, str] | None = None
+        self._last: tuple[str, str, str] | None = None
 
     def consider(self, event: PlaybackSelected) -> TriggerDecision:
         decision = evaluate_playback(event)
@@ -117,7 +121,7 @@ class ActivationDeduplicator:
                         "VIEWER_OFF_OR_OTHER", "OWNER_AUTO_DISABLED")):
                 self._last = None
             return decision
-        token = (event.tv_session_id, decision.local_fingerprint or "")
+        token = (event.tv_session_id, decision.local_fingerprint or "", event.source_mode)
         if token == self._last:
             return TriggerDecision("SKIP", "DUPLICATE_CURRENT_PLAY_EVENT",
                                    decision.local_fingerprint)

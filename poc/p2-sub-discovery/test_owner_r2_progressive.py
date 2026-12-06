@@ -188,7 +188,22 @@ class R2RollingTests(unittest.TestCase):
                 self.handoff, max_new_windows=max_new_windows)
 
 
+    def test_manual_embedded_pending_never_uses_ordinary_cached_feed(self):
+        ordinary = self.activate("1"*32)
+        self.run_worker(max_new_windows=1)
+        self.assertIsNotNone(ordinary.latest())
+        self.current = replace(self.current, source_mode="embedded")
+        self.assertIsNone(self.registry.resolve_progressive(MEDIA_KEY))
+        self.assertIsNone(self.registry.resolve_ai_default(MEDIA_KEY))
+        self.assertFalse(self.p4.refresh_for(ordinary.session_id))
+
     def test_embedded_aggregate_signed_feed_restores_and_never_claims_full_film(self):
+        self._exercise_embedded_aggregate(manual=False)
+
+    def test_manual_embedded_aggregate_without_native_no_source(self):
+        self._exercise_embedded_aggregate(manual=True)
+
+    def _exercise_embedded_aggregate(self, *, manual):
         from owner_embedded_smart_seek import (
             EmbeddedIndex, EmbeddedCapture, save_capture,
         )
@@ -234,6 +249,22 @@ class R2RollingTests(unittest.TestCase):
                 enable_verified_vietsub_ready=True, voiceover_lane=voice_lane,
                 voiceover_consumer=voice_consumer)
         processor = wiring.trusted_v3_factory(self.flow)
+        if manual:
+            self.current = replace(self.current, source_mode="embedded")
+            # A real verified native external EN pointer must not win when
+            # the user explicitly selected embedded EN.
+            from agy_v13_browser_evidence import VERIFICATION_REVISION
+            from agy_v13_native_producer import _job, _write
+            raw = self.source.read_bytes()
+            asset = Asset(0, "en", "srt", raw, hashlib.sha256(raw).hexdigest(), 240)
+            job = _job(self.cache, MEDIA)
+            job.mkdir(parents=True)
+            _write(job / "verified.json", {"filename": MEDIA.filename,
+                "sha256": asset.sha256, "cues": 240,
+                "verification_revision": VERIFICATION_REVISION})
+            external = DualSubtitleCatalog(self.cache, native=True)
+            external.record(MEDIA, FP, "ai_en", asset, self.source, release_matched=True)
+            self.assertEqual(external.read(MEDIA, FP, "ai_en").sha256, asset.sha256)
         self.assertIs(processor.flow.worker, self.worker)
         self.assertIs(processor.flow.torrent_embedded_en._config, read_selected.config)
         p4 = wiring.p4_gateway
@@ -246,7 +277,10 @@ class R2RollingTests(unittest.TestCase):
                 return capture
             with patch.object(self.flow.torrent_embedded_en, "extract_warm", side_effect=warm):
                 return processor.selected_media(MEDIA.filename, source_fingerprint=FP,
-                    tv_session_id=SESSION, embedded_resume_only=resume)
+                    tv_session_id=SESSION, embedded_resume_only=resume,
+                    **({"authorized_selection": {"server_id": MEDIA.server_profile_id,
+                        "torrent_hash": MEDIA.torrent_hash, "file_index": MEDIA.file_index,
+                        "source_mode": "embedded"}} if manual else {}))
         def activate(n):
             nonce = format(n, "032x")
             return p4.activate(dict(schema="TTV-P4-ACTIVATE-V1",media_key=MEDIA_KEY,
@@ -259,7 +293,7 @@ class R2RollingTests(unittest.TestCase):
                 last_end_ms=data["last_end_ms"],payload_sha256=data["payload_sha256"],
                 payload=base64.b64decode(data["payload_b64"]),signature=data["signature"],
                 coverage=data["coverage"])
-        with patch("agy_v13_native_producer.retained_native_no_source", return_value=True):
+        with patch("agy_v13_native_producer.retained_native_no_source", return_value=not manual) as proof:
             first = captured(range(2,22))
             outcome = step(first)
             self.assertEqual((outcome.embedded_state, outcome.translated_cues), ("PARTIAL", 20))
@@ -318,6 +352,10 @@ class R2RollingTests(unittest.TestCase):
                 self.assertFalse(p4.refresh_for(reopened))
                 self.assertFalse(p4.validate_voice_for(reopened, voice_id=ADAPTIVE_VOICE_ID))
             self.assertEqual(self.provider.calls,calls)
+            if manual:
+                proof.assert_not_called()
+                self.assertEqual(external.read(MEDIA, FP, "ai_en").sha256, asset.sha256)
+                self.assertEqual(self.source.read_bytes(), raw)
 
     def test_first_120_available_before_full_240_with_one_p2_job(self):
         pending = self.activate("1" * 32)

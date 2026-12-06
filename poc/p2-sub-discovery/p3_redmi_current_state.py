@@ -24,7 +24,7 @@ from p3_owner_replay_journal import OwnerReplayJournal, ReplayJournalRejected
 SCHEMA = "TTV-P3-TV-STATE-V1"
 SCHEMA_NATIVE_KEY = "TTV-P3-TV-STATE-V2"
 KIND = frozenset(("PLAY_REQUEST_ACCEPTED", "NEXT_QUEUE_ITEM_ACCEPTED"))
-CHOICES = frozenset(("ON", "OFF", "OTHER", "REQUESTED"))
+CHOICES = frozenset(("ON", "OFF", "OTHER", "REQUESTED", "EMBEDDED_REQUESTED", "EMBEDDED_ON"))
 HEX32 = re.compile(r"[0-9a-f]{32}\Z")
 HEX40_OR_64 = re.compile(r"(?:[0-9a-f]{40}|[0-9a-f]{64})\Z")
 HEX64 = re.compile(r"[0-9a-f]{64}\Z")
@@ -127,6 +127,7 @@ class SignedRedmiStateCache:
                 or type(v["active"]) is not bool
                 or type(v["subtitle_choice"]) is not str
                 or v["subtitle_choice"] not in CHOICES
+                or (v["subtitle_choice"].startswith("EMBEDDED_") and v["schema"] != SCHEMA_NATIVE_KEY)
                 or type(v["sent_at_ms"]) is not int
                 or not 0 < v["sent_at_ms"] < 10**15
                 or type(v["nonce"]) is not str
@@ -194,9 +195,9 @@ class SignedRedmiStateCache:
         remaining = max(0, int(self._ttl - age))
         if not state.active:
             return "FRESH_INACTIVE", remaining
-        if state.subtitle_choice == "REQUESTED":
-            return "FRESH_REQUESTED", remaining
-        return "FRESH_" + state.subtitle_choice, remaining
+        # Preserve the existing diagnostic consumer vocabulary. The signed
+        # live state still carries the source-specific choice.
+        return "FRESH_" + state.subtitle_choice.removeprefix("EMBEDDED_"), remaining
 
     def read_fresh(self, *, monotonic_s: float | None = None) -> RedmiNow:
         now = time.monotonic() if monotonic_s is None else monotonic_s
@@ -204,7 +205,8 @@ class SignedRedmiStateCache:
         if state is None or now < state.received_monotonic or (
                 now - state.received_monotonic > self._ttl):
             raise RedmiStateRejected("P3_STATE_STALE_OR_MISSING")
-        if not state.active or state.subtitle_choice not in ("ON", "REQUESTED"):
+        if not state.active or state.subtitle_choice not in (
+                "ON", "REQUESTED", "EMBEDDED_ON", "EMBEDDED_REQUESTED"):
             raise RedmiStateRejected("P3_STATE_TV_OFF_OR_INACTIVE")
         return state
 

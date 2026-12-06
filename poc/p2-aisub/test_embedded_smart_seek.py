@@ -288,4 +288,15 @@ class EmbeddedSmartSeekTests(unittest.TestCase):
                 self.assertEqual(catalog.read_embedded(media, fp, selected).cues, saved.cues)
                 self.assertIsNone(catalog.read(media, fp, "ai_en"))
                 step.assert_called_once_with(media, selected=selected, private_root=root)
+                # Manual intent never needs or probes the external NO_SOURCE receipt.
+                proof.reset_mock()
+                proof.return_value = False
+                self.assertEqual(catalog.read_embedded(media, fp, selected,
+                    manual_embedded=True).cues, saved.cues)
+                self.assertEqual(catalog.capture_embedded(media, fp, selected, reader,
+                    manual_embedded=True), saved)
+                proof.assert_not_called()
+                with self.assertRaisesRegex(SubtitleApiError, "SELECTION_INVALID"):
+                    catalog.read_embedded(media, fp, TorrServerSelectedFile(2, "Synthetic.mkv", 1000),
+                                          manual_embedded=True)
 

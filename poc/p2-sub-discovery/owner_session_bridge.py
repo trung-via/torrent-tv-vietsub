@@ -294,8 +294,10 @@ def _authorized_selection(value: object, fingerprint: str | None,
     This is an owner-private job snapshot, never a TV/P4 attestation. It
     permits translation after the TV closes; delivery still checks live TV.
     """
-    if not isinstance(value, dict) or set(value) != {
-            "server_id", "torrent_hash", "file_index"}:
+    fields = {"server_id", "torrent_hash", "file_index"}
+    if not isinstance(value, dict) or set(value) not in (fields, fields | {"source_mode"}):
+        raise ValueError("OWNER_BRIDGE_BACKGROUND_SELECTION_INVALID")
+    if "source_mode" in value and value["source_mode"] != "embedded":
         raise ValueError("OWNER_BRIDGE_BACKGROUND_SELECTION_INVALID")
     server, torrent, index = (value["server_id"], value["torrent_hash"],
                               value["file_index"])
@@ -307,7 +309,10 @@ def _authorized_selection(value: object, fingerprint: str | None,
             hashlib.sha256("\x00".join((server, torrent, str(index)))
                            .encode("utf-8")).hexdigest() != fingerprint):
         raise ValueError("OWNER_BRIDGE_BACKGROUND_SELECTION_INVALID")
-    return {"server_id": server, "torrent_hash": torrent, "file_index": index}
+    result = {"server_id": server, "torrent_hash": torrent, "file_index": index}
+    if value.get("source_mode") == "embedded":
+        result["source_mode"] = "embedded"
+    return result
 
 
 class _Processor(Protocol):
@@ -361,6 +366,12 @@ def enqueue_selected_media(
                         and existing.selected_video_filename == video_filename
                         and (authorized_selection is None
                              or existing.authorized_selection is not None)):
+                    # One media has one existing claim lane. Do not silently
+                    # attach an explicit different source to an old job, or
+                    # run two writers of the same embedded checkpoint.
+                    if (existing.authorized_selection or {}).get("source_mode") != (
+                            authorized_selection or {}).get("source_mode"):
+                        raise ValueError("OWNER_BRIDGE_SOURCE_MODE_BUSY")
                     # A reopened while its original provider job is pending.
                     # Attach to the durable checkpoints through P4, not a
                     # duplicate AGY job. A new trusted background request

@@ -95,6 +95,10 @@ class R2OwnerProgressiveRegistry(P3OwnerReadyRegistry):
 
     def resolve_ai_default(self, media_key: str) -> VerifiedVietsubReady | None:
         """V1 is AI only; never return a stale completed VI source."""
+        # Explicit Embedded request must never fall through to a cached
+        # external ready receipt when its own index has not arrived.
+        if getattr(self._read(), "source_mode", "auto") == "embedded":
+            return None
         with self._lock:
             flow = self._flow
             receipt = self._ready.get(media_key)
@@ -328,6 +332,10 @@ class R2OwnerProgressiveRegistry(P3OwnerReadyRegistry):
         fingerprint = _fingerprint(current.server_id, current.torrent_hash,
                                    current.file_index)
         self._current(media, current.tv_session_id, fingerprint)
+        if current.source_mode == "embedded":
+            with self._lock:
+                self._rolling.pop(media_key, None)
+            return "EMBEDDED_SELECTED"
         handoff = self._recover_handoff(flow, fingerprint, media)
         if handoff is not None and self._voiceover_lane is not None:
             # Current signed TV + cached English receipt have already passed
@@ -479,12 +487,14 @@ class R2OwnerProgressiveRegistry(P3OwnerReadyRegistry):
         if not isinstance(media, Media) or not isinstance(handoff, AssumedEnglishSubtitle):
             raise P3ReadyRejected("P4_ROLLING_VERIFIED_MEDIA_REQUIRED")
         current = self._current(media, tv_session_id, source_fingerprint)
+        if current.source_mode == "embedded":
+            raise P3ReadyRejected("P4_ROLLING_SOURCE_MODE_CHANGED")
         key = p4_key_from_verified_current(media, current)
         root, file, _ = self._cached_en(flow, source_fingerprint, handoff, media)
         mapped = self._verified_revision(handoff, revision, key)
         # Do not register an old film after a long P2 provider call or I/O.
         latest = self._current(media, tv_session_id, source_fingerprint)
-        if p4_key_from_verified_current(media, latest) != key:
+        if latest.source_mode == "embedded" or p4_key_from_verified_current(media, latest) != key:
             raise P3ReadyRejected("P4_ROLLING_NATIVE_MEDIA_KEY_CHANGED")
         with self._lock:
             receipt = self._rolling.get(key)
@@ -554,21 +564,30 @@ class R2OwnerProgressiveRegistry(P3OwnerReadyRegistry):
         if p4_key_from_verified_current(media, current) != media_key:
             return None
         catalog = DualSubtitleCatalog(flow.cache_root, native=True)
-        if (catalog.read(media, fingerprint, "ai_en") is not None
+        manual = current.source_mode == "embedded"
+        if not manual and (catalog.read(media, fingerprint, "ai_en") is not None
                 or not retained_native_no_source(flow.cache_root, media)):
             return None
 
-        def read_capture():
+        def verify_mode():
             live = self._current(media, session, fingerprint)
+            if (live.source_mode != current.source_mode
+                    or p4_key_from_verified_current(media, live) != media_key):
+                raise P3ReadyRejected("P4_EMBEDDED_SOURCE_MODE_CHANGED")
+            return live
+
+        def read_capture():
+            live = verify_mode()
             if p4_key_from_verified_current(media, live) != media_key:
                 raise P3ReadyRejected("P4_EMBEDDED_MEDIA_KEY_CHANGED")
             record = self._embedded_selected(media.server_profile_id,
                          media.torrent_hash, media.file_index)
             if not isinstance(record, TorrServerSelectedFile):
                 raise P3ReadyRejected("P4_EMBEDDED_SELECTED_FILE_MISSING")
-            if catalog.read(media, fingerprint, "ai_en") is not None:
+            if not manual and catalog.read(media, fingerprint, "ai_en") is not None:
                 raise P3ReadyRejected("P4_EMBEDDED_SOURCE_CHANGED")
-            return record, catalog.read_embedded(media, fingerprint, record)
+            return record, catalog.read_embedded(media, fingerprint, record,
+                                                 manual_embedded=manual)
 
         selected, saved = read_capture()
         if saved is None:
@@ -603,7 +622,7 @@ class R2OwnerProgressiveRegistry(P3OwnerReadyRegistry):
                            (selected.id, selected.path, selected.length)):
                     raise P3ReadyRejected("P4_EMBEDDED_SOURCE_CHANGED")
                 aggregate = aggregate_segments(flow.cache_root, snapshot, flow.worker)
-                live = self._current(media, session, fingerprint)
+                live = verify_mode()
                 if p4_key_from_verified_current(media, live) != media_key:
                     raise P3ReadyRejected("P4_EMBEDDED_MEDIA_KEY_CHANGED")
                 if aggregate is None:
@@ -642,9 +661,7 @@ class R2OwnerProgressiveRegistry(P3OwnerReadyRegistry):
             nonlocal voice_requested, requested_voice, requested_at, offered_version
             if self._voiceover_lane is None or self._voiceover_consumer is None:
                 raise P3ReadyRejected("P4_EMBEDDED_VOICE_NOT_BOUND")
-            live = self._current(media, session, fingerprint)
-            if p4_key_from_verified_current(media, live) != media_key:
-                raise P3ReadyRejected("P4_EMBEDDED_MEDIA_KEY_CHANGED")
+            verify_mode()
             # Existing authenticated WAV reads only validate scope. Manifest
             # reads can reoffer newer committed VI, never invoke translation.
             if voice_requested and voice_id is None:
@@ -665,7 +682,7 @@ class R2OwnerProgressiveRegistry(P3OwnerReadyRegistry):
             if revision is not None and (changed or offered_version != revision.version):
                 self._voiceover_consumer.offer(revision)
                 offered_version = revision.version
-            self._current(media, session, fingerprint)
+            verify_mode()
 
         return AuthenticatedProgressiveSource(media_key, source_sha, subscribe,
                                               refresh, validate_voice)
@@ -673,6 +690,8 @@ class R2OwnerProgressiveRegistry(P3OwnerReadyRegistry):
     def resolve_progressive(self, media_key: str
                             ) -> AuthenticatedProgressiveSource | None:
         status = self._restore_current_checkpoint(media_key)
+        if status == "EMBEDDED_SELECTED":
+            return self._resolve_embedded(media_key)
         if status == "EN_INDEX_NOT_READY":
             embedded = self._resolve_embedded(media_key)
             if embedded is not None:
@@ -704,7 +723,7 @@ class R2OwnerProgressiveRegistry(P3OwnerReadyRegistry):
                     or feed.source_sha256 != receipt.source_sha256):
                 raise P3ReadyRejected("P4_ROLLING_FEED_IDENTITY_INVALID")
             current = self._current(receipt.media, receipt.tv_session, receipt.fingerprint)
-            if p4_key_from_verified_current(receipt.media, current) != media_key:
+            if current.source_mode == "embedded" or p4_key_from_verified_current(receipt.media, current) != media_key:
                 raise P3ReadyRejected("P4_ROLLING_NATIVE_MEDIA_KEY_CHANGED")
             with self._lock:
                 live = self._rolling.get(media_key)
@@ -723,7 +742,7 @@ class R2OwnerProgressiveRegistry(P3OwnerReadyRegistry):
             # Verified WAVs are scoped by the original EN receipt. Each
             # request still checks live film, consent and subscription.
             current = self._current(receipt.media, receipt.tv_session, receipt.fingerprint)
-            if p4_key_from_verified_current(receipt.media, current) != media_key:
+            if current.source_mode == "embedded" or p4_key_from_verified_current(receipt.media, current) != media_key:
                 raise P3ReadyRejected("P4_ROLLING_NATIVE_MEDIA_KEY_CHANGED")
             with self._lock:
                 live = self._rolling.get(media_key)

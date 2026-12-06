@@ -104,6 +104,52 @@ class OwnerSessionBridgeTests(unittest.TestCase):
         self.assertEqual(poll(200), 0)
         self.assertEqual(len(processor.calls), 3)
 
+    def test_signed_manual_embedded_tap_binds_current_mode_and_private_event(self):
+        from dataclasses import replace
+        from activation_gate import PlaybackSelected
+        from p3_signed_playback_signal import SignedPlaybackVerifier, sign_synthetic_event
+        from p3_signed_signal_to_owner import SignedP3ToOwner
+        from p3_redmi_current_state import SignedRedmiStateCache, sign_synthetic_state
+        from owner_session_bridge import _parse_event
+        key = bytes(range(32))
+        session, torrent = "b"*32, "a"*40
+        current = PlaybackSelected("PLAY_REQUEST_ACCEPTED", True, True, "test-profile",
+            session, torrent, 1, "Synthetic.mkv", True, "REQUESTED", True, "ABSENT")
+        p3 = SignedP3ToOwner(verifier=SignedPlaybackVerifier(key), owner_root=self.root,
+                            read_verified_current_selection=lambda: current)
+        def wire(kind, n):
+            return sign_synthetic_event(key, kind=kind, tv_session_id=session,
+                torrent_hash=torrent, file_index=1, sent_at_ms=100000, nonce=format(n,"032x"))
+        self.assertEqual(p3.on_wire(wire("VIEWER_EMBEDDED_REQUESTED",1),now_ms=100000).status,"HOLD")
+        current = replace(current, source_mode="embedded")
+        self.assertEqual(p3.on_wire(wire("VIEWER_VIETSUB_REQUESTED",2),now_ms=100000).status,"HOLD")
+        self.assertEqual(p3.on_wire(wire("VIEWER_EMBEDDED_REQUESTED",3),now_ms=100000).status,"DISPATCH")
+        event = _parse_event(next((self.root/"inbox").glob("event-*.json")))
+        self.assertEqual(event.authorized_selection["source_mode"],"embedded")
+        cache = SignedRedmiStateCache(key)
+        raw = sign_synthetic_state(key, boot_id="c"*32, sequence=1, kind="PLAY_REQUEST_ACCEPTED",
+            tv_session_id=session,torrent_hash=torrent,file_index=1,active=True,
+            subtitle_choice="EMBEDDED_ON",sent_at_ms=100000,nonce="d"*32,media_key="media."+"e"*64)
+        cache.receive(raw,now_ms=100000,monotonic_s=10.0)
+        self.assertEqual(cache.read_fresh(monotonic_s=11.0).subtitle_choice,"EMBEDDED_ON")
+        self.assertEqual(cache.diagnostic_freshness(monotonic_s=11.0), ("FRESH_ON", 7))
+
+    def test_manual_embedded_snapshot_preserves_mode_and_rejects_conflicting_pending(self):
+        from owner_session_bridge import _parse_event
+        from hashlib import sha256
+        coords = {"server_id": "test-profile", "torrent_hash": "a"*40, "file_index": 1}
+        fp = sha256("\x00".join(("test-profile", "a"*40, "1")).encode()).hexdigest()
+        params = dict(owner_root=self.root, source_fingerprint=fp, tv_session_id="b"*32)
+        explicit = dict(coords, source_mode="embedded")
+        eid = enqueue_selected_media("Synthetic.mkv", authorized_selection=explicit, **params)
+        path = self.root/"inbox"/("event-"+eid+".json")
+        self.assertEqual(_parse_event(path).authorized_selection, explicit)
+        self.assertEqual(enqueue_selected_media("Synthetic.mkv", authorized_selection=explicit, **params), eid)
+        with self.assertRaisesRegex(ValueError, "SOURCE_MODE_BUSY"):
+            enqueue_selected_media("Synthetic.mkv", authorized_selection=coords, **params)
+        with self.assertRaisesRegex(ValueError, "BACKGROUND_SELECTION_INVALID"):
+            enqueue_selected_media("Synthetic.mkv", authorized_selection=dict(coords, source_mode="bad"), **params)
+
     def test_provider_error_fails_closed_and_keeps_claim(self):
         event_id = enqueue_selected_media(
             "Synthetic.Film.2017.1080p.BluRay.x265-GRP", owner_root=self.root)
