@@ -3,7 +3,7 @@ $ErrorActionPreference='Stop'
 $PSNativeCommandUseErrorActionPreference=$false
 Set-StrictMode -Version Latest
 if($env:GITHUB_REPOSITORY -cne 'trung-via/torrent-tv-vietsub' -or $env:RUNNER_NAME -cne 'torrent-tv-vietsub-win' -or $env:RUNNER_OS -cne 'Windows'){throw 'U2_RUNNER_MISMATCH'}
-$appPin='8d9483d9aff644695983b84679d87659e0fd55b1'
+$appPin='23974c2fe90112aee429cfe35d8c68174b3b5bb0'
 $pin='92e3122880b9b7c0dd16224e001a03e837996393'
 $player='54ad1a13a398edfe324be1d4956424272df90d00'
 $prior='a6bd7882054b2d942809502c34c25c5b9c682cd1'
