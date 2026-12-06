@@ -58,6 +58,8 @@ def main():
             e=read(p,8192);a=e.get("authorized_selection",{})
             if a.get("source_mode")!="embedded":continue
             eid=e.get("event_id","");fp=e.get("source_fingerprint","")
+            # Exact opaque event selector supplied by the Owner; no raw media identifier in source.
+            if not isinstance(eid,str) or hashlib.sha256(eid.encode("ascii")).hexdigest()!="de5385cdab6fb7b7b9bfbbac9b9c586479c74cf25c34be6137f7822daf6e257d":continue
             if eid not in claimed or e.get("schema")!="TTV-OWNER-VIDEO-EVENT-V4" or not re.fullmatch("[a-f0-9]{32}",eid) or p.stem!="event-"+eid or not re.fullmatch("[a-f0-9]{64}",fp):continue
             if not re.fullmatch("[a-f0-9]{40}|[a-f0-9]{64}",a.get("torrent_hash","")) or type(a.get("file_index")) is not int or not isinstance(a.get("server_id"),str):continue
             if hashlib.sha256("\0".join((a["server_id"],a["torrent_hash"],str(a["file_index"]))).encode()).hexdigest()!=fp:continue
