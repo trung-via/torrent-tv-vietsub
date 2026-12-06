@@ -12,7 +12,7 @@ class NoRedirect(HTTPRedirectHandler):
     def redirect_request(self,*args): return None
 root=pathlib.Path(os.environ["LOCALAPPDATA"])/"TorrentTVVietsub"
 owner=root/"OwnerBridge"
-out=dict(scope="UNVERIFIED",event="NONE",retry="NONE",mode="NONE",p4="NONE",layout="UNVERIFIED",cache="UNVERIFIED",header="UNKNOWN",tail="UNKNOWN",en=-1,index=-1,segments=-1,vi_committed=-1,pieces=-1,complete=-1,claims=0,dispatches=0,search_markers=0,reason="NONE")
+out=dict(scope="UNVERIFIED",event="NONE",retry="NONE",mode="NONE",p4="NONE",layout="UNVERIFIED",cache="UNVERIFIED",header="UNKNOWN",tail="UNKNOWN",en=-1,index=-1,segments=-1,vi_committed=-1,pieces=-1,complete=-1,claims=0,dispatches=0,search_markers=0,reason="NONE",probe_track=0,probe_ordinal=-1,probe_warm=-1,probe_requests=0,probe_attempts=0,probe_success=0,probe_ms=0)
 def read(p,cap):
     if p.is_symlink() or not p.is_file() or not 0<p.stat().st_size<=cap:raise ValueError("READ")
     return json.loads(p.read_bytes())
@@ -131,6 +131,66 @@ def main():
         return "WARM" if all(isinstance(pieces.get(str(i)),dict) and pieces[str(i)].get("Id")==i and pieces[str(i)].get("Completed") is True for i in range(first,last+1)) else "COLD"
     out["header"]=warm(0,min(size-1,262143))
     out["tail"]=warm(max(0,(size-1)//262144*262144),size-1)
+    # One bounded diagnostic on the selected file only. Reuse installed parser;
+    # do not save any capture, call translation, or invoke the event.
+    if p.suffix!=".json" or not captures or out["en"]>=out["index"]:return
+    module=owner/"app"/"poc"/"p2-sub-discovery"/"owner_embedded_smart_seek.py"
+    raw=module.read_bytes().replace(b"\r\n",b"\n")
+    if hashlib.sha1(b"blob "+str(len(raw)).encode()+b"\0"+raw).hexdigest()!="4bcd1ba3a7719c716737fec9af39481349f7b6b4":return
+    sys.path.insert(0,str(module.parent))
+    import owner_embedded_smart_seek as smart
+    from urllib.error import HTTPError, URLError
+    from http.client import HTTPException
+    import socket
+    ix=dict(pl["index"]);ix["points"]=tuple(tuple(x) for x in ix["points"])
+    index=smart.EmbeddedIndex(**ix)
+    prior=smart.EmbeddedCapture(index,tuple(tuple(x) for x in pl["cues"]),"SMART_SEEK_RESTORED",0)
+    found=smart._validate_capture(prior,fp,size)
+    remaining=[i for i in range(len(index.points)) if i not in found]
+    if not remaining:return
+    readers=cache.get("Readers")
+    if total==size and isinstance(readers,list) and len(readers)==1 and isinstance(readers[0],dict):
+        pos=readers[0].get("Reader")
+        if type(pos) is int and 0<=pos<count:
+            remaining.sort(key=lambda i:(abs((index.segment+index.points[i][1])//piece-pos),i))
+    out["probe_track"]=index.track
+    out["probe_ordinal"]=remaining[0]
+    out["probe_warm"]=int(warm((index.segment+index.points[remaining[0]][1])//65536*65536,min(size-1,(index.segment+index.points[remaining[0]][1])//65536*65536+65535))=="WARM")
+    start=time.monotonic()
+    def current_cache():
+        c=request(base,"/cache",{"action":"get","hash":th},8388608)
+        if smart.selected_file_layout(c["Torrent"],th,idx,path,size)!=total:raise smart.SmartSeekUnavailable("SMART_SEEK_MEDIA_CHANGED")
+        return c
+    def fetch(lo,hi):
+        if out["probe_requests"]>=6 or time.monotonic()-start>20:raise smart.SmartSeekUnavailable("SMART_SEEK_PROBE_BUDGET")
+        out["probe_requests"]+=1
+        req=Request(base+"/play/"+th+"/"+str(idx),headers={"Range":f"bytes={lo}-{hi}","Connection":"close","Accept-Encoding":"identity","Cache-Control":"no-store"})
+        try:
+            with build_opener(ProxyHandler({}),NoRedirect()).open(req,timeout=4) as response:
+                if response.status!=206 or response.headers.get("Content-Range")!=f"bytes {lo}-{hi}/{size}":raise smart.SmartSeekUnavailable("SMART_SEEK_PROBE_RANGE_MISMATCH")
+                return response.read(hi-lo+1)
+        except HTTPError as exc:raise smart.SmartSeekUnavailable("SMART_SEEK_PROBE_HTTP_"+str(exc.code)) from None
+        except URLError as exc:
+            raise smart.SmartSeekUnavailable("SMART_SEEK_PROBE_TIMEOUT" if isinstance(exc.reason,(TimeoutError,socket.timeout)) else "SMART_SEEK_PROBE_CONNECT") from None
+        except TimeoutError:raise smart.SmartSeekUnavailable("SMART_SEEK_PROBE_TIMEOUT") from None
+        except (OSError,HTTPException):raise smart.SmartSeekUnavailable("SMART_SEEK_PROBE_IO") from None
+    rd=smart.WarmRangeReader(size=size,torrent_hash=th,source_fingerprint=fp,cache_fetch=current_cache,range_fetch=fetch,torrent_size=total,stream_buffer=smart.STREAM_BUFFER,direct_ranges=True)
+    rd.deadline=start+20
+    # First missing ordinal under the current production ordering, then one
+    # different cluster with a warm header if available; no retries here.
+    first=remaining[0];co=index.points[first][1]
+    other=next((i for i in remaining[1:] if index.points[i][1]!=co and warm(index.segment+index.points[i][1],min(size-1,index.segment+index.points[i][1]+65535))=="WARM"),None)
+    for i in [first]+([other] if other is not None else []):
+        if out["probe_requests"]>=6 or time.monotonic()-start>20:break
+        out["probe_attempts"]+=1
+        try:
+            smart._cue(rd,index,index.points[i],{})
+        except smart.SmartSeekUnavailable as exc:
+            if i==first:out["reason"]=exc.code if re.fullmatch("SMART_SEEK_[A-Z0-9_]{1,80}",exc.code) else "SMART_SEEK_PROBE_PARSER"
+        else:
+            out["probe_success"]+=1
+            if i==first:out["reason"]="SMART_SEEK_PROBE_OK"
+    out["probe_ms"]=round((time.monotonic()-start)*1000)
 try:main()
 except Exception:out["scope"]="PARTIAL_READ" if out["scope"]=="UNIQUE_RECENT_MANUAL" else "READ_ERROR"
 emit()

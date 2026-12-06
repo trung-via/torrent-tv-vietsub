@@ -4,6 +4,6 @@
   "category": "diagnostics",
   "risk": "ROUTINE",
   "script_path": "hostops/laptop-ops/operations/owner-embedded-live-readonly.ps1",
-  "script_sha256": "87e6483e2b362d5311897c560a129343fd43598bb24ad0c5b246120ddc6ab703",
+  "script_sha256": "79bc72e37233473759a6a3fa9446338b3a8bcccbc99c51cc64eb6284007e654b",
   "arguments": []
 }
