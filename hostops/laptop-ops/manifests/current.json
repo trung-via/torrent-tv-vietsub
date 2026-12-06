@@ -1,9 +1,9 @@
 {
   "schema": "TTV-LAPTOP-HOSTOPS-OPERATION-V1",
-  "operation": "owner-g1-neon-training",
+  "operation": "owner-g1-neon-training-r2",
   "category": "development",
   "risk": "ROUTINE",
   "script_path": "hostops/laptop-ops/operations/g21-training-full-report.ps1",
-  "script_sha256": "bdd79c83d61cff8c7996982da427944a7145d618659b1b1af2eafb81306ed6f4",
+  "script_sha256": "2741482a9f5b51522a2362ae6c7d4f566ba91a7a4ff8189bd84766a44e0ff5ec",
   "arguments": []
 }
