@@ -1067,6 +1067,7 @@ for ($i=0; $i -lt $waitSeconds; $i++) {
         if($v.nonce -cne $nonce -or $v.status -cnotin @('PASS','FAILED','MISSING') -or $v.error -cnotmatch '^(NONE|AVD07_[A-Z_]+)$'){throw 'AVD07_RECEIPT_INVALID'}
         Write-Output ('AVD07_REFERENCE_STATUS='+$v.status)
         Write-Output ('AVD07_REFERENCE_ERROR='+$v.error)
+        if($v.PSObject.Properties.Name -contains 'encoder_sha256' -and $v.encoder_sha256 -cmatch '^[a-f0-9]{64}$'){Write-Output ('AVD07_ENCODER_SHA256='+$v.encoder_sha256)}
         if($v.status -ceq 'PASS'){
             if($v.reference_sha256 -cnotmatch '^[a-f0-9]{64}$' -or $v.profile_sha256 -cnotmatch '^[a-f0-9]{64}$' -or [long]$v.samples -le 4800){throw 'AVD07_PROFILE_RECEIPT_INVALID'}
             Write-Output ('AVD07_PROFILE_SHA256='+$v.profile_sha256)

@@ -7,7 +7,7 @@ if($req.nonce -cnotmatch '^[a-f0-9]{32}$'){throw 'AVD07_NONCE'}
 $downloads=Join-Path $env:USERPROFILE 'Downloads'
 $hashes=@('42c8ac3c1f268e0308fea52a54720252f7c0f3ad9eff0231b0e1b15af86d16eb','9687c20f56c1e5e77b1974bfa0b34bb7c332e642ef0591c446b4be893256d6d6')
 $matches=@(Get-ChildItem -LiteralPath $downloads -File -Filter '*.wav'|Where-Object {$_.Length -in @(1955562,764204) -and (Get-FileHash -LiteralPath $_.FullName -Algorithm SHA256).Hash.ToLowerInvariant() -cin $hashes})
-$rec=[ordered]@{nonce=[string]$req.nonce;status='MISSING';reference_sha256='';profile_sha256='';samples=0;error='NONE'}
+$rec=[ordered]@{nonce=[string]$req.nonce;status='MISSING';reference_sha256='';profile_sha256='';samples=0;encoder_sha256='';error='NONE'}
 $outfile=Join-Path $spool ('Receipts\avd07-reference-'+$req.nonce+'.json')
 try {
  if($matches.Count -gt 0){
@@ -77,6 +77,41 @@ finally:
   $env:PYTHONUTF8='1'
   Remove-Item Env:HF_TOKEN -ErrorAction SilentlyContinue
   Remove-Item Env:PYTHONPATH -ErrorAction SilentlyContinue
+  # Resolve only the missing speaker encoder from the exact pinned repository.
+  # The existing cache and model graph are not changed or replaced.
+  $provision=@'
+import hashlib, json, re
+from pathlib import Path
+from huggingface_hub import hf_hub_download
+repo="pnnbao-ump/VieNeu-TTS-v3-Turbo"
+rev="61b85e3d937fbbacb387714180e8182823512523"
+cfg=Path(hf_hub_download(repo,"onnx_int8/config.json",revision=rev,local_files_only=True,token=False))
+name=json.loads(cfg.read_text(encoding="utf-8")).get("speaker_encoder_filename","speaker_encoder.onnx")
+assert isinstance(name,str) and re.fullmatch(r"[A-Za-z0-9_.-]+\.onnx",name)
+try:
+    p=Path(hf_hub_download(repo,name,revision=rev,local_files_only=True,token=False))
+except Exception:
+    p=Path(hf_hub_download(repo,name,revision=rev,local_files_only=False,token=False))
+assert p==cfg.parent.parent/name and p.is_file() and p.stat().st_size>1024
+print("AVD07_ENCODER_READY "+hashlib.sha256(p.read_bytes()).hexdigest())
+'@
+  $provisionFile=Join-Path $root 'encoder-provision.py'
+  [IO.File]::WriteAllText($provisionFile,$provision,[Text.UTF8Encoding]::new($false))
+  $pi=[Diagnostics.ProcessStartInfo]::new()
+  $pi.FileName=$exe;$pi.WorkingDirectory=$root;$pi.UseShellExecute=$false
+  $pi.RedirectStandardOutput=$true;$pi.RedirectStandardError=$true
+  $pi.Environment['HF_HUB_OFFLINE']='0'
+  $pi.Environment['HF_HUB_DOWNLOAD_TIMEOUT']='30'
+  $pi.ArgumentList.Add($provisionFile)
+  $pp=[Diagnostics.Process]::Start($pi)
+  try{
+   $po=$pp.StandardOutput.ReadToEndAsync();$pe=$pp.StandardError.ReadToEndAsync()
+   if(-not $pp.WaitForExit(180000)){$pp.Kill($true);$pp.WaitForExit();throw 'AVD07_ENCODER_TIMEOUT'}
+   $pout=$po.GetAwaiter().GetResult()
+   [IO.File]::WriteAllText((Join-Path $root 'encoder-stderr.txt'),$pe.GetAwaiter().GetResult())
+   if($pp.ExitCode -ne 0 -or $pout -notmatch '(?m)^AVD07_ENCODER_READY ([a-f0-9]{64})\r?$'){throw 'AVD07_ENCODER_UNAVAILABLE'}
+   $rec.encoder_sha256=$Matches[1]
+  }finally{$pp.Dispose()}
   $si=[Diagnostics.ProcessStartInfo]::new()
   $si.FileName=$exe;$si.WorkingDirectory=$root;$si.UseShellExecute=$false
   $si.RedirectStandardOutput=$true;$si.RedirectStandardError=$true
