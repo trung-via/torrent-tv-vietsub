@@ -126,11 +126,15 @@ def single_file_layout(doc, torrent_hash, file_index, path, size):
 
 
 class WarmRangeReader:
-    def __init__(self, *, size, torrent_hash, cache_fetch, range_fetch):
-        if type(size) is not int or size <= 0 or not _HASH.fullmatch(torrent_hash):
+    def __init__(self, *, size, torrent_hash, source_fingerprint, cache_fetch, range_fetch):
+        if (type(size) is not int or size <= 0 or not isinstance(torrent_hash, str)
+                or not _HASH.fullmatch(torrent_hash) or not isinstance(source_fingerprint, str)
+                or not re.fullmatch(r"[0-9a-f]{64}", source_fingerprint)):
+
             raise SmartSeekUnavailable("SMART_SEEK_MEDIA_INVALID")
         self.size = size
         self.hash = torrent_hash
+        self.source_fingerprint = source_fingerprint
         self._cache_fetch = cache_fetch
         self._range_fetch = range_fetch
         self.deadline = time.monotonic() + 40
@@ -220,6 +224,8 @@ class WarmRangeReader:
 
 @dataclass(frozen=True)
 class EmbeddedIndex:
+    source_fingerprint: str
+    file_size: int
     track: int
     scale: int
     segment: int
@@ -349,7 +355,8 @@ def read_index(reader):
     points = tuple(sorted(set(points)))
     if not points:
         raise SmartSeekUnavailable("SMART_SEEK_NO_INDEX_POINTS")
-    return EmbeddedIndex(track, scale, segment, end, hashlib.sha256(raw).hexdigest(), points)
+    return EmbeddedIndex(reader.source_fingerprint, reader.size, track, scale, segment, end,
+                         hashlib.sha256(raw).hexdigest(), points)
 
 
 def _cue(reader, index, point, clusters):
@@ -473,7 +480,12 @@ def selected_capture(config, media, selected, *, prior=None):
     """Entry seam for Owner: caller already authenticated the selected film.
     No global state, no title enumeration, no /ffp or FFmpeg.
     """
-    if (media.server_profile_id != config.profile_id or
+    from matcher import Media
+    from owner_selected_file_resolver import TorrServerSelectedFile, _fingerprint
+    from owner_torrserver_readonly import OwnerLocalTorrServer
+    if (not isinstance(media, Media) or not isinstance(config, OwnerLocalTorrServer)
+            or not isinstance(selected, TorrServerSelectedFile)
+            or media.server_profile_id != config.profile_id or
             not _HASH.fullmatch(media.torrent_hash) or
             type(media.file_index) is not int or not 0 <= media.file_index < 4096 or
             selected.id != media.file_index or type(selected.length) is not int or selected.length <= 0 or
@@ -485,6 +497,7 @@ def selected_capture(config, media, selected, *, prior=None):
     doc = _post(base, "/torrents", {"action": "get", "hash": h}, MAX_INDEX)
     single_file_layout(doc, h, selected.id, selected.path, selected.length)
     rd = WarmRangeReader(size=selected.length, torrent_hash=h,
+                         source_fingerprint=_fingerprint(config.profile_id, h, selected.id),
                          cache_fetch=lambda: _post(base, "/cache", {"action": "get", "hash": h}, 8*1024*1024),
                          range_fetch=lambda lo, hi: _range(base, h, selected.id, selected.length, lo, hi))
     return capture(rd, prior=prior)

@@ -82,6 +82,56 @@ def _job(root, media):
     return root / ".native-v13" / key
 
 
+def retained_native_no_source(cache_root, media):
+    """Return only a fully reconciled native NO_SOURCE receipt for this file.
+
+    The existing native acquisition job directory is the identity binding.
+    No new provider call, no receipt rewrite, no browser claim cleanup.
+    ACCESS_BLOCKED and unknown effects are never considered no-source.
+    """
+    run = _job(cache_root, media)
+    parent = run.parent
+    if parent.is_symlink() or run.is_symlink() or not run.is_dir():
+        return False
+    # A still-owned browser claim for this very job is unresolved. A
+    # different film may use the browser without invalidating this receipt.
+    pending = parent / "browser.pending"
+    try:
+        if pending.is_symlink():
+            return False
+        if pending.exists():
+            if not pending.is_file() or not 0 < pending.stat().st_size <= 256:
+                return False
+            if pending.read_text("utf-8") == run.name:
+                return False
+        if any((run / name).exists() or (run / name).is_symlink()
+               for name in ("verified.json", "download.bin")):
+            return False
+        terminal = _json(run / "terminal.json", 4096)
+        if terminal != {"status": "NO_SOURCE", "error_type": "NativeTerminalNoSource",
+                        "reason": "AGY_EN_NATIVE_NO_SOURCE"}:
+            return False
+        started = _json(run / "provider.started.json", 4096)
+        if (not isinstance(started, dict) or set(started) != {"started"}
+                or type(started["started"]) not in (int, float)
+                or not 0 < started["started"] < float("inf")):
+            return False
+        obs = _json(run / "no-source-observation.json", MAX_JSON)
+        if (not isinstance(obs, dict)
+                or set(obs) != {"schema","basis","before","after","quiet_seconds"}
+                or obs["schema"] != "TTV-NATIVE-NO-SOURCE-V1"
+                or obs["basis"] != "CLI_TERMINAL_AND_STABLE_BROWSER_HISTORY_DIRECTORY"
+                or obs["before"] is None or obs["quiet_seconds"] != 2
+                or obs["after"] != [obs["before"], obs["before"]]):
+            return False
+        stream = run / "agy-stdout.jsonl"
+        if stream.is_symlink() or not stream.is_file() or not 0 < stream.stat().st_size <= MAX_JSON:
+            return False
+        return _terminal_no_source(stream.read_text("utf-8", errors="strict"))
+    except (AgyEnglishUnavailable, OSError, ValueError, UnicodeError, KeyError, TypeError, RecursionError):
+        return False
+
+
 def _digest(data):
     return hashlib.sha256(data).hexdigest()
 

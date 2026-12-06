@@ -381,6 +381,35 @@ class NativeProducerTests(unittest.TestCase):
             self.assertEqual(producer(BrowserRequest(replace(MEDIA, file_index=3)), root).media.file_index, 3)
             self.assertEqual(calls, [2, 3])
 
+    def test_retained_native_no_source_is_read_only_and_never_accepts_unknown(self):
+        import agy_v13_native_producer as native
+        with TemporaryDirectory() as temp:
+            root = Path(temp)
+            run = native._job(root, MEDIA)
+            run.mkdir(parents=True)
+            terminal = {"status":"NO_SOURCE","error_type":"NativeTerminalNoSource",
+                        "reason":"AGY_EN_NATIVE_NO_SOURCE"}
+            native._write(run/"terminal.json",terminal)
+            native._write(run/"provider.started.json",{"started":1})
+            native._write(run/"no-source-observation.json",{
+                "schema":"TTV-NATIVE-NO-SOURCE-V1",
+                "basis":"CLI_TERMINAL_AND_STABLE_BROWSER_HISTORY_DIRECTORY",
+                "before":{"synthetic":True},"after":[{"synthetic":True},{"synthetic":True}],
+                "quiet_seconds":2})
+            (run/"agy-stdout.jsonl").write_text("synthetic terminal",encoding="utf-8")
+            with mock.patch.object(native,"_terminal_no_source",return_value=True) as proof:
+                self.assertTrue(native.retained_native_no_source(root,MEDIA))
+                proof.assert_called_once()
+                (run.parent/"browser.pending").write_text(run.name,encoding="utf-8")
+                self.assertFalse(native.retained_native_no_source(root,MEDIA))
+                (run.parent/"browser.pending").unlink()
+                native._write(run/"terminal.json",dict(terminal,status="ACCESS_BLOCKED"))
+                self.assertFalse(native.retained_native_no_source(root,MEDIA))
+                native._write(run/"terminal.json",dict(terminal,status="RESULT_UNKNOWN_REVIEW_REQUIRED"))
+                self.assertFalse(native.retained_native_no_source(root,MEDIA))
+                self.assertFalse(native.retained_native_no_source(root,replace(MEDIA,file_index=3)))
+                self.assertEqual(proof.call_count,1)
+
     def test_no_source_requires_terminal_and_passive_observed_tools(self):
         passive = {"step_update": {"tool_name": "call_mcp_tool", "tool_info": {
             "parameters": {"ToolName": "list_pages"}, "output": "0: page"}}}

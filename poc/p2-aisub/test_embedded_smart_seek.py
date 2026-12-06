@@ -60,7 +60,7 @@ class EmbeddedSmartSeekTests(unittest.TestCase):
         def fetch(lo, hi):
             calls.append((lo, hi))
             return b"x"*(hi-lo+1)
-        reader = WarmRangeReader(size=size,torrent_hash=H,cache_fetch=lambda:cache,range_fetch=fetch)
+        reader = WarmRangeReader(size=size,torrent_hash=H,source_fingerprint="b"*64,cache_fetch=lambda:cache,range_fetch=fetch)
         self.assertEqual(reader.get(0, 2), b"xx")
         with self.assertRaisesRegex(SmartSeekUnavailable, "WAIT_CACHE"):
             reader.get(65536, 2)
@@ -82,7 +82,7 @@ class EmbeddedSmartSeekTests(unittest.TestCase):
         cache={"Hash":H,"PiecesLength":65536,"PiecesCount":1,
                "Pieces":{"0":{"Id":0,"Completed":True}},"Readers":[]}
         def rd():
-            return WarmRangeReader(size=len(blob),torrent_hash=H,cache_fetch=lambda:cache,
+            return WarmRangeReader(size=len(blob),torrent_hash=H,source_fingerprint="b"*64,cache_fetch=lambda:cache,
                                    range_fetch=lambda lo,hi:blob[lo:hi+1])
         first=capture(rd(),max_new=1)
         self.assertEqual(first.new_cues,1)
@@ -92,3 +92,8 @@ class EmbeddedSmartSeekTests(unittest.TestCase):
         self.assertEqual(final.cues,tuple((i,2000*i,2000*i+1000,"Synthetic EN "+str(i)) for i in range(3)))
         self.assertEqual(final.state,"SMART_SEEK_INDEX_CAPTURED")
         self.assertEqual(capture(rd(),prior=final).new_cues,0)
+        other = WarmRangeReader(size=len(blob),torrent_hash=H,source_fingerprint="c"*64,
+                                cache_fetch=lambda:cache,range_fetch=lambda lo,hi:blob[lo:hi+1])
+        with self.assertRaisesRegex(SmartSeekUnavailable,"CHECKPOINT_IDENTITY"):
+            capture(other,prior=final)
+
