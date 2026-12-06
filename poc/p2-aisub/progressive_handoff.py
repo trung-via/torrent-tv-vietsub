@@ -43,10 +43,15 @@ class SubtitleRevision:
     last_end_ms: int
     sha256: str
     payload: bytes
+    coverage: str = "prefix"
+    # Owner-local only; signed subtitle payload remains the existing V1/V2.
+    embedded_ordinals: tuple[int, ...] = ()
+    embedded_voice_runs: tuple[tuple[int, ...], ...] = ()
 
     @property
     def complete(self) -> bool:
-        return self.translated_count == self.total_count
+        # Embedded Cues index coverage is not full-film subtitle coverage.
+        return self.coverage == "prefix" and self.translated_count == self.total_count
 
 
 def _windows(

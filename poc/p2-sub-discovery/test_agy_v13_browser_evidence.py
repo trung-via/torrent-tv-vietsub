@@ -341,7 +341,8 @@ class V13EvidenceTests(unittest.TestCase):
             self.assertIs(default.source_acquirer, acquire_brain_english)
             self.assertIsNone(default.client)
             self.assertIsNone(candidate.client)
-            self.assertEqual(candidate.worker.first_window_cues, 50)
+            self.assertEqual(default.worker.first_window_cues, 20)
+            self.assertEqual(candidate.worker.first_window_cues, 20)
             self.assertEqual(candidate.worker.profile, default.worker.profile)
             self.assertEqual(calls, [])
             self.assertEqual(candidate.source_acquirer(MEDIA, root / "cache").cues, 125)
@@ -388,6 +389,73 @@ class V13EvidenceTests(unittest.TestCase):
         with self.assertRaisesRegex(AgyEnglishUnavailable, "RESULT_UNKNOWN"):
             make_v13_acquirer(runner)(MEDIA, Path("unused"))
         self.assertEqual(len(calls), 1)
+
+
+
+    def test_verified_native_no_source_routes_embedded_and_resume_without_agy(self):
+        from agy_v13_native_producer import NativeTerminalNoSource
+        from owner_torrserver_embedded_en import OwnerTorrServerEmbeddedEnglishReader
+        from owner_torrserver_readonly import OwnerLocalTorrServer
+        from owner_selected_file_resolver import TorrServerSelectedFile, _fingerprint
+        from automatic_vietsub_flow import AutomaticVietsubFlow, AutoPermissions
+        from owner_embedded_smart_seek import EmbeddedIndex, EmbeddedCapture, save_capture
+        from test_automatic_lean120_worker import FakeAntigravity, PROFILE
+        from automatic_lean120_worker import AutomaticLean120Worker
+        from types import SimpleNamespace
+        media = Media("personal", "a"*40, 2, "Synthetic.mkv")
+        selected = TorrServerSelectedFile(2, media.filename, 1000)
+        fp = _fingerprint(media.server_profile_id, media.torrent_hash, media.file_index)
+        index = EmbeddedIndex(fp, 1000, 7, 1000000, 0, 1000, "c"*64,
+                              ((0,0,0),(2000,10,0)))
+        saved = EmbeddedCapture(index, ((0,0,1000,"Synthetic EN"),
+                                (1,2000,3000,"Another synthetic EN")),
+                                "SMART_SEEK_INDEX_CAPTURED", 2)
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            provider = FakeAntigravity()
+            worker = AutomaticLean120Worker(state_root=root/"p2", profile=PROFILE,
+                glossary={}, runner=provider, first_window_cues=20)
+            calls = []
+            def acquire(*args):
+                calls.append(args)
+                raise NativeTerminalNoSource("AGY_EN_NATIVE_NO_SOURCE")
+            acquire.native_v13 = True
+            flow = AutomaticVietsubFlow(worker=worker, cache_root=root/"cache",
+                permissions=AutoPermissions(True, True), dual_mode=True,
+                source_acquirer=acquire)
+            reader = OwnerTorrServerEmbeddedEnglishReader(
+                OwnerLocalTorrServer("personal", 8090))
+            flow.set_torrent_embedded_en(reader)
+            revisions = []
+            def step(*args, **kwargs):
+                save_capture(flow.cache_root, saved)
+                return saved
+            def select(*, resume=False):
+                return flow.selected_media(media.filename, verified_media=media,
+                    source_fingerprint=fp, verified_selected_file=selected,
+                    on_embedded_aggregate=revisions.append,
+                    embedded_resume_only=resume)
+            with mock.patch.object(reader, "extract_warm", side_effect=step), \
+                 mock.patch("agy_v13_native_producer.retained_native_no_source",
+                            side_effect=lambda *_: bool(calls)):
+                first = select()
+                self.assertEqual(first.status, "REVIEW_REQUIRED")
+                self.assertEqual(first.embedded_state, "INDEX_TRANSLATED")
+                self.assertEqual(first.translated_cues, 2)
+                self.assertEqual(select(resume=True), first)
+                self.assertEqual(len(calls), 1)
+                self.assertEqual([len(x) for x in provider.calls], [2])
+                self.assertEqual(len(revisions[-1].ordinals), 2)
+            # A terminal-looking error without retained proof never invokes
+            # Smart Seek, even with a configured candidate consumer.
+            with mock.patch.object(reader, "extract_warm") as read, \
+                 mock.patch("agy_v13_native_producer.retained_native_no_source",
+                            return_value=False):
+                with self.assertRaisesRegex(ValueError, "RESUME_PROOF_LOST"):
+                    select(resume=True)
+                self.assertEqual(len(calls), 1)
+                self.assertIsNone(select().embedded_state)
+                read.assert_not_called()
 
 
 if __name__ == "__main__":

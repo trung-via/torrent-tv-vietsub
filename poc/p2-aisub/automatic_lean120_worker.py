@@ -151,62 +151,86 @@ class AutomaticLean120Worker:
     def job_fingerprint(self, source: AssumedEnglishSubtitle) -> str:
         return _job_fingerprint(source, self.profile_for_source(source), self.glossary)
 
-    def progressive_session(self, source: AssumedEnglishSubtitle
+    def progressive_session(self, source: AssumedEnglishSubtitle, *,
+                            embedded_continuation: bool = False
                             ) -> ProgressiveSubtitleSession:
-        """Use 50-first for new jobs; continue an existing 120-first job.
+        """Use the configured layout for new jobs, preserve 20/50/120 layouts.
 
-        The fingerprint stays unchanged, so old completed/uncertain work is
-        never treated as an unrelated job eligible for a second provider call.
-        A committed first batch or retained result identifies its window
-        layout. An inflight marker without a result remains unknown: HOLD it.
+        The fingerprint stays unchanged. A durable first checkpoint or retained
+        result identifies the exact first-window IDs, never merely its length.
+        An inflight marker without a result remains unknown and is not replayed.
         """
-        session = ProgressiveSubtitleSession(
-            source.source_bytes, source.fmt, source.media_key,
-            first_window_cues=self.first_window_cues)
-        if self.first_window_cues is None:
-            return session
-        legacy = ProgressiveSubtitleSession(
-            source.source_bytes, source.fmt, source.media_key)
-        if session.windows[0].ids == legacy.windows[0].ids:
-            return session
+        def plan(limit):
+            return ProgressiveSubtitleSession(
+                source.source_bytes, source.fmt, source.media_key,
+                first_window_cues=limit)
+
+        initial_limit = None if embedded_continuation else self.first_window_cues
+        session = plan(initial_limit)
         folder = self.state_root / self.job_fingerprint(source)
         first = folder / "batch-0001.json"
         inflight = folder / "batch-0001.inflight"
-        if first.is_symlink() or inflight.is_symlink():
+        ready = folder / "result-0001.json"
+        if any(p.is_symlink() for p in (first, inflight, ready)):
             raise ValueError("AUTO_LEAN120_WINDOW_PLAN_UNVERIFIED")
         if not first.exists():
-            ready = folder / "result-0001.json"
-            if ready.is_symlink():
-                raise ValueError("AUTO_LEAN120_WINDOW_PLAN_UNVERIFIED")
             if inflight.exists():
                 if not ready.is_file():
+                    # Preserve the historical reason for callers using the
+                    # original 120-first default, without permitting replay.
+                    if self.first_window_cues is None:
+                        raise ValueError("AUTO_LEAN120_UNCERTAIN_BATCH_MANUAL_RECONCILE")
                     raise ValueError("AUTO_LEAN120_WINDOW_PLAN_UNCERTAIN")
-                # The retained result identifies the original 50/120 window.
-                # Its full schema, job, ids and digest are checked before commit.
                 first = ready
             elif ready.exists():
                 raise ValueError("AUTO_LEAN120_WINDOW_PLAN_UNVERIFIED")
             else:
                 return session
         try:
-            if not first.is_file() or first.stat().st_size > 256 * 1024:
+            if not first.is_file() or not 0 < first.stat().st_size <= 256 * 1024:
                 raise ValueError("INVALID")
             record = json.loads(first.read_bytes())
-            if not isinstance(record, dict) or not isinstance(
-                    record.get("translations"), list):
+            rows = record["translations"]
+            if (not isinstance(rows, list) or not rows
+                    or any(not isinstance(row, dict)
+                           or type(row.get("id")) is not int for row in rows)):
                 raise ValueError("INVALID")
-            count = len(record["translations"])
-        except (OSError, ValueError, UnicodeError):
+            ids = tuple(row["id"] for row in rows)
+        except (OSError, ValueError, UnicodeError, TypeError, KeyError):
             raise ValueError("AUTO_LEAN120_WINDOW_PLAN_UNVERIFIED") from None
-        if count == len(legacy.windows[0].ids):
-            return legacy
-        if count == len(session.windows[0].ids):
+        # Layouts can coincide for short or character-limited sources.
+        # If their first IDs match, the subsequent 120-cue windows coincide.
+        # Full record/job/digest validation remains in run() and R2 restore.
+        if ids == session.windows[0].ids:
             return session
+        for limit in (20, 50, None):
+            if limit == initial_limit:
+                continue
+            prior = plan(limit)
+            if ids == prior.windows[0].ids:
+                return prior
         raise ValueError("AUTO_LEAN120_WINDOW_PLAN_UNVERIFIED")
+
+    def run_embedded_segment(self, handoff: AssumedEnglishSubtitle, *,
+                             continuation: bool,
+                             on_revision: Callable[[SubtitleRevision], object] | None = None
+                             ) -> SubtitleRevision:
+        """Existing worker, separate segment job; no ordinary-prefix callback.
+
+        The first embedded segment is already limited to 20 cues by its
+        durable plan. Subsequent segments use the ordinary 120/char budget.
+        R2's normal per-film callback must not publish segment-local SRTs.
+        """
+        if type(continuation) is not bool:
+            raise ValueError("AUTO_LEAN120_EMBEDDED_LAYOUT_INVALID")
+        return AutomaticLean120Worker.run(
+            self, handoff, on_revision=on_revision,
+            embedded_continuation=continuation)
 
     def run(self, handoff: AssumedEnglishSubtitle, *,
             on_revision: Callable[[SubtitleRevision], object] | None = None,
-            max_new_windows: int | None = None
+            max_new_windows: int | None = None,
+            embedded_continuation: bool = False
             ) -> SubtitleRevision:
         # Explicit first-window-only pilot mode; default behavior still
         # completes the entire film. Rerunning this pilot never advances
@@ -224,7 +248,8 @@ class AutomaticLean120Worker:
             source.cue_count != handoff.cue_count):
             raise ValueError("AUTO_LEAN120_SOURCE_CHANGED")
         selected_profile = self.profile_for_source(source)
-        session = self.progressive_session(source)
+        session = self.progressive_session(source,
+            embedded_continuation=embedded_continuation)
         # Validate ALL windows and the configured glossary BEFORE any on-disk
         # in-flight marker or potentially billable call.
         for window in session.windows:

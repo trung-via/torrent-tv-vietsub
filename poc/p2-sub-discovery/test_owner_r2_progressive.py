@@ -51,7 +51,8 @@ class R2RollingTests(unittest.TestCase):
         from p3_owner_state_wiring import OwnerP3StatusComposition
         from p3_owner_state_wiring_r2 import compose_owner_redmi_status
         base = OwnerP3StatusComposition(
-            handler=None, cache=None, current=SimpleNamespace(read_v3=lambda: self.current),
+            handler=None, cache=None, current=SimpleNamespace(
+                read_v3=lambda: self.current, _ts=lambda *_: None),
             signal=None, owner_root=self.root, private_media_root=self.root,
             locate_owner_pinned_files=lambda *_: None, p4_gateway=None, ingress=None)
         with mock.patch("p3_owner_state_wiring_r2._compose_r0", return_value=base), \
@@ -185,6 +186,138 @@ class R2RollingTests(unittest.TestCase):
         with self.worker.bind(delivered):
             return self.worker.run(
                 self.handoff, max_new_windows=max_new_windows)
+
+
+    def test_embedded_aggregate_signed_feed_restores_and_never_claims_full_film(self):
+        from owner_embedded_smart_seek import (
+            EmbeddedIndex, EmbeddedCapture, save_capture,
+        )
+        from owner_selected_file_resolver import TorrServerSelectedFile
+        from revision_delivery import SignedSubtitleOffer, PairedSubtitleReceiver
+        from paired_activation import derive_session_secret
+        from progressive_handoff import SubtitleRevision
+        from dataclasses import replace
+        from unittest.mock import patch, Mock
+        from types import SimpleNamespace
+        from automatic_vietsub_flow import AutomaticVietsubFlow, AutoPermissions
+        from owner_torrserver_readonly import OwnerLocalTorrServer
+        from p3_owner_state_wiring import OwnerP3StatusComposition
+        from p3_owner_state_wiring_r2 import compose_owner_redmi_status
+        from voiceover_audio_lane import VoiceoverAudioLane
+        from voiceover_revision import plan_voiceover, ADAPTIVE_VOICE_ID, HA_MY_VOICE_ID
+        import base64
+        voice_lane = Mock(spec=VoiceoverAudioLane)
+        voice_consumer = Mock()
+        # Native R2 composition, not a manually injected registry/translator.
+        # The retained source decision prevents another discovery call.
+        acquirer = Mock(side_effect=AssertionError("no acquisition replay"))
+        acquirer.native_v13 = True
+        self.flow = AutomaticVietsubFlow(worker=self.worker, cache_root=self.cache,
+            permissions=AutoPermissions(True, True), dual_mode=True,
+            source_acquirer=acquirer)
+        selected = TorrServerSelectedFile(MEDIA.file_index, MEDIA.filename, 10000)
+        index = EmbeddedIndex(FP, 10000, 7, 1000000, 0, 10000,
+                              "c"*64, tuple((i*2000,i*10,0) for i in range(22)))
+        def captured(ids):
+            return EmbeddedCapture(index, tuple((i,i*2000,i*2000+1000,
+                 "Synthetic EN %d" % i) for i in ids), "SMART_SEEK_PARTIAL", len(ids))
+        def read_selected(*_):
+            return selected
+        read_selected.config = OwnerLocalTorrServer(MEDIA.server_profile_id, 8090)
+        base = OwnerP3StatusComposition(handler=None, cache=None,
+            current=SimpleNamespace(read_v3=lambda: self.current, _ts=read_selected),
+            signal=None, owner_root=self.root, private_media_root=self.root,
+            locate_owner_pinned_files=lambda *_: None, p4_gateway=None, ingress=None)
+        with patch("p3_owner_state_wiring_r2._compose_r0", return_value=base), \
+                patch("p3_owner_state_wiring_r2.make_p3_p4_handler_r0"):
+            wiring = compose_owner_redmi_status(paired_device_secret=KEY,
+                enable_verified_vietsub_ready=True, voiceover_lane=voice_lane,
+                voiceover_consumer=voice_consumer)
+        processor = wiring.trusted_v3_factory(self.flow)
+        self.assertIs(processor.flow.worker, self.worker)
+        self.assertIs(processor.flow.torrent_embedded_en._config, read_selected.config)
+        p4 = wiring.p4_gateway
+        def step(capture, *, resume=False):
+            def warm(media, *, selected, private_root):
+                self.assertEqual(media.filename, MEDIA.filename)
+                self.assertEqual(selected.id, MEDIA.file_index)
+                self.assertEqual(private_root, self.cache)
+                save_capture(private_root, capture)
+                return capture
+            with patch.object(self.flow.torrent_embedded_en, "extract_warm", side_effect=warm):
+                return processor.selected_media(MEDIA.filename, source_fingerprint=FP,
+                    tv_session_id=SESSION, embedded_resume_only=resume)
+        def activate(n):
+            nonce = format(n, "032x")
+            return p4.activate(dict(schema="TTV-P4-ACTIVATE-V1",media_key=MEDIA_KEY,
+                nonce=nonce,auth=activation_request_mac(KEY,MEDIA_KEY,nonce)))
+        def decode(feed):
+            data=json.loads(feed.latest())
+            return SignedSubtitleOffer(session_id=data["session_id"],media_key=data["media_key"],
+                source_sha256=data["source_sha256"],version=data["version"],fmt=data["fmt"],
+                translated_count=data["translated_count"],total_count=data["total_count"],
+                last_end_ms=data["last_end_ms"],payload_sha256=data["payload_sha256"],
+                payload=base64.b64decode(data["payload_b64"]),signature=data["signature"],
+                coverage=data["coverage"])
+        with patch("agy_v13_native_producer.retained_native_no_source", return_value=True):
+            first = captured(range(2,22))
+            outcome = step(first)
+            self.assertEqual((outcome.embedded_state, outcome.translated_cues), ("PARTIAL", 20))
+            a = activate(1)
+            sid = a["session_id"]
+            feed = p4.feed_for(sid)
+            old = decode(feed)
+            self.assertEqual((old.version,old.translated_count,old.total_count),(20,20,22))
+            self.assertEqual(json.loads(feed.latest())["schema"],"TTV-P4-LAN-REVISION-V2")
+            voice_consumer.offer.assert_not_called()
+            self.assertTrue(p4.validate_voice_for(sid, voice_id=ADAPTIVE_VOICE_ID, at_ms=4000))
+            first_voice = voice_consumer.offer.call_args.args[0]
+            old_units = plan_voiceover(first_voice, voice_id=ADAPTIVE_VOICE_ID).new_cues
+            self.assertEqual(tuple(c.number for c in old_units), tuple(range(3, 23)))
+            self.assertTrue(p4.validate_voice_for(sid, voice_id=ADAPTIVE_VOICE_ID, at_ms=5000))
+            voice_consumer.offer.assert_called_once()
+            final = captured(range(22))
+            outcome = step(final, resume=True)
+            self.assertEqual((outcome.embedded_state, outcome.translated_cues), ("INDEX_TRANSLATED", 22))
+            acquirer.assert_not_called()
+            calls = list(self.provider.calls)
+            with patch.object(self.worker, "run", side_effect=AssertionError("no provider")):
+                self.assertTrue(p4.refresh_for(sid))
+                new = decode(feed)
+                self.assertEqual(new.source_sha256,old.source_sha256)
+                self.assertEqual((new.version,new.translated_count,new.total_count),(22,22,22))
+                self.assertFalse(SubtitleRevision(new.version,new.source_sha256,new.media_key,
+                    new.fmt,new.translated_count,new.total_count,new.last_end_ms,
+                    new.payload_sha256,new.payload,coverage=new.coverage).complete)
+                # Signature authenticates the coverage mode, not merely bytes.
+                receiver=PairedSubtitleReceiver(session_id=sid,media_key=MEDIA_KEY,
+                    source_sha256=new.source_sha256,
+                    pairing_secret=derive_session_secret(KEY,sid,MEDIA_KEY,new.source_sha256))
+                args=dict(active_session=sid,active_media_key=MEDIA_KEY,
+                    subtitles_choice="ON",engine="VLC",on_g2_apply=lambda *_: True)
+                with self.assertRaisesRegex(ValueError,"AUTHENTICATION_FAILED"):
+                    receiver.receive(replace(new,coverage="prefix"),**args)
+                self.assertEqual(receiver.receive(old,**args),"APPLIED_TO_G2")
+                self.assertEqual(receiver.receive(new,**args),"APPLIED_TO_G2")
+                self.assertTrue(p4.validate_voice_for(sid, voice_id=ADAPTIVE_VOICE_ID, at_ms=5000))
+                full_voice = voice_consumer.offer.call_args.args[0]
+                recovered = plan_voiceover(full_voice, voice_id=ADAPTIVE_VOICE_ID,
+                    completed_keys=tuple(c.tts_key for c in old_units))
+                self.assertEqual(tuple(c.number for c in recovered.new_cues), (1, 2))
+                self.assertEqual(recovered.completed_count, 20)
+                self.assertTrue(p4.validate_voice_for(sid, voice_id=HA_MY_VOICE_ID, at_ms=5000))
+                self.assertNotEqual(plan_voiceover(full_voice, voice_id=HA_MY_VOICE_ID).new_cues[-1].tts_key,
+                                    old_units[-1].tts_key)
+                # A fresh session can reuse A without replay; old A scope is revoked.
+                self.current=replace(self.current,tv_session_id="c"*32)
+                reopened = activate(2)["session_id"]
+                self.assertEqual(decode(p4.feed_for(reopened)).payload,new.payload)
+                self.assertFalse(p4.refresh_for(sid))
+                self.assertTrue(p4.validate_voice_for(reopened, voice_id=ADAPTIVE_VOICE_ID, at_ms=4000))
+                self.current=replace(self.current,viewer_choice="OFF")
+                self.assertFalse(p4.refresh_for(reopened))
+                self.assertFalse(p4.validate_voice_for(reopened, voice_id=ADAPTIVE_VOICE_ID))
+            self.assertEqual(self.provider.calls,calls)
 
     def test_first_120_available_before_full_240_with_one_p2_job(self):
         pending = self.activate("1" * 32)

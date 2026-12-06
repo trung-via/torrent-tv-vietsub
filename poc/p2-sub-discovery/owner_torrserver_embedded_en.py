@@ -104,6 +104,14 @@ class OwnerTorrServerEmbeddedEnglishReader:
         self._ffmpeg = ffmpeg_executable
         self._timeout = float(timeout_sec)
 
+    def extract_warm(self, media: Media, *, selected, private_root: Path):
+        """Cache-aware partial EN; never masquerades as a complete Asset.
+
+        This candidate seam is not yet wired to the native fallback lifecycle.
+        """
+        from owner_embedded_smart_seek import selected_capture
+        return selected_capture(self._config, media, selected, private_root=private_root)
+
     def extract(self, media: Media, *, private_root: Path) -> Asset:
         cfg = self._config
         if (not isinstance(media, Media)

@@ -55,8 +55,10 @@ jobs:
           git init -q "$p4_root"
           git -C "$p4_root" fetch --quiet --depth 1 --no-tags https://github.com/trung-via/torrent-tv-vietsub.git "$p4_base"
           test "$(git -C "$p4_root" rev-parse FETCH_HEAD)" = "$p4_base"
-          git -C "$p4_root" checkout --quiet "$p4_base" -- poc/p4-auto-sub poc/p2-aisub
+          git -C "$p4_root" checkout --quiet "$p4_base" -- poc/p4-auto-sub poc/p2-aisub poc/g1-prod
           python3 poc/p2-source/p4_applied_cursor.py --baseline-root "$p4_root"
+          kotlinc "$p4_root/poc/p4-auto-sub/P4SignedReceiver.kt" "$p4_root/poc/p4-auto-sub/P4SignedReceiverSmoke.kt" -include-runtime -d "$RUNNER_TEMP/p4-signed-receiver.jar"
+          java -jar "$RUNNER_TEMP/p4-signed-receiver.jar"
           kotlinc -classpath "$android_jar" \
             "$p4_root/poc/p4-auto-sub/P4LanClient.kt" \
             "$p4_root/poc/p4-auto-sub/P4PinnedTls.kt" \
@@ -67,5 +69,23 @@ jobs:
             -d "$RUNNER_TEMP/p4-voice-native.jar"
           # Validate the exact old style and cue seam, not only a synthetic fixture.
           PYTHONPATH=poc/p2-source python3 -c 'import runpy, sys; from p4_voiceover_overlay import patch_capsule; old=runpy.run_path(sys.argv[1])["ACTIVITY_BRIDGE"]; new=patch_capsule(old); assert "P4SubtitleCapsuleView(this)" in new and "LineBackgroundSpan" not in new' "$p4_root/poc/p4-auto-sub/activity_patch.py"
+          # Exercise the cache transforms against the actual historical composed G1 source.
+          PYTHONPATH=poc/p2-source python3 - "$p4_root" <<'PY'
+          import runpy, sys
+          from pathlib import Path
+          import p4_voiceover_overlay as voice
+          root = Path(sys.argv[1])
+          p4 = root / "poc/p4-auto-sub"
+          source = runpy.run_path(str(p4 / "apply.py"))["patch_g1"]((root / "poc/g1-prod/P1ProductionSubtitles.kt").read_text())
+          cache = voice.patch_embedded_cache(source)
+          assert 'edit.putString("embedded.$k", embeddedSource)' in cache and 'before.oldEmbeddedSource' in cache
+          bridge = runpy.run_path(str(p4 / "activity_patch.py"))["ACTIVITY_BRIDGE"]
+          p3 = runpy.run_path(str(p4 / "p3_activity_patch.py"))
+          menu = p3["P4_BUTTON_REQUEST"].replace(voice.CANCEL_BODY, "                cancelP3ViewerAndP4(current)")
+          menu = menu.replace('"Tắt Vietsub AI" else "Bật Vietsub AI", "AD01.10")', 'p4ReadyLabel() else "Bật Vietsub AI", "AD01.10")')
+          bridge = bridge.replace(voice.START.splitlines()[0], voice.START).replace('                                android.util.Log.i("TorrentTV-Vietsub", "P4_TV_OVERLAY_INSTALLED")', '                                if (firstReady) showMessage(\n                                    "Vietsub AI đã sẵn sàng", false)\n                                android.util.Log.i("TorrentTV-Vietsub", "P4_TV_OVERLAY_INSTALLED")')
+          composed = voice.patch_embedded_activity(bridge + p3["P3_RETRY"] + menu + voice.VOICE_FIELDS)
+          assert "beginP4Activation(expectedEmbeddedSource = restored)" in composed and "result.sourceSha256 == expectedEmbeddedSource" in composed
+          PY
           echo P4_CONNECTED_CAPSULE_SOURCE_COMPILE_PASS_NOT_DEVICE_VISUAL
           echo P4_VOICE_NATIVE_COMPILE_PASS_NOT_DEVICE_AUDIO

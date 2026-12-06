@@ -44,6 +44,7 @@ class AutoResult:
     translated_cues: int = 0
     get_requests: int = 0
     download_posts: int = 0
+    embedded_state: str | None = None
 
 
 class AutomaticVietsubFlow:
@@ -285,8 +286,53 @@ class AutomaticVietsubFlow:
         self.emit(f"AUTO_VI_CUES={result.translated_cues}")
         return result
 
+    def _embedded_step(self, media, fingerprint, selected, on_aggregate):
+        """One bounded capture/translation step; never marks a whole film ready.
+
+        The caller owns the existing event claim. P4 delivery is a consumer
+        of durable VI; failure does not invalidate or replay a paid job.
+        """
+        from owner_embedded_smart_seek import SmartSeekUnavailable, translate_segments
+        from automatic_lean120_worker import Lean120PreflightUnavailable
+        catalog = DualSubtitleCatalog(self.cache_root, native=True)
+        saved = catalog.read_embedded(media, fingerprint, selected)
+        try:
+            saved = catalog.capture_embedded(
+                media, fingerprint, selected, self.torrent_embedded_en)
+        except SmartSeekUnavailable as exc:
+            if exc.code not in ("SMART_SEEK_WAIT_CACHE", "SMART_SEEK_TIME_BUDGET",
+                                "SMART_SEEK_READ_BUDGET", "SMART_SEEK_METADATA_UNAVAILABLE",
+                                "SMART_SEEK_RANGE_UNAVAILABLE", "SMART_SEEK_RANGE_SHORT"):
+                raise
+            if saved is None:
+                return AutoResult("REVIEW_REQUIRED", embedded_state="WAIT_CACHE")
+
+        def deliver(aggregate):
+            if aggregate is not None:
+                try:
+                    on_aggregate(aggregate)
+                except Exception:
+                    self.emit("AUTO_EMBEDDED_P4_DEFERRED_CHECKPOINT_SAVED")
+
+        try:
+            aggregate = translate_segments(self.cache_root, saved, self.worker,
+                                           on_aggregate=deliver)
+        except Lean120PreflightUnavailable:
+            # AGY discovery already had an effect. Do not route into the
+            # old pre-provider retry exception, which releases the claim.
+            return AutoResult("REVIEW_REQUIRED", cue_count=len(saved.cues),
+                              embedded_state="P2_PREFLIGHT_PENDING")
+        deliver(aggregate)
+        count = len(aggregate.ordinals) if aggregate is not None else 0
+        state = ("INDEX_TRANSLATED" if aggregate is not None and aggregate.index_complete
+                 else "PARTIAL" if count else "WAIT_CACHE")
+        return AutoResult("REVIEW_REQUIRED", cue_count=len(saved.cues),
+                          translated_cues=count, embedded_state=state)
+
     def _selected_media_dual(self, media: Media, fingerprint: str,
-                             local: object | None) -> AutoResult:
+                             local: object | None, *, selected=None,
+                             on_embedded_aggregate=None,
+                             embedded_resume_only=False) -> AutoResult:
         """Owner AI mode: cached EN, otherwise one AGY OpenSubtitles task.
 
         The older catalog's ai_en kind is deliberately preserved for P4 and
@@ -310,6 +356,13 @@ class AutomaticVietsubFlow:
         native = getattr(self.source_acquirer, "native_v13", False) is True
         catalog = DualSubtitleCatalog(self.cache_root, native=native)
         ai = catalog.read(media, fingerprint, "ai_en")
+        if embedded_resume_only:
+            from agy_v13_native_producer import retained_native_no_source
+            if (ai is not None or not native or selected is None
+                    or on_embedded_aggregate is None
+                    or not retained_native_no_source(self.cache_root, media)):
+                raise ValueError("AUTO_EMBEDDED_RESUME_PROOF_LOST")
+            return self._embedded_step(media, fingerprint, selected, on_embedded_aggregate)
         if ai is None and staged is None and not native:
             imported = catalog.import_legacy(media, fingerprint, only_en=True)
             if imported is not None and imported.kind == "ai_en":
@@ -334,6 +387,13 @@ class AutomaticVietsubFlow:
             # OpenSubtitles client here, even if they happen to exist.
             from agy_opensubtitles_acquisition import AgyEnglishUnavailable
             from brain_english_inbox import BrainEnglishUnavailable
+            # A retained terminal NO_SOURCE is the existing source decision.
+            # On resume, bypass the acquirer entirely, not just its provider.
+            if native and selected is not None and on_embedded_aggregate is not None:
+                from agy_v13_native_producer import retained_native_no_source
+                if retained_native_no_source(self.cache_root, media):
+                    return self._embedded_step(media, fingerprint, selected,
+                                               on_embedded_aggregate)
             try:
                 en_asset = staged if staged is not None else self.source_acquirer(
                     media, self.cache_root)
@@ -350,6 +410,11 @@ class AutomaticVietsubFlow:
                         raise PreProviderTransient("AGY_OWNER_PREFLIGHT_UNAVAILABLE") from None
                     if isinstance(exc, NativeTerminalNoSource):
                         self.emit("AUTO_EN_SOURCE=AGY_NATIVE_NO_SOURCE")
+                        if selected is not None and on_embedded_aggregate is not None:
+                            from agy_v13_native_producer import retained_native_no_source
+                            if retained_native_no_source(self.cache_root, media):
+                                return self._embedded_step(media, fingerprint, selected,
+                                                           on_embedded_aggregate)
                         return AutoResult("REVIEW_REQUIRED")
                 if str(exc) == "AGY_EN_NO_MATCH":
                     self.emit("AUTO_EN_SOURCE=AGY_OPENSUB_NO_MATCH")
@@ -414,7 +479,10 @@ class AutomaticVietsubFlow:
     def selected_media(self, video_name: str, *,
                        source_fingerprint: str | None = None,
                        verified_media: Media | None = None,
-                       local_source: LocalMediaSelection | None = None) -> AutoResult:
+                       local_source: LocalMediaSelection | None = None,
+                       verified_selected_file=None,
+                       on_embedded_aggregate=None,
+                       embedded_resume_only=False) -> AutoResult:
         """A single owner-local call from an existing TV/media selection event.
 
         Search exactly once, download the unique highest-confidence source
@@ -448,6 +516,22 @@ class AutomaticVietsubFlow:
         elif local_source is not None:
             raise ValueError("AUTO_V3_LOCAL_SOURCE_REQUIRES_MEDIA")
 
+        if type(embedded_resume_only) is not bool:
+            raise ValueError("AUTO_EMBEDDED_RESUME_INVALID")
+        if (verified_selected_file is not None or on_embedded_aggregate is not None
+                or embedded_resume_only):
+            from owner_selected_file_resolver import TorrServerSelectedFile, _one_basename
+            if (verified_media is None or not self.dual_mode
+                    or getattr(self.source_acquirer, "native_v13", False) is not True
+                    or not isinstance(self.torrent_embedded_en, OwnerTorrServerEmbeddedEnglishReader)
+                    or not callable(on_embedded_aggregate)
+                    or not isinstance(verified_selected_file, TorrServerSelectedFile)
+                    or verified_selected_file.id != verified_media.file_index
+                    or _one_basename(verified_selected_file.path) != video_name
+                    or type(verified_selected_file.length) is not int
+                    or verified_selected_file.length <= 0):
+                raise ValueError("AUTO_EMBEDDED_VERIFIED_SELECTED_FILE_REQUIRED")
+
         local = None
         if (local_source is not None
                 and not (self.dual_mode and self.source_acquirer is not None)):
@@ -469,7 +553,10 @@ class AutomaticVietsubFlow:
             if verified_media is None or source_fingerprint is None:
                 raise ValueError("AUTO_DUAL_VERIFIED_MEDIA_REQUIRED")
             return self._selected_media_dual(
-                verified_media, source_fingerprint, local)
+                verified_media, source_fingerprint, local,
+                selected=verified_selected_file,
+                on_embedded_aggregate=on_embedded_aggregate,
+                embedded_resume_only=embedded_resume_only)
 
         cached = self._reuse_source(
             video_name, source_fingerprint=source_fingerprint)
@@ -716,7 +803,7 @@ def build_owner_auto_flow(*, enabled: bool, cache_root: Path, state_root: Path,
         raise ValueError("AUTO_LEAN120_PARALLEL_LIMIT_INVALID")
     worker = AutomaticLean120Worker(
         state_root=state_root, profile=profile, glossary={},
-        first_window_cues=50, parallel_batches=int(parallel),
+        first_window_cues=20, parallel_batches=int(parallel),
         preserve_hydrogen_jobs=True,
     )
 

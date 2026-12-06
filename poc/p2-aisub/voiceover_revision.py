@@ -6,7 +6,7 @@ translated source for both subtitle delivery and the optional TTS consumer.
 """
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 import hashlib
 import json
 import re
@@ -137,6 +137,29 @@ def _narration_units(revision: TranslationRevision, cues: tuple[Cue, ...],
     return tuple(result)
 
 
+def _embedded_units(revision, cues, voice_id):
+    """Stable ordinal IDs and immutable segment-local grouping, not SRT positions."""
+    ordinals = getattr(revision, "embedded_ordinals", ())
+    runs = getattr(revision, "embedded_voice_runs", ())
+    if (not isinstance(ordinals, tuple) or len(ordinals) != len(cues)
+            or any(type(o) is not int or not 0 <= o < revision.total_count for o in ordinals)
+            or tuple(sorted(set(ordinals))) != ordinals or not isinstance(runs, tuple)):
+        raise ValueError("VOICEOVER_EMBEDDED_ORDINALS_INVALID")
+    by_id = {o: replace(c, number=o + 1) for o, c in zip(ordinals, cues)}
+    used = set()
+    units = []
+    for run in runs:
+        if (not isinstance(run, tuple) or not run
+                or any(type(o) is not int or o not in by_id or o in used for o in run)
+                or any(b != a + 1 for a, b in zip(run, run[1:]))):
+            raise ValueError("VOICEOVER_EMBEDDED_RUN_INVALID")
+        used.update(run)
+        # This complete, immutable run cannot grow across its boundary.
+        local = replace(revision, translated_count=len(run), total_count=len(run))
+        units.extend(_narration_units(local, tuple(by_id[o] for o in run), voice_id))
+    return tuple(sorted(units, key=lambda u: u.number))
+
+
 def plan_voiceover(
     revision: TranslationRevision, *, voice_id: str,
     completed_keys: Sequence[str] = (),
@@ -165,13 +188,22 @@ def plan_voiceover(
             or revision.translated_count > revision.total_count
             or cues[-1].end_ms != revision.last_end_ms):
         raise ValueError("VOICEOVER_REVISION_CUES_INVALID")
-    units = _narration_units(revision, cues, voice_id)
-    if len(completed_keys) > len(units):
-        raise ValueError("VOICEOVER_RECEIPT_AHEAD_OF_REVISION")
-    for index, received in enumerate(completed_keys):
-        if received != units[index].tts_key:
-            raise ValueError("VOICEOVER_RECEIPT_PREFIX_MISMATCH")
-    new_cues = units[len(completed_keys):]
+    if getattr(revision, "coverage", "prefix") == "embedded_index":
+        units = _embedded_units(revision, cues, voice_id)
+        committed = set(completed_keys)
+        if len(committed) != len(completed_keys) or not committed.issubset(u.tts_key for u in units):
+            raise ValueError("VOICEOVER_EMBEDDED_RECEIPT_MISMATCH")
+        completed = tuple(u for u in units if u.tts_key in committed)
+        new_cues = tuple(u for u in units if u.tts_key not in committed)
+    else:
+        units = _narration_units(revision, cues, voice_id)
+        if len(completed_keys) > len(units):
+            raise ValueError("VOICEOVER_RECEIPT_AHEAD_OF_REVISION")
+        for index, received in enumerate(completed_keys):
+            if received != units[index].tts_key:
+                raise ValueError("VOICEOVER_RECEIPT_PREFIX_MISMATCH")
+        completed = units[:len(completed_keys)]
+        new_cues = units[len(completed_keys):]
     return VoiceoverPlan(
         media_key=revision.media_key,
         source_sha256=revision.source_sha256,
@@ -179,7 +211,7 @@ def plan_voiceover(
         revision_sha256=revision.sha256,
         voice_id=voice_id,
         translated_count=revision.translated_count,
-        completed_count=sum(c.covered_count for c in units[:len(completed_keys)]),
+        completed_count=sum(c.covered_count for c in completed),
         new_cues=new_cues,
     )
 

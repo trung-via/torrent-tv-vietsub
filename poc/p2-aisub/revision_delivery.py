@@ -39,6 +39,7 @@ class SignedSubtitleOffer:
     payload_sha256: str
     payload: bytes
     signature: str
+    coverage: str = "prefix"
 
 
 def _validated_offer(offer: SignedSubtitleOffer) -> None:
@@ -58,6 +59,10 @@ def _validated_offer(offer: SignedSubtitleOffer) -> None:
         raise ValueError("P4_VERSION_INVALID")
     if offer.fmt not in ("srt", "vtt"):
         raise ValueError("P4_FORMAT_INVALID")
+    if offer.coverage not in ("prefix", "embedded_index"):
+        raise ValueError("P4_COVERAGE_INVALID")
+    if offer.coverage == "embedded_index" and offer.fmt != "srt":
+        raise ValueError("P4_COVERAGE_FORMAT_INVALID")
     if (type(offer.translated_count) is not int
         or type(offer.total_count) is not int
         or offer.translated_count < 1
@@ -97,6 +102,9 @@ def _signature(offer: SignedSubtitleOffer, secret: bytes) -> str:
         "last_end_ms": offer.last_end_ms,
         "payload_sha256": offer.payload_sha256,
     }
+    if offer.coverage == "embedded_index":
+        fields["v"] = "TTV-P4-SUBTITLE-V2"
+        fields["coverage"] = offer.coverage
     canon = json.dumps(fields, sort_keys=True, separators=(",", ":"), ensure_ascii=True)
     return hmac.new(_key(secret), canon.encode("ascii"), hashlib.sha256).hexdigest()
 
@@ -117,6 +125,7 @@ def sign_revision(revision: SubtitleRevision, session_id: str, secret: bytes) ->
         payload_sha256=revision.sha256,
         payload=revision.payload,
         signature="0" * 64,
+        coverage=revision.coverage,
     )
     _validated_offer(unsigned)
     return SignedSubtitleOffer(**{**vars(unsigned), "signature": _signature(unsigned, secret)})

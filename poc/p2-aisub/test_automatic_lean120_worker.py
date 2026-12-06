@@ -113,6 +113,57 @@ class AutoLean120WorkerTests(unittest.TestCase):
         self.assertEqual([len(ids) for ids in self.provider.calls], [50, 120, 75])
         self.assertEqual(len(self.folders()), 1)
 
+    def test_20_first_preserves_50_and_120_layouts_and_old_fingerprint(self):
+        for old_limit, expected in ((50, [50, 120, 75]), (None, [120, 120, 5])):
+            with self.subTest(old_limit=old_limit):
+                source = handoff(245)
+                root = self.root / ("old-" + str(old_limit))
+                self.provider.calls.clear()
+                old = self.worker(state_root=root, first_window_cues=old_limit)
+                old.run(source, max_new_windows=1)
+                new = self.worker(state_root=root, first_window_cues=20)
+                self.assertEqual(old.job_fingerprint(source), new.job_fingerprint(source))
+                self.assertTrue(new.run(source).complete)
+                self.assertEqual([len(ids) for ids in self.provider.calls], expected)
+                new.run(source)
+                self.assertEqual([len(ids) for ids in self.provider.calls], expected)
+                self.assertEqual(len(list(root.iterdir())), 1)
+
+    def test_new_20_first_and_reverse_layout_reopen(self):
+        source = handoff(245)
+        worker = self.worker(first_window_cues=20)
+        first = worker.run(source, max_new_windows=1)
+        self.assertEqual(first.translated_count, 20)
+        self.assertTrue(self.worker(first_window_cues=50).run(source).complete)
+        self.assertEqual([len(ids) for ids in self.provider.calls], [20, 120, 105])
+
+    def test_20_first_retains_old_50_result_and_unknown_effect(self):
+        from unittest.mock import patch
+        from automatic_lean120_worker import _commit_new
+        source = handoff(245)
+        old = self.worker(first_window_cues=50)
+        def fail_checkpoint(path, data):
+            if path.name == "batch-0001.json":
+                raise OSError("synthetic checkpoint failure")
+            return _commit_new(path, data)
+        with patch("automatic_lean120_worker._commit_new", side_effect=fail_checkpoint):
+            with self.assertRaises(OSError):
+                old.run(source, max_new_windows=1)
+        new = self.worker(first_window_cues=20)
+        folder = self.folders()[0]
+        self.assertEqual(new.progressive_session(source).windows[0].ids,
+                         tuple(range(1, 51)))
+        self.assertEqual(new.run(source, max_new_windows=1).translated_count, 50)
+        self.assertEqual([len(ids) for ids in self.provider.calls], [50])
+        other = handoff(246)
+        pending = self.root / new.job_fingerprint(other)
+        pending.mkdir()
+        (pending / "batch-0001.inflight").write_text("synthetic unknown")
+        with self.assertRaisesRegex(ValueError, "WINDOW_PLAN_UNCERTAIN"):
+            new.run(other)
+        self.assertEqual([len(ids) for ids in self.provider.calls], [50])
+        self.assertTrue((pending / "batch-0001.inflight").exists())
+
     def test_completed_checkpoint_reopens_without_provider_preflight(self):
         from unittest.mock import patch
         source = handoff(122)

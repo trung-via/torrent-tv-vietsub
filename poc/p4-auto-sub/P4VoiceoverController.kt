@@ -29,6 +29,16 @@ internal class P4VoiceoverController(
     private var mode = "SUBS"
     private var voiceId = P4VoiceoverLanClient.MAI_ANH
     private var cursor = 0
+    private var embeddedIndex = false
+
+    internal fun setEmbeddedIndex(value: Boolean) {
+        if (closed || embeddedIndex == value) return
+        embeddedIndex = value
+        generation++
+        inflight = false
+        cursor = 0
+        lastFetchAt = 0L
+    }
     private var inflight = false
     private var lastFetchAt = 0L
     private var lastPosition: Long? = null // raw VLC clock, including seek settle
@@ -168,6 +178,10 @@ internal class P4VoiceoverController(
                 receiver.verify(offer, sid, mediaKey)
                 require(offer.voiceId == voiceId) { "P4_VOICE_SELECTION_MISMATCH" }
                 previous = offer.cueNumber
+                if (embeddedIndex && receiver.alreadyAccepted(offer)) {
+                    cursor = offer.cueNumber
+                    continue
+                }
                 // Keep eligible continuous speech, never pre-epoch history.
                 if (!P4VoiceoverTimeline.canContinue(offer.startMs, offer.endMs,
                         sampledPosition, epochMs ?: sampledPosition)) {
@@ -175,7 +189,11 @@ internal class P4VoiceoverController(
                     continue
                 }
                 // Do not buffer an entire film in the TV's memory.
-                if (offer.startMs > sampledPosition + 20_000L) break
+                if (offer.startMs > sampledPosition + 20_000L) {
+                    // A newly committed earlier ordinal may appear on the next poll.
+                    if (embeddedIndex) cursor = 0
+                    break
+                }
                 val selected = offer
                 Thread {
                     val prepared = try {
@@ -245,6 +263,10 @@ internal class P4VoiceoverController(
         }
         // A page containing only expired offers need not wait another poll.
         if (page.more && cursor > 0 && cursor == previous) lastFetchAt = 0L
+        // Sparse coverage can insert a cue behind an earlier page cursor.
+        // Revisit the current timestamp window after exhausting this page.
+        // Already accepted offers are skipped above without WAV download.
+        if (embeddedIndex && !page.more) cursor = 0
         inflight = false
     }
 

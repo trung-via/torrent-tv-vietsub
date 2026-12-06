@@ -38,6 +38,14 @@ RECIPE = [
       [
         "            connection.setRequestProperty(\"X-P4-Authorization\", authorization)\n",
         "            connection.setRequestProperty(\"X-P4-Authorization\", authorization)\n            // Optional response hint under the existing pinned TLS connection.\n            // Old Owner versions ignore it; never skip authentication or a failed import.\n            if (appliedRevision != null) {\n                connection.setRequestProperty(\"X-P4-Applied-Revision\", appliedRevision)\n            }\n"
+      ],
+      [
+        "        if (keys != allowed || json.getString(\"schema\") != \"TTV-P4-LAN-REVISION-V1\") {\n            throw IllegalArgumentException(\"P4_LAN_ENVELOPE_INVALID\")\n        }",
+        "        val coverage = when (json.getString(\"schema\")) {\n            \"TTV-P4-LAN-REVISION-V1\" -> if (keys == allowed) \"prefix\" else null\n            \"TTV-P4-LAN-REVISION-V2\" -> if (keys == allowed + \"coverage\" &&\n                json.getString(\"coverage\") == \"embedded_index\") \"embedded_index\" else null\n            else -> null\n        } ?: throw IllegalArgumentException(\"P4_LAN_ENVELOPE_INVALID\")"
+      ],
+      [
+        "            signature=json.getString(\"signature\"),",
+        "            signature=json.getString(\"signature\"),\n            coverage=coverage,"
       ]
     ]
   ],
@@ -60,6 +68,18 @@ RECIPE = [
       [
         "                                    offer.sourceSha256, timeline)",
         "                                    offer.sourceSha256, timeline, sid,\n                                    \"${offer.version}:${offer.payloadSha256}\")"
+      ],
+      [
+        "        val appliedSessionId: String? = null, val appliedRevision: String? = null,\n    )",
+        "        val appliedSessionId: String? = null, val appliedRevision: String? = null,\n        val coverage: String = \"prefix\",\n    )"
+      ],
+      [
+        "                        old.sourceSha256 == offer.sourceSha256 &&\n                        !timeline.extends(old.timeline)) return@receive false",
+        "                        old.sourceSha256 == offer.sourceSha256) {\n                        if (old.coverage != offer.coverage) return@receive false\n                        val valid = if (offer.coverage == \"embedded_index\")\n                            timeline.preserves(old.timeline) else timeline.extends(old.timeline)\n                        if (!valid) return@receive false\n                    }"
+      ],
+      [
+        "                                    \"${offer.version}:${offer.payloadSha256}\")",
+        "                                    \"${offer.version}:${offer.payloadSha256}\", offer.coverage)"
       ]
     ]
   ],
@@ -80,6 +100,42 @@ RECIPE = [
       [
         "        self.assertEqual(self.feed.latest(),wire)\n        self.assertEqual(self.feed.publish(self.second),\"PUBLISHED\")\n        self.assertEqual(json.loads(self.feed.latest())[\"version\"],2)",
         "        self.assertEqual(self.feed.latest(),wire)\n        first_cursor = f\"{self.first.version}:{self.first.sha256}\"\n        self.assertIsNone(self.feed.latest(first_cursor))\n        self.assertEqual(self.feed.publish(self.second),\"PUBLISHED\")\n        self.assertEqual(json.loads(self.feed.latest())[\"version\"],2)\n        self.assertEqual(self.feed.latest(first_cursor), self.feed.latest())\n        self.assertIsNone(self.feed.latest(f\"{self.second.version}:{self.second.sha256}\"))\n        self.assertIsNotNone(self.feed.latest())"
+      ]
+    ]
+  ],
+  [
+    "poc/p4-auto-sub/P4SignedReceiver.kt",
+    "e8def8ed3e180c7810b201923b8757fcf4e1df0f",
+    [
+      [
+        "    val signature: String,\n)",
+        "    val signature: String,\n    val coverage: String = \"prefix\",\n)"
+      ],
+      [
+        "    // Bounded by the authenticated 20,000-cue payload.",
+        "    /** Embedded index revisions may insert earlier cues, but never remove or change any\n     * previously accepted cue, including multiplicity and relative order. */\n    fun preserves(previous: P4CueTimeline): Boolean {\n        var matched = 0\n        for (cue in cues) {\n            if (matched < previous.cues.size && cue == previous.cues[matched]) matched++\n        }\n        return matched == previous.cues.size\n    }\n\n    // Bounded by the authenticated 20,000-cue payload."
+      ],
+      [
+        "        if (o.version !in 1..1_000_000 || o.format !in setOf(\"srt\", \"vtt\") ||",
+        "        if (o.coverage !in setOf(\"prefix\", \"embedded_index\") ||\n            (o.coverage == \"embedded_index\" && o.format != \"srt\")) {\n            throw IllegalArgumentException(\"P4_COVERAGE_INVALID\")\n        }\n        if (o.version !in 1..1_000_000 || o.format !in setOf(\"srt\", \"vtt\") ||"
+      ],
+      [
+        "            \"{\\\"fmt\\\":\\\"\" + o.format + \"\\\",\" +",
+        "            (if (o.coverage == \"embedded_index\") \"{\\\"coverage\\\":\\\"embedded_index\\\",\" else \"{\") +\n            \"\\\"fmt\\\":\\\"\" + o.format + \"\\\",\" +"
+      ],
+      [
+        "            \"\\\"v\\\":\\\"TTV-P4-SUBTITLE-V1\\\",\" +",
+        "            \"\\\"v\\\":\\\"\" + (if (o.coverage == \"embedded_index\") \"TTV-P4-SUBTITLE-V2\" else \"TTV-P4-SUBTITLE-V1\") + \"\\\",\" +"
+      ]
+    ]
+  ],
+  [
+    "poc/p4-auto-sub/P4SignedReceiverSmoke.kt",
+    "963e41bf9ade9f0025e5fc86829bfa364a6fe1d4",
+    [
+      [
+        "    val receiver = P4SignedReceiver(session, media, src, secret)",
+        "    // Inserting before and between accepted cues is allowed only by the\n    // authenticated embedded coverage mode, not by ordinary prefix feeds.\n    val earlier = P4Cue(0, 500, \"Earlier\")\n    val middle = P4Cue(2000, 2500, \"Middle\")\n    val a = P4Cue(1000, 1500, \"A\")\n    val b = P4Cue(3000, 3500, \"B\")\n    val previous = P4CueTimeline(listOf(a, b))\n    val inserted = P4CueTimeline(listOf(earlier, a, middle, b))\n    check(inserted.preserves(previous) && !inserted.extends(previous))\n    check(!P4CueTimeline(listOf(earlier, a, middle)).preserves(previous))\n    check(!P4CueTimeline(listOf(earlier, a.copy(text=\"Changed\"), b)).preserves(previous))\n    check(!P4CueTimeline(listOf(a, b)).preserves(P4CueTimeline(listOf(a, a, b))))\n    val receiver = P4SignedReceiver(session, media, src, secret)"
       ]
     ]
   ]

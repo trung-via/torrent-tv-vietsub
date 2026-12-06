@@ -62,6 +62,9 @@ def offer_wire(offer: SignedSubtitleOffer) -> bytes:
         "payload_b64": base64.b64encode(offer.payload).decode("ascii"),
         "signature": offer.signature,
     }
+    if offer.coverage == "embedded_index":
+        fields["schema"] = "TTV-P4-LAN-REVISION-V2"
+        fields["coverage"] = offer.coverage
     encoded = json.dumps(fields, sort_keys=True, separators=(",", ":")).encode("ascii")
     if len(encoded) > MAX_WIRE_BYTES:
         raise ValueError("P4_WIRE_BYTES_TOO_LARGE")

@@ -1,0 +1,878 @@
+"""Bounded, source-agnostic warm MKV subtitle reader.
+Port of EF-R03I Smart Seek (d4a52b20); no service, worker or provider.
+The caller supplies the verified selected file, not a title search.
+The Cues index is a partial coverage map, never proof of full-film subtitles.
+"""
+from __future__ import annotations
+
+from dataclasses import dataclass
+import hashlib
+import json
+import re
+import time
+from pathlib import Path
+from dataclasses import asdict
+from urllib.request import Request, build_opener, ProxyHandler, HTTPRedirectHandler
+from urllib.error import HTTPError, URLError
+from http.client import HTTPException
+
+WINDOW = 65536
+MAX_PAYLOAD = 16 * 1024 * 1024
+MAX_INDEX = 2 * 1024 * 1024
+MAX_POINTS = 20000
+# MatriX.152 Stream wraps the selected file reader in a 1 MiB bufio.Reader.
+# Account for internal read-ahead, including a possible file-boundary crossing.
+STREAM_BUFFER = 1 << 20
+MAX_CHECKPOINT_BYTES = 16 * 1024 * 1024
+_HASH = re.compile(r"(?:[0-9a-f]{40}|[0-9a-f]{64})\Z")
+
+
+class SmartSeekUnavailable(ValueError):
+    @property
+    def code(self):
+        return str(self)
+
+
+def vint(buf, offset, *, size):
+    if offset >= len(buf):
+        raise SmartSeekUnavailable("TRUNCATED_EBML")
+    first = buf[offset]
+    if first == 0:
+        raise SmartSeekUnavailable("INVALID_VINT")
+    width = 9 - first.bit_length()
+    if width > (8 if size else 4) or offset + width > len(buf):
+        raise SmartSeekUnavailable("INVALID_VINT")
+    raw = int.from_bytes(buf[offset:offset + width], "big")
+    if size:
+        raw &= (1 << (width * 7)) - 1
+        if raw == (1 << (width * 7)) - 1:
+            raise SmartSeekUnavailable("UNKNOWN_ELEMENT_SIZE")
+    return raw, width
+
+
+def children(data):
+    position = 0
+    while position < len(data):
+        eid, ilen = vint(data, position, size=False)
+        length, slen = vint(data, position + ilen, size=True)
+        start = position + ilen + slen
+        end = start + length
+        if end > len(data):
+            raise SmartSeekUnavailable("TRUNCATED_EBML")
+        yield eid, data[start:end], position
+        position = end
+
+
+def fields(data):
+    return {eid: value for eid, value, _ in children(data)}
+
+
+def number(data):
+    return int.from_bytes(data, "big")
+
+
+class _NoRedirect(HTTPRedirectHandler):
+    def redirect_request(self, *args):
+        return None
+
+
+def _opener():
+    return build_opener(ProxyHandler({}), _NoRedirect())
+
+
+def _post(base, path, body, cap):
+    try:
+        req = Request(base + path, data=json.dumps(body).encode("ascii"),
+                      headers={"Content-Type": "application/json",
+                               "Cache-Control": "no-store"})
+        with _opener().open(req, timeout=2) as response:
+            raw = response.read(cap + 1)
+            if response.status != 200 or len(raw) > cap:
+                raise SmartSeekUnavailable("SMART_SEEK_METADATA_SIZE")
+            return json.loads(raw)
+    except (HTTPError, URLError, OSError, TimeoutError, UnicodeError):
+        raise SmartSeekUnavailable("SMART_SEEK_METADATA_UNAVAILABLE") from None
+    except (ValueError, RecursionError) as exc:
+        if isinstance(exc, SmartSeekUnavailable):
+            raise
+        raise SmartSeekUnavailable("SMART_SEEK_METADATA_INVALID") from None
+
+
+def _range(base, torrent_hash, file_index, size, lo, hi):
+    try:
+        request = Request(base + "/play/" + torrent_hash + "/" + str(file_index),
+                          headers={"Range": f"bytes={lo}-{hi}",
+                                   "Connection": "close",
+                                   "Accept-Encoding": "identity",
+                                   "Cache-Control": "no-store"})
+        with _opener().open(request, timeout=4) as response:
+            if (response.status != 206 or
+                    response.headers.get("Content-Range") != f"bytes {lo}-{hi}/{size}"):
+                raise SmartSeekUnavailable("SMART_SEEK_RANGE_MISMATCH")
+            return response.read(hi - lo + 1)
+    except (HTTPError, URLError, OSError, TimeoutError, HTTPException):
+        raise SmartSeekUnavailable("SMART_SEEK_RANGE_UNAVAILABLE") from None
+
+
+def selected_file_layout(doc, torrent_hash, file_index, path, size):
+    """Validate complete inventory; return torrent length, NOT a guessed offset.
+
+    MatriX.152 Status sorts FileStats by path before assigning IDs. The pinned
+    tsynik/torrent v1.2.34 initFiles accumulates original metainfo lengths.
+    Thus the selected file starts somewhere in [0, total - size]. The public
+    API does not expose exact offsets. Requiring the union of possible pieces
+    to be warm is conservative and needs no metainfo database or new service.
+    """
+    if not isinstance(doc, dict) or doc.get("hash") != torrent_hash:
+        raise SmartSeekUnavailable("SMART_SEEK_MEDIA_CHANGED")
+    files, total = doc.get("file_stats"), doc.get("torrent_size")
+    if (not isinstance(files, list) or not 0 < len(files) <= 4096
+            or type(total) is not int or total < size):
+        raise SmartSeekUnavailable("SMART_SEEK_PIECE_MAPPING_UNVERIFIED")
+    ids, names, lengths, selected = set(), set(), 0, None
+    for f in files:
+        if (not isinstance(f, dict) or type(f.get("id")) is not int
+                or not 1 <= f["id"] <= len(files) or f["id"] in ids
+                or not isinstance(f.get("path"), str) or not f["path"]
+                or f["path"] in names or type(f.get("length")) is not int
+                or f["length"] < 0):
+            raise SmartSeekUnavailable("SMART_SEEK_PIECE_MAPPING_UNVERIFIED")
+        ids.add(f["id"])
+        names.add(f["path"])
+        lengths += f["length"]
+        if f["id"] == file_index:
+            selected = f
+    if lengths != total:
+        raise SmartSeekUnavailable("SMART_SEEK_PIECE_MAPPING_UNVERIFIED")
+    if selected is None or selected["path"] != path or selected["length"] != size:
+        raise SmartSeekUnavailable("SMART_SEEK_MEDIA_CHANGED")
+    return total
+
+
+class WarmRangeReader:
+    def __init__(self, *, size, torrent_hash, source_fingerprint, cache_fetch, range_fetch,
+                 torrent_size=None, stream_buffer=0):
+        if (type(size) is not int or size <= 0 or not isinstance(torrent_hash, str)
+                or not _HASH.fullmatch(torrent_hash) or not isinstance(source_fingerprint, str)
+                or not re.fullmatch(r"[0-9a-f]{64}", source_fingerprint)):
+
+            raise SmartSeekUnavailable("SMART_SEEK_MEDIA_INVALID")
+        total = size if torrent_size is None else torrent_size
+        if type(total) is not int or total < size or stream_buffer not in (0, STREAM_BUFFER):
+            raise SmartSeekUnavailable("SMART_SEEK_PIECE_MAPPING_UNVERIFIED")
+        self.size = size
+        self.torrent_size = total
+        self.max_offset = total - size
+        self.stream_buffer = stream_buffer
+        self.hash = torrent_hash
+        self.source_fingerprint = source_fingerprint
+        self._cache_fetch = cache_fetch
+        self._range_fetch = range_fetch
+        self.deadline = time.monotonic() + 40
+        self.requests = self.bytes = 0
+        self.windows = {}
+        self.cache = None
+        self.piece_length = None
+        self.piece_count = None
+        self.refresh()
+
+    def refresh(self):
+        if time.monotonic() > self.deadline:
+            raise SmartSeekUnavailable("SMART_SEEK_TIME_BUDGET")
+        c = self._cache_fetch()
+        if not isinstance(c, dict) or str(c.get("Hash", "")).lower() != self.hash:
+            raise SmartSeekUnavailable("SMART_SEEK_CACHE_IDENTITY")
+        p, count = c.get("PiecesLength"), c.get("PiecesCount")
+        if (type(p) is not int or not 0 < p <= 64 * 1024 * 1024 or
+                type(count) is not int or count != (self.torrent_size + p - 1) // p or
+                not isinstance(c.get("Pieces"), dict)):
+            raise SmartSeekUnavailable("SMART_SEEK_PIECE_MAPPING_UNVERIFIED")
+        if self.piece_length is not None and (p, count) != (self.piece_length, self.piece_count):
+            raise SmartSeekUnavailable("SMART_SEEK_PIECE_MAPPING_CHANGED")
+        self.piece_length, self.piece_count, self.cache = p, count, c
+
+    def warm(self, lo, hi):
+        if not 0 <= lo <= hi < self.size:
+            raise SmartSeekUnavailable("SMART_SEEK_RANGE_INVALID")
+        p = self.piece_length
+        # File-relative HTTP range stays exact. Only cache readiness uses
+        # the conservative global offset envelope and possible server read-ahead.
+        first = lo // p
+        last = min(self.torrent_size - 1, self.max_offset + hi + max(0, self.stream_buffer - 1)) // p
+        pieces = self.cache["Pieces"]
+        if last - first + 1 > len(pieces):
+            return False
+        for i in range(first, last + 1):
+            piece = pieces.get(str(i))
+            if piece is None:
+                return False
+            if not isinstance(piece, dict) or type(piece.get("Id")) is not int or piece["Id"] != i:
+                raise SmartSeekUnavailable("SMART_SEEK_CACHE_PIECE_INVALID")
+            if piece.get("Completed") is not True:
+                return False
+        return True
+
+    def get(self, at, count):
+        if type(at) is not int or type(count) is not int or at < 0 or count < 0 or at + count > self.size:
+            raise SmartSeekUnavailable("SMART_SEEK_RANGE_INVALID")
+        out = bytearray()
+        while count:
+            if time.monotonic() > self.deadline:
+                raise SmartSeekUnavailable("SMART_SEEK_TIME_BUDGET")
+            lo = (at // WINDOW) * WINDOW
+            hi = min(lo + WINDOW, self.size) - 1
+            raw = self.windows.get(lo)
+            if raw is None:
+                length = hi - lo + 1
+                if self.bytes + length > MAX_PAYLOAD or self.requests >= 300:
+                    raise SmartSeekUnavailable("SMART_SEEK_READ_BUDGET")
+                # Fresh snapshot before EVERY new request. No atomic piece pin
+                # is exposed by this API: eviction can race the HTTP request.
+                self.refresh()
+                if not self.warm(lo, hi):
+                    raise SmartSeekUnavailable("SMART_SEEK_WAIT_CACHE")
+                self.requests += 1
+                # Charge attempted bytes even if the server times out.
+                self.bytes += length
+                raw = self._range_fetch(lo, hi)
+                if not isinstance(raw, bytes) or len(raw) != length:
+                    raise SmartSeekUnavailable("SMART_SEEK_RANGE_SHORT")
+                # The API cannot pin pieces atomically. Reject the observed
+                # eviction race before admitting bytes into a local window.
+                self.refresh()
+                if not self.warm(lo, hi):
+                    raise SmartSeekUnavailable("SMART_SEEK_WAIT_CACHE")
+                self.windows[lo] = raw
+            n = min(count, hi - at + 1)
+            out.extend(raw[at - lo:at - lo + n])
+            at += n
+            count -= n
+        return bytes(out)
+
+    def header(self, at):
+        raw = self.get(at, min(12, self.size - at))
+        eid, a = vint(raw, 0, size=False)
+        if a >= len(raw) or not raw[a]:
+            raise SmartSeekUnavailable("SMART_SEEK_SIZE_INVALID")
+        width = 9 - raw[a].bit_length()
+        if width > 8 or a + width > len(raw):
+            raise SmartSeekUnavailable("SMART_SEEK_SIZE_INVALID")
+        n = int.from_bytes(raw[a:a + width], "big") & ((1 << (7 * width)) - 1)
+        return eid, at + a + width, None if n == (1 << (7 * width)) - 1 else n
+
+    def payload(self, at, n, cap=262144):
+        if n is None or not 0 <= n <= cap:
+            raise SmartSeekUnavailable("SMART_SEEK_PAYLOAD_UNSUPPORTED")
+        return self.get(at, n)
+
+
+@dataclass(frozen=True)
+class EmbeddedIndex:
+    source_fingerprint: str
+    file_size: int
+    track: int
+    scale: int
+    segment: int
+    segment_end: int
+    sha256: str
+    points: tuple[tuple[int, int, int], ...]
+
+
+@dataclass(frozen=True)
+class EmbeddedCapture:
+    index: EmbeddedIndex
+    # Each tuple is (zero-based Cues ordinal, start_ms, end_ms, EN text).
+    cues: tuple[tuple[int, int, int, str], ...]
+    state: str
+    new_cues: int
+
+
+def _end(q, n, limit):
+    if n is None or n < 0 or q + n > limit:
+        raise SmartSeekUnavailable("SMART_SEEK_ELEMENT_SIZE_UNSUPPORTED")
+    return q + n
+
+
+def _track(raw):
+    choices = []
+    seen = set()
+    for eid, value, _ in children(raw):
+        if eid != 0xAE:
+            continue
+        f = fields(value)
+        n = number(f.get(0xD7, b"\0"))
+        if not n or n in seen:
+            raise SmartSeekUnavailable("SMART_SEEK_TRACK_NUMBER_INVALID")
+        seen.add(n)
+        if number(f.get(0x83, b"\0")) != 17 or f.get(0x86) != b"S_TEXT/UTF8":
+            continue
+        lang = f.get(0x22B59D, f.get(0x22B59C, b"eng")).decode("utf-8", "strict").lower()
+        if lang.split("-", 1)[0] not in ("en", "eng"):
+            continue
+        if (number(f.get(0x55AA, b"\0")) != 0 or number(f.get(0xB9, b"\1")) != 1
+                or 0x6D80 in f or 0x23314F in f or number(f.get(0x56AA, b"\0")) != 0):
+            continue
+        rank = (number(f.get(0x55AB, b"\0")) == 1,
+                number(f.get(0x88, b"\1")) != 1)
+        choices.append((rank, n))
+    if not choices:
+        raise SmartSeekUnavailable("SMART_SEEK_EN_TEXT_TRACK_NOT_FOUND")
+    choices.sort()
+    if len(choices) > 1 and choices[0][0] == choices[1][0]:
+        raise SmartSeekUnavailable("SMART_SEEK_EN_TRACK_AMBIGUOUS")
+    return choices[0][1]
+
+
+def read_index(reader):
+    eid, q, n = reader.header(0)
+    if eid != 0x1A45DFA3:
+        raise SmartSeekUnavailable("SMART_SEEK_NOT_MATROSKA")
+    eid, segment, n = reader.header(_end(q, n, reader.size))
+    if eid != 0x18538067:
+        raise SmartSeekUnavailable("SMART_SEEK_SEGMENT_INVALID")
+    end = reader.size if n is None else _end(segment, n, reader.size)
+    pos = segment
+    seeks = {}
+    bodies = {}
+    wanted = (0x1549A966, 0x1654AE6B, 0x1C53BB6B)
+    # Only metadata element headers before first Cluster, no linear scan of AV.
+    for _ in range(128):
+        if pos >= end:
+            break
+        eid, q, n = reader.header(pos)
+        if eid == 0x1F43B675:
+            break
+        nxt = _end(q, n, end)
+        if eid == 0x114D9B74:
+            for ident, entry, _ in children(reader.payload(q, n)):
+                if ident != 0x4DBB:
+                    continue
+                f = fields(entry)
+                ident = number(f.get(0x53AB, b"\0"))
+                if ident in wanted and 0x53AC in f:
+                    at = segment + number(f[0x53AC])
+                    if not segment <= at < end or (ident in seeks and seeks[ident] != at):
+                        raise SmartSeekUnavailable("SMART_SEEK_SEEKHEAD_INVALID")
+                    seeks[ident] = at
+        elif eid in wanted:
+            bodies[eid] = reader.payload(q, n, MAX_INDEX if eid == wanted[2] else 262144)
+        if all(x in bodies or x in seeks for x in wanted):
+            break
+        pos = nxt
+    for ident in wanted:
+        if ident in bodies:
+            continue
+        if ident not in seeks:
+            raise SmartSeekUnavailable("SMART_SEEK_INDEX_METADATA_MISSING")
+        got, q, n = reader.header(seeks[ident])
+        if got != ident:
+            raise SmartSeekUnavailable("SMART_SEEK_SEEKHEAD_MISMATCH")
+        _end(q, n, end)
+        bodies[ident] = reader.payload(q, n, MAX_INDEX if ident == wanted[2] else 262144)
+    scale = number(fields(bodies[wanted[0]]).get(0x2AD7B1, b"\x0f\x42\x40"))
+    if not 0 < scale <= 1000000000:
+        raise SmartSeekUnavailable("SMART_SEEK_TIMESTAMP_SCALE_INVALID")
+    track = _track(bodies[wanted[1]])
+    raw = bodies[wanted[2]]
+    points = []
+    for ident, point, _ in children(raw):
+        if ident != 0xBB:
+            continue
+        f = fields(point)
+        if 0xB3 not in f:
+            raise SmartSeekUnavailable("SMART_SEEK_CUE_TIME_MISSING")
+        ct = number(f[0xB3])
+        for sub, body, _ in children(point):
+            if sub != 0xB7:
+                continue
+            v = fields(body)
+            if number(v.get(0xF7, b"\0")) != track:
+                continue
+            if 0xF1 not in v or 0xF0 not in v:
+                raise SmartSeekUnavailable("SMART_SEEK_CUE_POSITION_MISSING")
+            co, rel = number(v[0xF1]), number(v[0xF0])
+            if not segment <= segment + co < end or segment + co + rel >= end:
+                raise SmartSeekUnavailable("SMART_SEEK_CUE_POSITION_INVALID")
+            points.append((ct, co, rel))
+            if len(points) > MAX_POINTS:
+                raise SmartSeekUnavailable("SMART_SEEK_INDEX_TOO_LARGE")
+    points = tuple(sorted(set(points)))
+    if not points:
+        raise SmartSeekUnavailable("SMART_SEEK_NO_INDEX_POINTS")
+    return EmbeddedIndex(reader.source_fingerprint, reader.size, track, scale, segment, end,
+                         hashlib.sha256(raw).hexdigest(), points)
+
+
+def _cue(reader, index, point, clusters):
+    ct, co, rel = point
+    if co not in clusters:
+        eid, q, n = reader.header(index.segment + co)
+        if eid != 0x1F43B675:
+            raise SmartSeekUnavailable("SMART_SEEK_CLUSTER_INVALID")
+        end = _end(q, n, index.segment_end)
+        pos = q
+        stamp = None
+        for _ in range(16):
+            if pos >= end:
+                break
+            eid, bq, bn = reader.header(pos)
+            pos = _end(bq, bn, end)
+            if eid == 0xE7:
+                stamp = number(reader.payload(bq, bn, 8))
+                break
+        if stamp is None:
+            raise SmartSeekUnavailable("SMART_SEEK_CLUSTER_TIME_MISSING")
+        clusters[co] = q, end, stamp
+    q, end, stamp = clusters[co]
+    pos = q + rel
+    if not q <= pos < end:
+        raise SmartSeekUnavailable("SMART_SEEK_RELATIVE_INVALID")
+    eid, bq, bn = reader.header(pos)
+    if eid != 0xA0:
+        raise SmartSeekUnavailable("SMART_SEEK_BLOCKGROUP_REQUIRED")
+    end = _end(bq, bn, end)
+    block = duration = None
+    pos = bq
+    while pos < end:
+        eid, bq, bn = reader.header(pos)
+        pos = _end(bq, bn, end)
+        if eid == 0xA1:
+            if block is not None:
+                raise SmartSeekUnavailable("SMART_SEEK_DUPLICATE_BLOCK")
+            block = reader.payload(bq, bn, 65536)
+        elif eid == 0x9B:
+            if duration is not None:
+                raise SmartSeekUnavailable("SMART_SEEK_DUPLICATE_DURATION")
+            duration = number(reader.payload(bq, bn, 8))
+    if block is None or duration is None or duration <= 0:
+        raise SmartSeekUnavailable("SMART_SEEK_CUE_DURATION_UNVERIFIED")
+    track, width = vint(block, 0, size=True)
+    if len(block) < width + 3 or track != index.track or block[width + 2] & 6:
+        raise SmartSeekUnavailable("SMART_SEEK_BLOCK_INVALID")
+    relative = int.from_bytes(block[width:width + 2], "big", signed=True)
+    if stamp + relative != ct:
+        raise SmartSeekUnavailable("SMART_SEEK_CUE_TIMESTAMP_MISMATCH")
+    start = round(ct * index.scale / 1000000)
+    stop = round((ct + duration) * index.scale / 1000000)
+    txt = block[width + 3:].decode("utf-8", "strict").replace("\r\n", "\n")
+    if start < 0 or stop <= start or not txt.strip() or "\0" in txt:
+        raise SmartSeekUnavailable("SMART_SEEK_CUE_INVALID")
+    return start, stop, txt
+
+
+def _validate_capture(saved, fingerprint, size):
+    if not isinstance(saved, EmbeddedCapture) or not isinstance(saved.index, EmbeddedIndex):
+        raise SmartSeekUnavailable("SMART_SEEK_CHECKPOINT_INVALID")
+    idx = saved.index
+    if (idx.source_fingerprint != fingerprint or idx.file_size != size):
+        raise SmartSeekUnavailable("SMART_SEEK_CHECKPOINT_IDENTITY")
+    if (type(idx.track) is not int or idx.track <= 0 or
+            type(idx.scale) is not int or not 0 < idx.scale <= 1000000000 or
+            type(idx.segment) is not int or type(idx.segment_end) is not int or
+            not 0 <= idx.segment < idx.segment_end <= size or
+            not isinstance(idx.sha256, str) or not re.fullmatch(r"[0-9a-f]{64}", idx.sha256) or
+            not isinstance(idx.points, tuple) or not 0 < len(idx.points) <= MAX_POINTS):
+        raise SmartSeekUnavailable("SMART_SEEK_CHECKPOINT_INDEX_INVALID")
+    for point in idx.points:
+        if (not isinstance(point, tuple) or len(point) != 3 or
+                any(type(x) is not int or x < 0 for x in point) or
+                not idx.segment <= idx.segment + point[1] < idx.segment_end or
+                idx.segment + point[1] + point[2] >= idx.segment_end):
+            raise SmartSeekUnavailable("SMART_SEEK_CHECKPOINT_INDEX_INVALID")
+    if tuple(sorted(set(idx.points))) != idx.points:
+        raise SmartSeekUnavailable("SMART_SEEK_CHECKPOINT_INDEX_INVALID")
+    found = {}
+    for ordinal, start, end, txt in saved.cues:
+        if (type(ordinal) is not int or not 0 <= ordinal < len(idx.points) or
+                ordinal in found or type(start) is not int or type(end) is not int or
+                start != round(idx.points[ordinal][0] * idx.scale / 1000000) or
+                end <= start or not isinstance(txt, str) or not txt.strip() or
+                "\0" in txt or len(txt.encode("utf-8")) > 65536):
+            raise SmartSeekUnavailable("SMART_SEEK_CHECKPOINT_CUE_INVALID")
+        found[ordinal] = start, end, txt
+    if tuple(found) != tuple(sorted(found)):
+        raise SmartSeekUnavailable("SMART_SEEK_CHECKPOINT_CUE_INVALID")
+    return found
+
+
+def _checkpoint_dir(root, fingerprint):
+    if (not isinstance(root, Path) or not root.is_absolute() or root.is_symlink()
+            or not isinstance(fingerprint, str) or not re.fullmatch(r"[0-9a-f]{64}", fingerprint)):
+        raise SmartSeekUnavailable("SMART_SEEK_CHECKPOINT_ROOT_INVALID")
+    parent = root / ".embedded-en"
+    folder = parent / fingerprint
+    if parent.is_symlink() or folder.is_symlink():
+        raise SmartSeekUnavailable("SMART_SEEK_CHECKPOINT_ROOT_INVALID")
+    return folder
+
+
+def load_capture(root, fingerprint, size):
+    from automatic_lean120_worker import _json_bytes
+    folder = _checkpoint_dir(root, fingerprint)
+    if not folder.exists():
+        return None
+    if not folder.is_dir():
+        raise SmartSeekUnavailable("SMART_SEEK_CHECKPOINT_ROOT_INVALID")
+    choices = []
+    for file in folder.glob("capture-*.json"):
+        m = re.fullmatch(r"capture-([0-9]{5})\.json", file.name)
+        if not m:
+            raise SmartSeekUnavailable("SMART_SEEK_CHECKPOINT_INVALID")
+        choices.append((int(m[1]), file))
+    if not choices:
+        return None
+    count, path = max(choices, key=lambda item: item[0])
+    try:
+        if (path.is_symlink() or not path.is_file() or
+                not 0 < path.stat().st_size <= MAX_CHECKPOINT_BYTES or count > MAX_POINTS):
+            raise ValueError()
+        doc = json.loads(path.read_bytes())
+        if set(doc) != {"payload", "sha256"}:
+            raise ValueError()
+        payload = doc["payload"]
+        if (hashlib.sha256(_json_bytes(payload)).hexdigest() != doc["sha256"] or
+                set(payload) != {"schema", "index", "cues"} or
+                payload["schema"] != "TTV-EMBEDDED-EN-CAPTURE-V1"):
+            raise ValueError()
+        d = dict(payload["index"])
+        d["points"] = tuple(tuple(x) for x in d["points"])
+        idx = EmbeddedIndex(**d)
+        cues = tuple(tuple(x) for x in payload["cues"])
+        if len(cues) != count:
+            raise ValueError()
+        saved = EmbeddedCapture(idx, cues, "SMART_SEEK_RESTORED", 0)
+        _validate_capture(saved, fingerprint, size)
+        return saved
+    except SmartSeekUnavailable:
+        raise
+    except (OSError, ValueError, TypeError, KeyError, UnicodeError, RecursionError):
+        raise SmartSeekUnavailable("SMART_SEEK_CHECKPOINT_INVALID") from None
+
+
+def save_capture(root, saved):
+    """Immutable snapshots; earlier EN is never overwritten or discarded."""
+    from automatic_lean120_worker import _json_bytes, _commit_new
+    fingerprint, size = saved.index.source_fingerprint, saved.index.file_size
+    found = _validate_capture(saved, fingerprint, size)
+    folder = _checkpoint_dir(root, fingerprint)
+    old = load_capture(root, fingerprint, size)
+    if old is not None:
+        if old.index != saved.index or any(found.get(n) != (a, b, text)
+                                          for n, a, b, text in old.cues):
+            raise SmartSeekUnavailable("SMART_SEEK_CHECKPOINT_CONFLICT")
+        if len(old.cues) == len(saved.cues):
+            return
+    payload = {"schema": "TTV-EMBEDDED-EN-CAPTURE-V1",
+               "index": asdict(saved.index), "cues": saved.cues}
+    raw = _json_bytes({"payload": payload,
+                      "sha256": hashlib.sha256(_json_bytes(payload)).hexdigest()})
+    if len(raw) > MAX_CHECKPOINT_BYTES:
+        raise SmartSeekUnavailable("SMART_SEEK_CHECKPOINT_SIZE")
+    try:
+        folder.mkdir(parents=True, exist_ok=True, mode=0o700)
+        _commit_new(folder / ("capture-%05d.json" % len(saved.cues)), raw)
+    except OSError:
+        raise SmartSeekUnavailable("SMART_SEEK_CHECKPOINT_COMMIT_FAILED") from None
+
+
+def capture(reader, *, prior=None, max_new=120):
+    if type(max_new) is not int or not 1 <= max_new <= 120:
+        raise SmartSeekUnavailable("SMART_SEEK_CAPTURE_LIMIT")
+    if prior is None:
+        index = read_index(reader)
+        found = {}
+    else:
+        # The verified torrent/file identity is immutable. The private
+        # checkpoint includes the validated index, so resume need not request
+        # header/Cues ranges that playback has already evicted.
+        found = _validate_capture(prior, reader.source_fingerprint, reader.size)
+        index = prior.index
+    before = len(found)
+    reader.refresh()
+    p = reader.piece_length
+    # Only unique Reader position may set priority; otherwise chronological.
+    rs = reader.cache.get("Readers")
+    rp = None
+    if reader.max_offset == 0 and isinstance(rs, list) and len(rs) == 1 and isinstance(rs[0], dict):
+        v = rs[0].get("Reader")
+        if type(v) is int and 0 <= v < reader.piece_count:
+            rp = v
+    def aligned_warm(lo, hi):
+        return reader.warm(lo // WINDOW * WINDOW,
+                           min(reader.size - 1, (hi // WINDOW + 1) * WINDOW - 1))
+    ready = []
+    for ordinal, (_, co, rel) in enumerate(index.points):
+        if ordinal in found:
+            continue
+        at = index.segment + co
+        if (aligned_warm(at, min(reader.size - 1, at + WINDOW - 1)) and
+                aligned_warm(at + 5 + rel, min(reader.size - 1, at + 12 + rel + WINDOW - 1))):
+            ready.append(ordinal)
+    if rp is not None:
+        ready.sort(key=lambda i: (abs((index.segment + index.points[i][1]) // p - rp), i))
+    clusters = {}
+    state = "SMART_SEEK_WAIT_CACHE"
+    for ordinal in ready:
+        if len(found) - before >= max_new:
+            break
+        try:
+            found[ordinal] = _cue(reader, index, index.points[ordinal], clusters)
+        except SmartSeekUnavailable as exc:
+            if exc.code == "SMART_SEEK_WAIT_CACHE":
+                continue
+            if exc.code in ("SMART_SEEK_TIME_BUDGET", "SMART_SEEK_READ_BUDGET",
+                            "SMART_SEEK_RANGE_UNAVAILABLE", "SMART_SEEK_RANGE_SHORT",
+                            "SMART_SEEK_METADATA_UNAVAILABLE"):
+                # Retain all earlier verified cues in this capture; resume
+                # from immutable snapshots on the existing Owner event.
+                state = exc.code
+                break
+            raise
+    if len(found) == len(index.points):
+        state = "SMART_SEEK_INDEX_CAPTURED"
+    elif len(found) > before and state == "SMART_SEEK_WAIT_CACHE":
+        state = "SMART_SEEK_PARTIAL"
+    return EmbeddedCapture(index, tuple((i, *found[i]) for i in sorted(found)),
+                           state, len(found) - before)
+
+
+
+@dataclass(frozen=True)
+class EmbeddedSegment:
+    number: int
+    ordinals: tuple[int, ...]
+    handoff: object
+    job: str
+
+
+@dataclass(frozen=True)
+class EmbeddedAggregate:
+    source_fingerprint: str
+    index_sha256: str
+    track: int
+    ordinals: tuple[int, ...]
+    indexed_count: int
+    sha256: str
+    payload: bytes
+    voice_runs: tuple[tuple[int, ...], ...] = ()
+
+    @property
+    def index_complete(self):
+        # Matroska Cues coverage is NOT proof of full-film subtitle coverage.
+        return len(self.ordinals) == self.indexed_count
+
+
+def _segment_handoff(index, found, ordinals):
+    from assumed_source_handoff import AssumedEnglishSubtitle
+    from automatic_lean120_worker import _json_bytes
+    from cue_pipeline import Cue, render
+    # A segment's identity includes exact track/index and ordinal membership,
+    # not its position in the growing aggregate or a mutable SRT filename.
+    key = hashlib.sha256(_json_bytes({
+        "schema": "TTV-EMBEDDED-SEGMENT-V1",
+        "source": index.source_fingerprint, "track": index.track,
+        "index": index.sha256, "ordinals": ordinals,
+    })).hexdigest()
+    data = render(tuple(Cue(i, *found[o])
+                        for i, o in enumerate(ordinals, 1)), "srt")
+    return AssumedEnglishSubtitle.from_supplied(
+        media_key="media." + key, fmt="srt", source_bytes=data)
+
+
+def _segment_record(segment):
+    return {"schema": "TTV-EMBEDDED-SEGMENT-V1",
+            "number": segment.number, "ordinals": list(segment.ordinals),
+            "source_sha256": segment.handoff.source_sha256,
+            "media_key": segment.handoff.media_key, "job": segment.job}
+
+
+def _segment_from_capture(saved, found, worker, number, ordinals):
+    if (type(number) is not int or number < 1
+            or not isinstance(ordinals, tuple)
+            or not 0 < len(ordinals) <= (20 if number == 1 else 120)
+            or any(type(o) is not int or o not in found for o in ordinals)
+            or tuple(sorted(set(ordinals))) != ordinals):
+        raise SmartSeekUnavailable("SMART_SEEK_SEGMENT_ORDINAL_INVALID")
+    handoff = _segment_handoff(saved.index, found, ordinals)
+    return EmbeddedSegment(number, ordinals, handoff,
+                           worker.job_fingerprint(handoff))
+
+
+def read_segments(root, saved, worker):
+    """Read-only replay of immutable EN membership and pinned LEAN120 job IDs."""
+    found = _validate_capture(saved, saved.index.source_fingerprint,
+                              saved.index.file_size)
+    folder = _checkpoint_dir(root, saved.index.source_fingerprint)
+    used = set()
+    result = []
+    for n, path in enumerate(sorted(folder.glob("segment-*.json")), 1):
+        try:
+            if (path.name != "segment-%05d.json" % n
+                    or path.is_symlink() or not path.is_file()
+                    or not 0 < path.stat().st_size <= 8192):
+                raise ValueError()
+            row = json.loads(path.read_bytes())
+            if not isinstance(row, dict) or not isinstance(row.get("ordinals"), list):
+                raise ValueError()
+            seg = _segment_from_capture(saved, found, worker, n,
+                                        tuple(row["ordinals"]))
+            # Refuse profile/job drift rather than creating another paid job.
+            if row != _segment_record(seg) or used.intersection(seg.ordinals):
+                raise ValueError()
+            used.update(seg.ordinals)
+            result.append(seg)
+        except (OSError, ValueError, TypeError, KeyError, RecursionError):
+            raise SmartSeekUnavailable("SMART_SEEK_SEGMENT_CHECKPOINT_INVALID") from None
+    return tuple(result)
+
+
+def prepare_segments(root, saved, worker):
+    """Freeze new ordinal groups BEFORE any translation; no provider here.
+
+    Caller is the existing single Owner for this media. EN snapshots must be
+    durable first. Leave small tails pending until the index is captured.
+    """
+    from automatic_lean120_worker import _commit_new, _json_bytes
+    durable = load_capture(root, saved.index.source_fingerprint,
+                           saved.index.file_size)
+    if durable is None or durable.index != saved.index or durable.cues != saved.cues:
+        raise SmartSeekUnavailable("SMART_SEEK_SEGMENT_CAPTURE_NOT_COMMITTED")
+    found = _validate_capture(saved, saved.index.source_fingerprint,
+                              saved.index.file_size)
+    result = list(read_segments(root, saved, worker))
+    used = {o for seg in result for o in seg.ordinals}
+    pending = sorted(set(found) - used)
+    folder = _checkpoint_dir(root, saved.index.source_fingerprint)
+    while pending:
+        limit = 20 if not result else 120
+        if len(pending) < limit and len(found) != len(saved.index.points):
+            break
+        seg = _segment_from_capture(saved, found, worker, len(result) + 1,
+                                    tuple(pending[:limit]))
+        _commit_new(folder / ("segment-%05d.json" % seg.number),
+                    _json_bytes(_segment_record(seg)))
+        result.append(seg)
+        del pending[:limit]
+    return tuple(result)
+
+
+def aggregate_segments(root, saved, worker):
+    """Restore VI only from existing durable LEAN120 commits, no model call.
+
+    The aggregate is independent of the ordinary prefix feed. Ordinal
+    membership survives insertion before/between/after previous cues.
+    """
+    from owner_r2_progressive_registry import R2OwnerProgressiveRegistry
+    from cue_pipeline import Cue, parse_cues, render
+    found = _validate_capture(saved, saved.index.source_fingerprint,
+                              saved.index.file_size)
+    translated = {}
+    voice_runs = []
+    for seg in read_segments(root, saved, worker):
+        revision = R2OwnerProgressiveRegistry._committed_revision(worker, seg.handoff)
+        if revision is None:
+            continue
+        cues = parse_cues(revision.payload, "srt")
+        if len(cues) != revision.translated_count or len(cues) > len(seg.ordinals):
+            raise SmartSeekUnavailable("SMART_SEEK_SEGMENT_VI_INVALID")
+        for ordinal, cue in zip(seg.ordinals, cues):
+            start, end, _ = found[ordinal]
+            if (cue.start_ms, cue.end_ms) != (start, end) or ordinal in translated:
+                raise SmartSeekUnavailable("SMART_SEEK_SEGMENT_VI_INVALID")
+            translated[ordinal] = cue
+        # Freeze narration grouping at immutable completed segment boundaries.
+        # Never group across missing ordinals or a later inserted segment.
+        if revision.complete:
+            run = []
+            for ordinal in seg.ordinals:
+                if run and ordinal != run[-1] + 1:
+                    voice_runs.append(tuple(run))
+                    run = []
+                run.append(ordinal)
+            if run:
+                voice_runs.append(tuple(run))
+    if not translated:
+        return None
+    ordinals = tuple(sorted(translated))
+    payload = render(tuple(Cue(i, translated[o].start_ms,
+                               translated[o].end_ms, translated[o].text)
+                           for i, o in enumerate(ordinals, 1)), "srt")
+    parse_cues(payload, "srt")
+    return EmbeddedAggregate(saved.index.source_fingerprint, saved.index.sha256,
+                             saved.index.track, ordinals, len(saved.index.points),
+                             hashlib.sha256(payload).hexdigest(), payload,
+                             tuple(sorted(voice_runs)))
+
+
+def translate_segments(root, saved, worker, *, on_aggregate=None):
+    """Run only the existing checkpointed worker on committed EN segments.
+
+    This candidate helper is not an Owner lifecycle entry point. Caller
+    owns the already-authorized request; no acquisition/provider fallback.
+    """
+    from owner_r2_progressive_registry import R2OwnerProgressiveRegistry
+    if on_aggregate is not None and not callable(on_aggregate):
+        raise SmartSeekUnavailable("SMART_SEEK_AGGREGATE_CALLBACK_INVALID")
+    plans = prepare_segments(root, saved, worker)
+    for seg in plans:
+        if worker.job_fingerprint(seg.handoff) != seg.job:
+            raise SmartSeekUnavailable("SMART_SEEK_SEGMENT_JOB_CHANGED")
+        prior = R2OwnerProgressiveRegistry._committed_revision(worker, seg.handoff)
+        if prior is not None and prior.complete:
+            continue
+
+        def publish(_revision):
+            if on_aggregate is not None:
+                on_aggregate(aggregate_segments(root, saved, worker))
+
+        worker.run_embedded_segment(seg.handoff, continuation=seg.number > 1,
+                                    on_revision=publish)
+    return aggregate_segments(root, saved, worker)
+
+
+def selected_capture(config, media, selected, *, private_root=None, prior=None):
+    """Entry seam for Owner: caller already authenticated the selected film.
+    No global state, no title enumeration, no /ffp or FFmpeg.
+    """
+    from matcher import Media
+    from owner_selected_file_resolver import TorrServerSelectedFile, _fingerprint
+    from owner_torrserver_readonly import OwnerLocalTorrServer
+    if (not isinstance(media, Media) or not isinstance(config, OwnerLocalTorrServer)
+            or not isinstance(selected, TorrServerSelectedFile)
+            or media.server_profile_id != config.profile_id or
+            not _HASH.fullmatch(media.torrent_hash) or
+            type(media.file_index) is not int or not 0 <= media.file_index < 4096 or
+            selected.id != media.file_index or type(selected.length) is not int or selected.length <= 0 or
+            selected.path.rsplit("/", 1)[-1] != media.filename or
+            not selected.path.lower().endswith(".mkv")):
+        raise SmartSeekUnavailable("SMART_SEEK_SELECTED_MEDIA_INVALID")
+    base = "http://127.0.0.1:" + str(config.localhost_port)
+    h = media.torrent_hash
+    doc = _post(base, "/torrents", {"action": "get", "hash": h}, MAX_INDEX)
+    total = selected_file_layout(doc, h, selected.id, selected.path, selected.length)
+    fingerprint = _fingerprint(config.profile_id, h, selected.id)
+    if private_root is not None:
+        if prior is not None:
+            raise SmartSeekUnavailable("SMART_SEEK_CHECKPOINT_SOURCE_AMBIGUOUS")
+        prior = load_capture(private_root, fingerprint, selected.length)
+    if prior is not None and len(prior.cues) == len(prior.index.points):
+        _validate_capture(prior, fingerprint, selected.length)
+        # All indexed EN is durable; no cache endpoint or range needed.
+        return EmbeddedCapture(prior.index, prior.cues, "SMART_SEEK_INDEX_CAPTURED", 0)
+
+    def current_cache():
+        c = _post(base, "/cache", {"action": "get", "hash": h}, 8*1024*1024)
+        if not isinstance(c, dict) or not isinstance(c.get("Torrent"), dict):
+            raise SmartSeekUnavailable("SMART_SEEK_METADATA_UNAVAILABLE")
+        if selected_file_layout(c["Torrent"], h, selected.id, selected.path, selected.length) != total:
+            raise SmartSeekUnavailable("SMART_SEEK_PIECE_MAPPING_CHANGED")
+        return c
+
+    rd = WarmRangeReader(size=selected.length, torrent_hash=h, torrent_size=total,
+                         stream_buffer=STREAM_BUFFER, source_fingerprint=fingerprint,
+                         cache_fetch=current_cache,
+                         range_fetch=lambda lo, hi: _range(base, h, selected.id, selected.length, lo, hi))
+    saved = capture(rd, prior=prior)
+    if private_root is not None:
+        save_capture(private_root, saved)
+    return saved
