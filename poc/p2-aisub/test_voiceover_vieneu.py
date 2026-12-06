@@ -37,6 +37,26 @@ class VieNeuAdapterTests(unittest.TestCase):
                          [("Thuyết minh phim", "Mai Anh")])
         session.close()
 
+    def test_selected_reference_voice_reuses_engine_and_never_falls_back(self):
+        from voiceover_revision import HA_MY_VOICE_ID
+        from voiceover_vieneu import DEFAULT_VOICE_CACHE_ID
+        engine = FakeEngine()
+        factory = Mock(return_value=engine)
+        session = VieNeuOnnxSession(factory=factory)
+        cue = NarrationCue(1, 0, 1500, "Xin chào", "a"*64)
+        profile = {"speaker_emb": [0.2], "codes": [1]}
+        with patch.object(session, "_ha_my_voice", return_value=profile):
+            list(session.stream(cue))
+            list(session.stream(cue, voice_id=HA_MY_VOICE_ID))
+            list(session.stream(cue, voice_id=DEFAULT_VOICE_CACHE_ID))
+        self.assertEqual(factory.call_count, 1)
+        self.assertEqual([v for _, v in engine.calls], ["Mai Anh", profile, "Mai Anh"])
+        with self.assertRaisesRegex(ValueError, "PROFILE_MISSING"):
+            list(session.stream(cue, voice_id=HA_MY_VOICE_ID))
+        self.assertEqual(len(engine.calls), 3)
+        self.assertEqual(session.available_voice_ids(), (DEFAULT_VOICE_CACHE_ID,))
+        session.close()
+
     def test_default_factory_uses_verified_int8_cpu_profile(self):
         engine = FakeEngine()
         create = Mock(return_value=engine)

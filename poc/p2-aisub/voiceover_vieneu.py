@@ -118,8 +118,11 @@ class VieNeuOnnxSession:
     def available_voice_ids(self) -> tuple[str, ...]:
         path = (self._benchmark_root / "profiles" / HA_MY_PROFILE_FILENAME
                 if self._benchmark_root is not None else None)
-        if path is not None and path.is_file() and hashlib.sha256(path.read_bytes()).hexdigest() == HA_MY_PROFILE_SHA256:
-            return DEFAULT_VOICE_CACHE_ID, HA_MY_VOICE_ID
+        try:
+            if path is not None and path.is_file() and hashlib.sha256(path.read_bytes()).hexdigest() == HA_MY_PROFILE_SHA256:
+                return DEFAULT_VOICE_CACHE_ID, HA_MY_VOICE_ID
+        except OSError:
+            pass  # Missing/unreadable optional voice must never disable Mai Anh.
         return (DEFAULT_VOICE_CACHE_ID,)
 
     def _ha_my_voice(self) -> dict:

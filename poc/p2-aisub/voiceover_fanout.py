@@ -102,11 +102,11 @@ class DualSubtitleVoiceConsumer:
             if self._closed:
                 return
             key = (media_key, source_sha256)
-            self._requested.pop(key, None)
             selected = self.voice_id if voice_id is None else voice_id
             if selected != self.voice_id and (not isinstance(self.voice_sink, VieNeuBatchConsumer)
                     or selected not in self.voice_sink.voice_ids):
                 raise ValueError("VOICEOVER_VOICE_NOT_AVAILABLE")
+            self._requested.pop(key, None)
             self._requested[key] = (selected, at_ms)
             self._preferred = key
             self._trim_history()

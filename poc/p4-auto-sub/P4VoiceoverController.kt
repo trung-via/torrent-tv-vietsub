@@ -54,7 +54,7 @@ internal class P4VoiceoverController(
             player.reset()
             receiver.resetForSeek(sid, mediaKey)
             cursor = 0
-            seekTargetMs = null
+            if (next == "SUBS") seekTargetMs = null
         }
         failures = 0
         failedCue = -1
