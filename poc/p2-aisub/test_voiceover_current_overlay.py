@@ -4,7 +4,8 @@ import sys
 import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "p2-source"))
-from p4_voiceover_overlay import patch_activity, patch_vlc, CANCEL_BODY, START
+from p4_voiceover_overlay import (patch_activity, patch_vlc, CANCEL_BODY, START,
+                                  CAPSULE_OLD_STYLE)
 
 class VoiceCurrentOverlayTests(unittest.TestCase):
     def test_native_both_voices_use_shared_adaptive_policy(self):
@@ -23,6 +24,11 @@ class VoiceCurrentOverlayTests(unittest.TestCase):
 
     def test_preserves_cursor_and_flow3_while_adding_voice(self):
         source = "\n".join((
+            CAPSULE_OLD_STYLE,
+            "    private var p4OverlayView: android.widget.TextView? = null",
+            "    private fun ensureP4OverlayView(): android.widget.TextView {",
+            "        val view = android.widget.TextView(this).apply {",
+            "        if (view.text.toString() != text) view.text = styledP4Text(text)",
             "    private var p4ActivationInFlight = false",
             START.splitlines()[0],
             "    private fun unbindP4Session() {",
@@ -38,6 +44,14 @@ class VoiceCurrentOverlayTests(unittest.TestCase):
             "requestVietsubForCurrent(current)",
         ))
         out = patch_activity(source)
+        self.assertIn("private var p4OverlayView: P4SubtitleCapsuleView?", out)
+        self.assertIn("val view = P4SubtitleCapsuleView(this).apply {", out)
+        self.assertIn("view.setCapsuleEnabled(p4BackgroundEnabled())", out)
+        self.assertIn("view.paddingLeft + view.paddingRight", out)
+        self.assertIn("(54 * density).toInt() - view.paddingBottom", out)
+        self.assertIn("if (view.text.toString() != text) view.text = text", out)
+        self.assertNotIn("LineBackgroundSpan", out)
+        self.assertNotIn("styledP4Text", out)
         self.assertIn("scope.certPinSha256, appliedRevision)", out)
         self.assertIn("requestVietsubForCurrent(current)", out)
         self.assertIn('p4VoiceMode == "VOICE")) "" else', out)
