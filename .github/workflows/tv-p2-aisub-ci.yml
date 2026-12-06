@@ -45,3 +45,8 @@ jobs:
           set -euo pipefail
           kotlinc poc/p4-auto-sub/P4VoiceoverTimeline.kt poc/p4-auto-sub/P4VoiceoverTimelineSmoke.kt -include-runtime -d "$RUNNER_TEMP/p4-voice-timing.jar"
           java -jar "$RUNNER_TEMP/p4-voice-timing.jar"
+          # Compile the actual Android consumer against the hosted SDK, no APK/device.
+          android_jar="$(find "${ANDROID_HOME:?}/platforms" -maxdepth 2 -name android.jar | sort -V | tail -n 1)"
+          test -f "$android_jar"
+          kotlinc -classpath "$android_jar" poc/p4-auto-sub/P4VoiceoverTimeline.kt poc/p4-auto-sub/P4VoiceoverReceiver.kt poc/p4-auto-sub/P4VoiceoverAudioTrack.kt -d "$RUNNER_TEMP/p4-voice-native.jar"
+          echo P4_VOICE_NATIVE_COMPILE_PASS_NOT_DEVICE_AUDIO
