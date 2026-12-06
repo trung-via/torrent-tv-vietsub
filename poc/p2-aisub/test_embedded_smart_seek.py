@@ -70,6 +70,56 @@ class EmbeddedSmartSeekTests(unittest.TestCase):
         self.assertEqual(reader.get(65536,2),b"xx")
         self.assertEqual(calls,[(0,65535),(65536,131071)])
 
+    def test_manual_direct_cold_multifile_index_and_cues(self):
+        blob = fixture()
+        p = 65536
+        # Exact selected-file HTTP offsets work independently of global
+        # torrent order. No completed piece and no known physical offset.
+        cache = {"Hash": H, "PiecesLength": p, "PiecesCount": 3, "Pieces": {}}
+        calls = []
+        def fetch(lo, hi):
+            calls.append((lo, hi))
+            return blob[lo:hi+1]
+        def reader(direct):
+            return WarmRangeReader(size=len(blob), torrent_size=3*p,
+                torrent_hash=H, source_fingerprint="b"*64,
+                cache_fetch=lambda: cache, range_fetch=fetch,
+                direct_ranges=direct)
+        with self.assertRaisesRegex(SmartSeekUnavailable, "WAIT_CACHE"):
+            capture(reader(False))
+        self.assertEqual(calls, [])
+        first = capture(reader(True), max_new=1)
+        self.assertEqual(first.new_cues, 1)
+        self.assertEqual(first.index.track, 7)
+        self.assertEqual(calls, [(0, len(blob)-1)])
+        final = capture(reader(True), prior=first)
+        self.assertEqual(final.new_cues, 2)
+        self.assertEqual(final.cues, tuple(
+            (i, 2000*i, 2000*i+1000, "Synthetic EN "+str(i)) for i in range(3)))
+        before = list(calls)
+        self.assertEqual(capture(reader(True), prior=final).new_cues, 0)
+        self.assertEqual(calls, before)
+
+    def test_direct_still_rejects_short_range_and_changed_identity(self):
+        p = 65536
+        cache = {"Hash": H, "PiecesLength": p, "PiecesCount": 3, "Pieces": {}}
+        def reader(fetch):
+            return WarmRangeReader(size=2*p, torrent_size=3*p, torrent_hash=H,
+                source_fingerprint="b"*64, cache_fetch=lambda: cache,
+                range_fetch=fetch, direct_ranges=True)
+        rd = reader(lambda lo, hi: b"x"*(hi-lo))
+        with self.assertRaisesRegex(SmartSeekUnavailable, "RANGE_SHORT"):
+            rd.get(0, 1)
+        self.assertEqual(rd.windows, {})
+        self.assertEqual((rd.requests, rd.bytes), (1, p))
+        def changed(lo, hi):
+            cache["Hash"] = "c"*40
+            return b"x"*(hi-lo+1)
+        rd = reader(changed)
+        with self.assertRaisesRegex(SmartSeekUnavailable, "CACHE_IDENTITY"):
+            rd.get(p, 1)
+        self.assertEqual(rd.windows, {})
+
     def test_path_sorted_file_stats_is_not_piece_offset(self):
         doc={"hash":H,"torrent_size":100,
              "file_stats":[{"id":1,"path":"b.mkv","length":100}]}
@@ -287,7 +337,8 @@ class EmbeddedSmartSeekTests(unittest.TestCase):
                 self.assertEqual(catalog.capture_embedded(media, fp, selected, reader), saved)
                 self.assertEqual(catalog.read_embedded(media, fp, selected).cues, saved.cues)
                 self.assertIsNone(catalog.read(media, fp, "ai_en"))
-                step.assert_called_once_with(media, selected=selected, private_root=root)
+                step.assert_called_once_with(media, selected=selected, private_root=root,
+                                             direct_ranges=False)
                 # Manual intent never needs or probes the external NO_SOURCE receipt.
                 proof.reset_mock()
                 proof.return_value = False
@@ -295,6 +346,8 @@ class EmbeddedSmartSeekTests(unittest.TestCase):
                     manual_embedded=True).cues, saved.cues)
                 self.assertEqual(catalog.capture_embedded(media, fp, selected, reader,
                     manual_embedded=True), saved)
+                step.assert_called_with(media, selected=selected, private_root=root,
+                                        direct_ranges=True)
                 proof.assert_not_called()
                 with self.assertRaisesRegex(SubtitleApiError, "SELECTION_INVALID"):
                     catalog.read_embedded(media, fp, TorrServerSelectedFile(2, "Synthetic.mkv", 1000),

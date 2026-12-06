@@ -269,7 +269,8 @@ class R2RollingTests(unittest.TestCase):
         self.assertIs(processor.flow.torrent_embedded_en._config, read_selected.config)
         p4 = wiring.p4_gateway
         def step(capture, *, resume=False):
-            def warm(media, *, selected, private_root):
+            def warm(media, *, selected, private_root, direct_ranges=False):
+                self.assertEqual(direct_ranges, manual)
                 self.assertEqual(media.filename, MEDIA.filename)
                 self.assertEqual(selected.id, MEDIA.file_index)
                 self.assertEqual(private_root, self.cache)
