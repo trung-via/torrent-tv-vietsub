@@ -12,7 +12,7 @@ class NoRedirect(HTTPRedirectHandler):
     def redirect_request(self,*args): return None
 root=pathlib.Path(os.environ["LOCALAPPDATA"])/"TorrentTVVietsub"
 owner=root/"OwnerBridge"
-out=dict(scope="UNVERIFIED",event="NONE",retry="NONE",mode="NONE",p4="NONE",layout="UNVERIFIED",cache="UNVERIFIED",header="UNKNOWN",tail="UNKNOWN",en=-1,index=-1,segments=-1,vi_committed=-1,pieces=-1,complete=-1,claims=0,dispatches=0,search_markers=0,reason="NONE",event_steps=0,event_en=-1,event_vi=-1,pid_p4_activate=0,pid_p4_200=0,pid_p4_204=0,en_near=-1,vi_near=-1,index_near=-1,en_end_ms=-1,vi_end_ms=-1,voice_near=-1,voice_end_ms=-1,voice_a_ready=-1,voice_b_ready=-1,voice_a_near=-1,voice_b_near=-1,voice_a_bad=-1,voice_b_bad=-1,voice_a_end_ms=-1,voice_b_end_ms=-1,voice_a_missing_ms=-1,voice_b_missing_ms=-1,pid_voice_fail=0,pid_voice_partial=0,pid_voice_yield=0,pid_voice_register_fail=0,trace_read_ok=0)
+out=dict(scope="UNVERIFIED",event="NONE",retry="NONE",mode="NONE",p4="NONE",layout="UNVERIFIED",cache="UNVERIFIED",header="UNKNOWN",tail="UNKNOWN",en=-1,index=-1,segments=-1,vi_committed=-1,pieces=-1,complete=-1,claims=0,dispatches=0,search_markers=0,reason="NONE",event_steps=0,event_en=-1,event_vi=-1,pid_p4_activate=0,pid_p4_200=0,pid_p4_204=0,en_near=-1,vi_near=-1,index_near=-1,en_end_ms=-1,vi_end_ms=-1,voice_near=-1,voice_end_ms=-1,voice_a_ready=-1,voice_b_ready=-1,voice_a_near=-1,voice_b_near=-1,voice_a_bad=-1,voice_b_bad=-1,voice_a_end_ms=-1,voice_b_end_ms=-1,voice_a_missing_ms=-1,voice_b_missing_ms=-1,pid_voice_fail=0,pid_voice_partial=0,pid_voice_yield=0,pid_voice_register_fail=0,trace_read_ok=0,block_reason="NONE",pid_voice_manifest=0,pid_voice_wav=0,pid_voice_source_hold=0,pid_voice_verify_hold=0)
 def read(p,cap):
     if p.is_symlink() or not p.is_file() or not 0<p.stat().st_size<=cap:raise ValueError("READ")
     return json.loads(p.read_bytes())
@@ -55,6 +55,8 @@ def main():
     out["pid_voice_partial"]=sum("VOICEOVER_COVERAGE_PARTIAL" in l for l in ls)
     out["pid_voice_yield"]=sum("VOICEOVER_YIELD_TO_CURRENT_FILM" in l for l in ls)
     out["pid_voice_register_fail"]=sum("VOICEOVER_AUDIO_REGISTRATION_FAILED" in l for l in ls)
+    for key,code in (("pid_voice_manifest","P4_VOICE_MANIFEST_HTTP_200"),("pid_voice_wav","P4_VOICE_WAV_HTTP_200"),("pid_voice_source_hold","P4_VOICE_CURRENT_SOURCE_HOLD"),("pid_voice_verify_hold","P4_VOICE_VERIFICATION_HOLD")):
+        out[key]=sum("P4_DELIVERY_STATUS" in l and "'code': '"+code+"'" in l for l in ls)
     if not claimed:return
     # A PID-local claim is required for each candidate, including resumed events.
     hits=[]
@@ -107,6 +109,19 @@ def main():
             out["reason"]=reason;out["event_steps"]+=1
             out["event_en"]=ctx["en"];out["event_vi"]=ctx["vi"]
         except Exception:continue
+    # Bind traceback to the exact P2 event header; emit only fixed code tokens.
+    if p.suffix==".blocked":
+        out["block_reason"]="UNCLASSIFIED"
+        for i,line in enumerate(ls):
+            if not line.startswith("OWNER_FULL_TRACE 'P2_EVENT_BLOCKED' "):continue
+            try:
+                ctx=ast.literal_eval(line.split(" ",2)[2])
+                if ctx.get("event_id")!=eid or ctx.get("source_fingerprint")!=fp or ctx.get("tv_session_id")!=e.get("tv_session_id"):continue
+            except Exception:continue
+            for item in ls[i+1:i+121]:
+                if item.startswith("OWNER_FULL_TRACE "):break
+                m=re.fullmatch(r"(?:[A-Za-z_][A-Za-z0-9_.]*): ((?:SMART_SEEK|AUTO_LEAN120|LEAN120|P4|VOICEOVER|V3|DUAL|AGY|OWNER_BRIDGE|BAD_SUBTITLE|TV_SUBTITLE)_[A-Z0-9_]{1,80})",item.strip())
+                if m:out["block_reason"]=m.group(1)
     # Session-tail count only, not proof of absence of every provider call.
     out["search_markers"]=sum("AUTO_EN_SOURCE=AGY_" in l or "AUTO_PROVIDER_DOWNLOAD=ATTEMPTED_ONCE" in l for l in relevant)
     folder=root/"subtitle-trials"/".embedded-en"/fp
