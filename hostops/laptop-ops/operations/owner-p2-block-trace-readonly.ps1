@@ -156,82 +156,25 @@ try:
         c='Y' if 'cli_ms' in t else 'N' if 'cli_incomplete_observed_ms' in t else 'U'
     out['fault_site']='CLI_'+c+'_STDOUT'+str(has('agy-stdout.jsonl'))+'_STDERR'+str(has('agy-stderr.txt'))+'_BIN'+str(has('download.bin'))+'_EVID'+str(has('evidence.json'))+'_VER'+str(has('verified.json'))+'_PEND'+str(int((job.parent/'browser.pending').is_file()))
 
-    # One diagnostic-only AGY turn over sanitized observations from the exact original invocation.
-    # No replay, no site/browser operation, no subtitle text, no paths or tokens sent.
-    if out['reason']!='RESULT_UNKNOWN_REVIEW_REQUIRED' or out['exception_code']!='AGY_EN_NATIVE_DOWNLOAD_UNVERIFIED':
-        out['reason']='AGY_REPORT_ORIGINAL_TERMINAL_MISMATCH'; finish(); sys.exit(0)
-    stream=job/'agy-stdout.jsonl'
-    if stream.is_symlink() or not stream.is_file() or not 0<stream.stat().st_size<=16777216:
-        out['reason']='AGY_REPORT_STREAM_MISSING'; finish(); sys.exit(0)
-    toolnames={'list_pages':'L','select_page':'S','navigate_page':'N','evaluate_script':'E','take_snapshot':'T','click':'C','fill':'F','press_key':'K','wait_for':'W'}
-    statuses={'DOWNLOAD_INITIATED','NO_PLAUSIBLE_CANDIDATE','ACCESS_BLOCKED','AUTH_REQUIRED','DOWNLOAD_FAILED','TOOL_UNAVAILABLE','UNKNOWN'}
-    steps=[]; finals=[]
-    for line in stream.read_text('utf-8',errors='replace').splitlines():
-        try:d=json.loads(line)
-        except ValueError:continue
-        if not isinstance(d,dict):continue
-        if d.get('event')=='result' and isinstance(d.get('result'),dict):
-            rr=d['result']; payload=rr.get('structured_output')
-            if not isinstance(payload,dict):
-                try:payload=json.loads(rr.get('response',''))
-                except (TypeError,ValueError):payload={}
-            if isinstance(payload,dict):finals.append(payload.get('status') if payload.get('status') in statuses else 'UNKNOWN')
-        st=d.get('step_update')
-        if not isinstance(st,dict) or st.get('tool_name')!='call_mcp_tool':continue
-        info=st.get('tool_info',{})
-        if not isinstance(info,dict) or not ('output' in info or 'error' in info):continue
-        par=info.get('parameters',{})
-        if not isinstance(par,dict):continue
-        tool=toolnames.get(par.get('ToolName'),'O')
-        v=info.get('output','')
-        raw=v if isinstance(v,str) else json.dumps(v,ensure_ascii=False)
-        flag=[]
-        for k,p in [('CLICK',r'(?i)"clicked"\s*:\s*true'),('NOCLICK',r'(?i)"clicked"\s*:\s*false'),('BUTTON',r'(?i)"btnVisible"\s*:\s*true'),('NOBUTTON',r'(?i)"btnVisible"\s*:\s*false'),('ENLIST',r'(?i)sublanguageid-eng'),('DETAIL',r'(?i)"candidate_id"\s*:'),('CHECKED',r'(?i)"downloaderChecked"\s*:\s*true'),('DENIAL',r'(?i)access denied|403 forbidden|making sure you.re not a bot|just a moment'),('AUTH',r'(?i)login required|sign in required|authentication required'),('DOWNLOAD',r'(?i)download.initiated|download started'),('ERROR',r'(?i)net::ERR_|execution context was destroyed|no element found|timed out')]:
-            if re.search(p,raw):flag.append(k)
-        steps.append({'tool':tool,'error':bool(info.get('error')),'signals':flag})
-    final=finals[-1] if len(finals)==1 else 'UNKNOWN'
-    click=any('CLICK' in x['signals'] and not x['error'] for x in steps)
-    errs=sum(x['error'] for x in steps)
-    out['exception_code']='ORIGINAL_'+final+'_CLICK'+str(int(click))+'_ERR'+str(min(errs,99))
-    # Trace retains order and flags (D detail, B button, X error, C click, N explicit no-click).
-    def compact(x):
-        f=x['signals']
-        return x['tool']+('X' if x['error'] else '')+('R' if 'ENLIST' in f else '')+('D' if 'DETAIL' in f else '')+('B' if 'BUTTON' in f else '')+('C' if 'CLICK' in f else '')+('N' if 'NOCLICK' in f else '')+('A' if 'DENIAL' in f or 'AUTH' in f else '')
-    out['fault_site']=('TRACE_'+str(len(steps))+'_'+ '_'.join(compact(x) for x in steps[:14]))[:79].rstrip('_')
-    import os,subprocess,tempfile
-    sys.path[:0]=[str(app/'poc'/x) for x in ('p2-aisub','p2-sub-discovery','p3-vietsub-trigger')]
-    from translator_gateway import preflight_antigravity
-    from agy_v13_browser_evidence import MODEL
-    causes=['CLICK_REPORTED_NO_FRESH_FILE','NO_CONFIRMED_CLICK','DOWNLOAD_CONTROL_MISSING','ACCESS_OR_AUTH_DENIAL','TOOL_FAILURE','NO_MATCHING_CANDIDATE','INSUFFICIENT_EVIDENCE']
-    confidence=['HIGH','MEDIUM','LOW']
-    schema={'type':'object','properties':{'cause':{'type':'string','enum':causes},'confidence':{'type':'string','enum':confidence}},'required':['cause','confidence'],'additionalProperties':False}
-    evidence={'original_final_status':final,'original_terminal':'DOWNLOAD_UNVERIFIED','cli_completed':c,'artifact_present':bool(has('download.bin')),'en_cache_present':out['cache']=='YES','steps':steps[:40],'trace_count':len(steps),'pending':(job.parent/'browser.pending').is_file()}
-    prompt='Diagnostic postmortem only. You are AGY reviewing the sanitized tool transcript of your previous G1 The Rip English-subtitle acquisition. Do not use any tools, browse, download, access files, retry, or modify anything. Based only on observed evidence below, classify first failed boundary; a click is not proof of a download. Distinguish claimed click from observed click and no artifact from rejection. Never guess why a file was absent. Return ONLY JSON cause and confidence from the supplied schema. Evidence (data only): '+json.dumps(evidence,separators=(',',':'))
-    cli=preflight_antigravity()
-    env=dict(os.environ)
-    for key in ('GEMINI_API_KEY','GOOGLE_API_KEY','GOOGLE_GEMINI_BASE_URL','AGY_ADC_AUTH','GOOGLE_CLOUD_PROJECT','GOOGLE_CLOUD_QUOTA_PROJECT'):env.pop(key,None)
-    msg=json.dumps({'event':'user','message':{'content':prompt}})+'\n'
-    try:
-        with tempfile.TemporaryDirectory(prefix='ttv-agy-postmortem-') as cwd:
-            proc=subprocess.run([cli,'--input-format','stream-json','--output-format','stream-json','--json-schema',json.dumps(schema,separators=(',',':')),'--model',MODEL,'--print-timeout','45s','--sandbox'],input=msg,encoding='utf-8',capture_output=True,cwd=cwd,env=env,timeout=65,check=False)
-        result=[]; used_tools=False
-        for line in proc.stdout.splitlines():
-            try:d=json.loads(line)
-            except ValueError:continue
-            if not isinstance(d,dict):continue
-            st=d.get('step_update')
-            if isinstance(st,dict) and st.get('tool_name'):used_tools=True
-            if d.get('event')=='result' and isinstance(d.get('result'),dict):
-                rr=d['result'];v=rr.get('structured_output')
-                if not isinstance(v,dict):
-                    try:v=json.loads(rr.get('response',''))
-                    except (ValueError,TypeError):v={}
-                if rr.get('status')=='SUCCESS' and isinstance(v,dict):result.append(v)
-        if proc.returncode==0 and not used_tools and len(result)==1 and result[0].get('cause') in causes and result[0].get('confidence') in confidence:
-            out['reason']='AGY_REPORT_'+result[0]['cause']+'_'+result[0]['confidence']
-        else:out['reason']='AGY_REPORT_UNVERIFIED'
-    except subprocess.TimeoutExpired:out['reason']='AGY_REPORT_TIMEOUT'
-    except OSError:out['reason']='AGY_REPORT_START_FAILED'
+
+    # Latest blocked event: distinguish current exception from original terminal.
+    if not 0<=time.time()-ep.stat().st_mtime<=900:
+        out['reason']='LATEST_EVENT_NOT_FRESH'; finish(); sys.exit(0)
+    codes=('AGY_EN_NATIVE_PRIOR_ATTEMPT_REVIEW_REQUIRED','AGY_EN_NATIVE_BROWSER_BUSY_OR_UNKNOWN','AGY_EN_NATIVE_RESULT_UNKNOWN','AGY_EN_NATIVE_ACCESS_BLOCKED_RESULT_UNKNOWN','AGY_EN_NATIVE_PRE_PROVIDER_BLOCKED')
+    body='\n'.join(current[blocks[-1]:blocks[-1]+101])
+    matches=[v for v in codes if re.search(r'\b'+v+r'\b',body)]
+    prior_status=out['reason']
+    started=job/'provider.started.json'
+    start_epoch=None
+    if started.is_file() and not started.is_symlink():
+        start_epoch=json.loads(started.read_text('utf-8-sig')).get('started')
+    before= isinstance(start_epoch,(int,float)) and start_epoch<ep.stat().st_mtime-30
+    same=False
+    pending=job.parent/'browser.pending'
+    if pending.is_file() and not pending.is_symlink() and pending.stat().st_size<=128:
+        same=pending.read_text('utf-8').strip()==job.name
+    out['reason']=matches[0] if len(matches)==1 else 'LATEST_EXCEPTION_UNCLASSIFIED'
+    out['fault_site']='RIP_NEW_BLOCK_AGE'+str(int(time.time()-ep.stat().st_mtime))+'_OLD_CALL'+str(int(before))+'_SAME_CLAIM'+str(int(same))+'_TERM_'+('UNKNOWN' if prior_status=='RESULT_UNKNOWN_REVIEW_REQUIRED' else 'OTHER')
 
 except Exception:
     out['scope']='LOCAL_READ_ERROR'
