@@ -286,7 +286,8 @@ class AutomaticVietsubFlow:
         self.emit(f"AUTO_VI_CUES={result.translated_cues}")
         return result
 
-    def _embedded_step(self, media, fingerprint, selected, on_aggregate):
+    def _embedded_step(self, media, fingerprint, selected, on_aggregate, *,
+                       manual_embedded=False):
         """One bounded capture/translation step; never marks a whole film ready.
 
         The caller owns the existing event claim. P4 delivery is a consumer
@@ -295,10 +296,12 @@ class AutomaticVietsubFlow:
         from owner_embedded_smart_seek import SmartSeekUnavailable, translate_segments
         from automatic_lean120_worker import Lean120PreflightUnavailable
         catalog = DualSubtitleCatalog(self.cache_root, native=True)
-        saved = catalog.read_embedded(media, fingerprint, selected)
+        saved = catalog.read_embedded(media, fingerprint, selected,
+                                      manual_embedded=manual_embedded)
         try:
             saved = catalog.capture_embedded(
-                media, fingerprint, selected, self.torrent_embedded_en)
+                media, fingerprint, selected, self.torrent_embedded_en,
+                manual_embedded=manual_embedded)
         except SmartSeekUnavailable as exc:
             if exc.code not in ("SMART_SEEK_WAIT_CACHE", "SMART_SEEK_TIME_BUDGET",
                                 "SMART_SEEK_READ_BUDGET", "SMART_SEEK_METADATA_UNAVAILABLE",
@@ -332,7 +335,8 @@ class AutomaticVietsubFlow:
     def _selected_media_dual(self, media: Media, fingerprint: str,
                              local: object | None, *, selected=None,
                              on_embedded_aggregate=None,
-                             embedded_resume_only=False) -> AutoResult:
+                             embedded_resume_only=False,
+                             manual_embedded=False) -> AutoResult:
         """Owner AI mode: cached EN, otherwise one AGY OpenSubtitles task.
 
         The older catalog's ai_en kind is deliberately preserved for P4 and
@@ -341,6 +345,11 @@ class AutomaticVietsubFlow:
         from brain_english_inbox import (
             BrainEnglishUnavailable, acquire_brain_english,
         )
+        # Explicit embedded intent is independent of external EN availability.
+        # Do not consult the external cache, native terminal or AGY here.
+        if manual_embedded:
+            return self._embedded_step(media, fingerprint, selected,
+                                       on_embedded_aggregate, manual_embedded=True)
         # Temporary Brain-inbox mode always verifies a staged file first.
         # A legacy AI cache without the matching staged EN cannot win merely
         # because its film key matches. Never silently use stale subtitles.
@@ -482,7 +491,8 @@ class AutomaticVietsubFlow:
                        local_source: LocalMediaSelection | None = None,
                        verified_selected_file=None,
                        on_embedded_aggregate=None,
-                       embedded_resume_only=False) -> AutoResult:
+                       embedded_resume_only=False,
+                       manual_embedded=False) -> AutoResult:
         """A single owner-local call from an existing TV/media selection event.
 
         Search exactly once, download the unique highest-confidence source
@@ -516,10 +526,10 @@ class AutomaticVietsubFlow:
         elif local_source is not None:
             raise ValueError("AUTO_V3_LOCAL_SOURCE_REQUIRES_MEDIA")
 
-        if type(embedded_resume_only) is not bool:
+        if type(embedded_resume_only) is not bool or type(manual_embedded) is not bool:
             raise ValueError("AUTO_EMBEDDED_RESUME_INVALID")
         if (verified_selected_file is not None or on_embedded_aggregate is not None
-                or embedded_resume_only):
+                or embedded_resume_only or manual_embedded):
             from owner_selected_file_resolver import TorrServerSelectedFile, _one_basename
             if (verified_media is None or not self.dual_mode
                     or getattr(self.source_acquirer, "native_v13", False) is not True
@@ -556,7 +566,8 @@ class AutomaticVietsubFlow:
                 verified_media, source_fingerprint, local,
                 selected=verified_selected_file,
                 on_embedded_aggregate=on_embedded_aggregate,
-                embedded_resume_only=embedded_resume_only)
+                embedded_resume_only=embedded_resume_only,
+                manual_embedded=manual_embedded)
 
         cached = self._reuse_source(
             video_name, source_fingerprint=source_fingerprint)

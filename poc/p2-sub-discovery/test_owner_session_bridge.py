@@ -104,6 +104,22 @@ class OwnerSessionBridgeTests(unittest.TestCase):
         self.assertEqual(poll(200), 0)
         self.assertEqual(len(processor.calls), 3)
 
+    def test_manual_embedded_snapshot_preserves_mode_and_rejects_conflicting_pending(self):
+        from owner_session_bridge import _parse_event
+        from hashlib import sha256
+        coords = {"server_id": "test-profile", "torrent_hash": "a"*40, "file_index": 1}
+        fp = sha256("\x00".join(("test-profile", "a"*40, "1")).encode()).hexdigest()
+        params = dict(owner_root=self.root, source_fingerprint=fp, tv_session_id="b"*32)
+        explicit = dict(coords, source_mode="embedded")
+        eid = enqueue_selected_media("Synthetic.mkv", authorized_selection=explicit, **params)
+        path = self.root/"inbox"/("event-"+eid+".json")
+        self.assertEqual(_parse_event(path).authorized_selection, explicit)
+        self.assertEqual(enqueue_selected_media("Synthetic.mkv", authorized_selection=explicit, **params), eid)
+        with self.assertRaisesRegex(ValueError, "SOURCE_MODE_BUSY"):
+            enqueue_selected_media("Synthetic.mkv", authorized_selection=coords, **params)
+        with self.assertRaisesRegex(ValueError, "BACKGROUND_SELECTION_INVALID"):
+            enqueue_selected_media("Synthetic.mkv", authorized_selection=dict(coords, source_mode="bad"), **params)
+
     def test_provider_error_fails_closed_and_keeps_claim(self):
         event_id = enqueue_selected_media(
             "Synthetic.Film.2017.1080p.BluRay.x265-GRP", owner_root=self.root)

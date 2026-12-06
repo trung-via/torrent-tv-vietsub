@@ -168,12 +168,14 @@ class VerifiedV3Processor:
         if (not isinstance(source_fingerprint, str)
                 or not isinstance(tv_session_id, str) or not tv_session_id):
             raise V3IdentityError("V3_SESSION_AND_FINGERPRINT_REQUIRED")
+        manual_embedded = False
         if authorized_selection is not None:
             # Exact coordinates were frozen in the private event by the
             # already-authenticated P3 tap, while the viewer was still on A.
             # Neither closing A nor starting B revokes that translation job.
             coordinates = _authorized_selection(
                 authorized_selection, source_fingerprint, tv_session_id)
+            manual_embedded = coordinates.get("source_mode") == "embedded"
             current = CurrentPlaying(
                 kind="PLAY_REQUEST_ACCEPTED", attested=True, active=True,
                 server_id=str(coordinates["server_id"]),
@@ -257,7 +259,7 @@ class VerifiedV3Processor:
             raise PreProviderTransient("V3_TV_REFRESH_UNAVAILABLE")
 
         embedded = {}
-        if embedded_resume_only and self.on_embedded is None:
+        if (embedded_resume_only or manual_embedded) and self.on_embedded is None:
             raise V3IdentityError("V3_EMBEDDED_RESUME_CONSUMER_MISSING")
         if self.on_embedded is not None:
             # Pass the very same independently resolved record, not TV JSON
@@ -271,6 +273,8 @@ class VerifiedV3Processor:
             embedded = {"verified_selected_file": record,
                         "on_embedded_aggregate": publish,
                         "embedded_resume_only": embedded_resume_only}
+            if manual_embedded:
+                embedded["manual_embedded"] = True
         outcome = self.flow.selected_media(
             video_filename,
             source_fingerprint=source_fingerprint,
