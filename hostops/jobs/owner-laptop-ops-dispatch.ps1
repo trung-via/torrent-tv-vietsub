@@ -1065,7 +1065,7 @@ for ($i=0; $i -lt $waitSeconds; $i++) {
     if ($receipt.operation -ceq 'owner-embedded-live-readonly' -and $receipt.result -ceq 'SUCCESS') {
         $file=Join-Path $outbox ('embedded-live-'+$nonce+'.json')
         $item=Get-Item -LiteralPath $file -Force
-        if($item.Length -gt 2048 -or ($item.Attributes -band [IO.FileAttributes]::ReparsePoint)){throw 'EMBEDDED_READ_RECEIPT_INVALID'}
+        if($item.Length -gt 4096 -or ($item.Attributes -band [IO.FileAttributes]::ReparsePoint)){throw 'EMBEDDED_READ_RECEIPT_INVALID'}
         $v=Get-Content -LiteralPath $file -Raw|ConvertFrom-Json
         if($v.nonce -cne $nonce){throw 'EMBEDDED_READ_NONCE'}
         $enums=@{
@@ -1081,7 +1081,13 @@ for ($i=0; $i -lt $waitSeconds; $i++) {
         Write-Output ('EMBEDDED_CAPTURE_REASON='+$v.reason)
         if($v.block_reason -cnotmatch '^(NONE|UNCLASSIFIED|(?:SMART_SEEK|AUTO_LEAN120|LEAN120|P4|VOICEOVER|V3|DUAL|AGY|OWNER_BRIDGE|BAD_SUBTITLE|TV_SUBTITLE)_[A-Z0-9_]{1,80})$'){throw 'EMBEDDED_BLOCK_REASON_INVALID'}
         Write-Output ('EMBEDDED_BLOCK_REASON='+$v.block_reason)
-        foreach($k in @('en','index','segments','vi_committed','pieces','complete','claims','dispatches','search_markers','event_steps','event_en','event_vi','pid_p4_activate','pid_p4_200','pid_p4_204','en_near','vi_near','index_near','en_end_ms','vi_end_ms','voice_near','voice_end_ms','voice_a_ready','voice_b_ready','voice_a_near','voice_b_near','voice_a_bad','voice_b_bad','voice_a_end_ms','voice_b_end_ms','voice_a_missing_ms','voice_b_missing_ms','pid_voice_fail','pid_voice_partial','pid_voice_yield','pid_voice_register_fail','trace_read_ok','pid_voice_manifest','pid_voice_wav','pid_voice_source_hold','pid_voice_verify_hold')){
+        if($v.key_read -cnotin @('UNVERIFIED','ADB_MISSING','ADB_NOT_RUNNING','DEVICE_UNBOUND','DEVICE_MISMATCH','PREFS_UNAVAILABLE','SOURCE_KEY_NOT_UNIQUE','NATIVE_SOURCE_MATCH')){throw 'EMBEDDED_KEY_READ_INVALID'}
+        if($v.block_type -cnotin @('UNKNOWN','SmartSeekUnavailable','ValueError','TypeError','KeyError','OSError','RuntimeError','TimeoutError','FileNotFoundError','PermissionError','P3ReadyRejected','Lean120PreflightUnavailable','JSONDecodeError','HTTPError','URLError','AttributeError','IndexError')){throw 'EMBEDDED_BLOCK_TYPE_INVALID'}
+        if($v.block_site -cnotin @('UNKNOWN','run_claimed','selected_media','_embedded_step','capture_embedded','selected_capture','capture','_cue','get','read_index','_range','_track','translate_segments','prepare_segments','aggregate_segments','_validate_capture','save_capture','read_segments','run_embedded_segment','_run','commit','_committed_revision','_current','refresh','deliver','publish','_resolve_embedded','verify_mode')){throw 'EMBEDDED_BLOCK_SITE_INVALID'}
+        Write-Output ('EMBEDDED_KEY_READ='+$v.key_read)
+        Write-Output ('EMBEDDED_BLOCK_TYPE='+$v.block_type)
+        Write-Output ('EMBEDDED_BLOCK_SITE='+$v.block_site)
+        foreach($k in @('en','index','segments','vi_committed','pieces','complete','claims','dispatches','search_markers','event_steps','event_en','event_vi','pid_p4_activate','pid_p4_200','pid_p4_204','en_near','vi_near','index_near','en_end_ms','vi_end_ms','voice_near','voice_end_ms','voice_a_ready','voice_b_ready','voice_a_near','voice_b_near','voice_a_bad','voice_b_bad','voice_a_end_ms','voice_b_end_ms','voice_a_missing_ms','voice_b_missing_ms','pid_voice_fail','pid_voice_partial','pid_voice_yield','pid_voice_register_fail','trace_read_ok','pid_voice_manifest','pid_voice_wav','pid_voice_source_hold','pid_voice_verify_hold','voice_a_sample','voice_b_sample','voice_a_build_ms','voice_b_build_ms','voice_a_audio_ms','voice_b_audio_ms','voice_a_inflight','voice_b_inflight','voice_a_prefix_ms','voice_b_prefix_ms')){
           if($v.$k -isnot [ValueType] -or [long]$v.$k -lt -1 -or [long]$v.$k -gt 10000000){throw 'EMBEDDED_READ_COUNT'}
           Write-Output ('EMBEDDED_'+$k.ToUpperInvariant()+'='+[long]$v.$k)
         }

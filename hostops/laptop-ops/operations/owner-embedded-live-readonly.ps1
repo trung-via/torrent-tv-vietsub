@@ -6,13 +6,13 @@ $spool=Join-Path $env:ProgramData 'TorrentTVVietsub\LaptopHostOps'
 $rq=Get-Content -LiteralPath (Join-Path $spool 'Requests\request.json') -Raw|ConvertFrom-Json
 if($rq.schema -cne 'TTV-LAPTOP-HOSTOPS-REQUEST-V1' -or $rq.nonce -cnotmatch '^[a-f0-9]{32}$'){throw 'REQUEST_INVALID'}
 $py=@'
-import ast, hashlib, json, os, pathlib, re, time, sys
+import ast, hashlib, json, os, pathlib, re, time, sys, subprocess, statistics, xml.etree.ElementTree as ET
 from urllib.request import Request, build_opener, ProxyHandler, HTTPRedirectHandler
 class NoRedirect(HTTPRedirectHandler):
     def redirect_request(self,*args): return None
 root=pathlib.Path(os.environ["LOCALAPPDATA"])/"TorrentTVVietsub"
 owner=root/"OwnerBridge"
-out=dict(scope="UNVERIFIED",event="NONE",retry="NONE",mode="NONE",p4="NONE",layout="UNVERIFIED",cache="UNVERIFIED",header="UNKNOWN",tail="UNKNOWN",en=-1,index=-1,segments=-1,vi_committed=-1,pieces=-1,complete=-1,claims=0,dispatches=0,search_markers=0,reason="NONE",event_steps=0,event_en=-1,event_vi=-1,pid_p4_activate=0,pid_p4_200=0,pid_p4_204=0,en_near=-1,vi_near=-1,index_near=-1,en_end_ms=-1,vi_end_ms=-1,voice_near=-1,voice_end_ms=-1,voice_a_ready=-1,voice_b_ready=-1,voice_a_near=-1,voice_b_near=-1,voice_a_bad=-1,voice_b_bad=-1,voice_a_end_ms=-1,voice_b_end_ms=-1,voice_a_missing_ms=-1,voice_b_missing_ms=-1,pid_voice_fail=0,pid_voice_partial=0,pid_voice_yield=0,pid_voice_register_fail=0,trace_read_ok=0,block_reason="NONE",pid_voice_manifest=0,pid_voice_wav=0,pid_voice_source_hold=0,pid_voice_verify_hold=0)
+out=dict(scope="UNVERIFIED",event="NONE",retry="NONE",mode="NONE",p4="NONE",layout="UNVERIFIED",cache="UNVERIFIED",header="UNKNOWN",tail="UNKNOWN",en=-1,index=-1,segments=-1,vi_committed=-1,pieces=-1,complete=-1,claims=0,dispatches=0,search_markers=0,reason="NONE",event_steps=0,event_en=-1,event_vi=-1,pid_p4_activate=0,pid_p4_200=0,pid_p4_204=0,en_near=-1,vi_near=-1,index_near=-1,en_end_ms=-1,vi_end_ms=-1,voice_near=-1,voice_end_ms=-1,voice_a_ready=-1,voice_b_ready=-1,voice_a_near=-1,voice_b_near=-1,voice_a_bad=-1,voice_b_bad=-1,voice_a_end_ms=-1,voice_b_end_ms=-1,voice_a_missing_ms=-1,voice_b_missing_ms=-1,pid_voice_fail=0,pid_voice_partial=0,pid_voice_yield=0,pid_voice_register_fail=0,trace_read_ok=0,block_reason="NONE",pid_voice_manifest=0,pid_voice_wav=0,pid_voice_source_hold=0,pid_voice_verify_hold=0,key_read="UNVERIFIED",block_type="UNKNOWN",block_site="UNKNOWN",voice_a_sample=0,voice_b_sample=0,voice_a_build_ms=0,voice_b_build_ms=0,voice_a_audio_ms=0,voice_b_audio_ms=0,voice_a_inflight=0,voice_b_inflight=0,voice_a_prefix_ms=-1,voice_b_prefix_ms=-1)
 def read(p,cap):
     if p.is_symlink() or not p.is_file() or not 0<p.stat().st_size<=cap:raise ValueError("READ")
     return json.loads(p.read_bytes())
@@ -122,6 +122,11 @@ def main():
                 if item.startswith("OWNER_FULL_TRACE "):break
                 m=re.fullmatch(r"(?:[A-Za-z_][A-Za-z0-9_.]*): ((?:SMART_SEEK|AUTO_LEAN120|LEAN120|P4|VOICEOVER|V3|DUAL|AGY|OWNER_BRIDGE|BAD_SUBTITLE|TV_SUBTITLE)_[A-Z0-9_]{1,80})",item.strip())
                 if m:out["block_reason"]=m.group(1)
+                frame=re.search(r', in ([A-Za-z_][A-Za-z0-9_]*)$',item.strip())
+                if frame and frame.group(1) in {"run_claimed","selected_media","_embedded_step","capture_embedded","selected_capture","capture","_cue","get","read_index","_range","_track","translate_segments","prepare_segments","aggregate_segments","_validate_capture","save_capture","read_segments","run_embedded_segment","_run","commit","_committed_revision","_current","refresh","deliver","publish","_resolve_embedded","verify_mode"}:
+                    out["block_site"]=frame.group(1)
+                exc=re.fullmatch(r"(?:[A-Za-z_][A-Za-z0-9_.]*\.)?(SmartSeekUnavailable|ValueError|TypeError|KeyError|OSError|RuntimeError|TimeoutError|FileNotFoundError|PermissionError|P3ReadyRejected|Lean120PreflightUnavailable|JSONDecodeError|HTTPError|URLError|AttributeError|IndexError):.*",item.strip())
+                if exc:out["block_type"]=exc.group(1)
     # Session-tail count only, not proof of absence of every provider call.
     out["search_markers"]=sum("AUTO_EN_SOURCE=AGY_" in l or "AUTO_PROVIDER_DOWNLOAD=ATTEMPTED_ONCE" in l for l in relevant)
     folder=root/"subtitle-trials"/".embedded-en"/fp
@@ -173,9 +178,33 @@ def main():
                 doc={"schema":"TTV-P4-EMBEDDED-INDEX-V1","fingerprint":fp,
                      "size":saved.index.file_size,"track":saved.index.track,"index":saved.index.sha256}
                 src=hashlib.sha256(json.dumps(doc,sort_keys=True,separators=(",",":")).encode("ascii")).hexdigest()
-                # Historical derived media key only; positive WAV match proves
-                # this key, absence cannot rule out a distinct native TV key.
-                mk="media."+hashlib.sha256(("\0".join(("prod",a["server_id"],th,str(idx)))).encode()).hexdigest()
+                # Native key comes from the exact Embedded source digest in
+                # the existing app's private preferences. Do not export XML,
+                # key, serial, source text or perform any TV mutation.
+                def native_key():
+                    adb=pathlib.Path(r"C:\TOOL\Android-SDK\platform-tools\adb.exe")
+                    if not adb.is_file():return "ADB_MISSING",None
+                    def call(*args):
+                        return subprocess.run([str(adb),*args],capture_output=True,timeout=5,check=False)
+                    # Caller is Owner. Avoid starting an absent ADB daemon.
+                    proc=subprocess.run(["tasklist","/FI","IMAGENAME eq adb.exe","/NH"],capture_output=True,timeout=3)
+                    if b"adb.exe" not in proc.stdout.lower():return "ADB_NOT_RUNNING",None
+                    devices=call("devices")
+                    rows=[l.split()[0] for l in devices.stdout.decode("ascii","replace").splitlines() if re.fullmatch(r"\S+\s+device\s*",l)]
+                    if devices.returncode or len(rows)!=1:return "DEVICE_UNBOUND",None
+                    serial=rows[0];pkg="com.spacesarmat.omp.test"
+                    model=call("-s",serial,"shell","getprop","ro.product.model")
+                    abi=call("-s",serial,"shell","getprop","ro.product.cpu.abi")
+                    if model.stdout.strip()!=b"MiTV-ASTR0" or abi.stdout.strip()!=b"armeabi-v7a":return "DEVICE_MISMATCH",None
+                    prefs=call("-s",serial,"exec-out","run-as",pkg,"cat","shared_prefs/p1-production-subtitles.xml")
+                    if prefs.returncode or not 0<len(prefs.stdout)<=1048576:return "PREFS_UNAVAILABLE",None
+                    doc=ET.fromstring(prefs.stdout)
+                    keys={v.attrib["name"][9:] for v in doc.findall("string") if re.fullmatch(r"embedded\.media\.[a-f0-9]{64}",v.attrib.get("name","")) and v.text==src}
+                    if len(keys)!=1:return "SOURCE_KEY_NOT_UNIQUE",None
+                    return "NATIVE_SOURCE_MATCH",keys.pop()
+                try:out["key_read"],mk=native_key()
+                except Exception:out["key_read"]="PREFS_UNAVAILABLE";mk=None
+                if mk is None:return
                 rev=SubtitleRevision(len(cues),src,mk,"srt",len(cues),agg.indexed_count,
                     cues[-1].end_ms,agg.sha256,agg.payload,coverage="embedded_index",
                     embedded_ordinals=agg.ordinals,embedded_voice_runs=agg.voice_runs)
@@ -185,12 +214,21 @@ def main():
                     near=[u for u in units if u.start_ms<hi and u.end_ms>lo]
                     out["voice_near"]=len(near)
                     out["voice_end_ms"]=max((u.end_ms for u in units),default=0)
-                    ready=[];bad=0;missing=[]
+                    ready=[];bad=0;missing=[];build=[];dur=[];inflight=0
                     # Verify WAV hashes only for bounded near-boundary sample
                     # and preceding units; count later receipt pairs as presence.
                     for u in units:
                         try:
+                            wav,rec,marker=store._paths(u)
+                            if marker.is_file() and not marker.is_symlink():inflight+=1
                             receipt=store.read(u) if u.start_ms<hi else None
+                            if receipt is not None:
+                                # WAV's inode is the synthesis temp file; creation
+                                # to committed JSON mtime is only an approximation.
+                                birth=getattr(wav.stat(),"st_birthtime",None)
+                                dt=(rec.stat().st_mtime-birth) if birth is not None else -1
+                                if 0<dt<=180:
+                                    build.append(round(dt*1000));dur.append(receipt.duration_ms)
                             if u.start_ms>=hi:
                                 wav,rec,_=store._paths(u)
                                 exists=wav.is_file() and rec.is_file() and not wav.is_symlink() and not rec.is_symlink()
@@ -203,6 +241,16 @@ def main():
                     out["voice_"+label+"_bad"]=bad
                     out["voice_"+label+"_end_ms"]=max((u.end_ms for u in ready),default=0)
                     out["voice_"+label+"_missing_ms"]=min((u.start_ms for u in missing if u.end_ms>lo),default=-1)
+                    out["voice_"+label+"_inflight"]=inflight
+                    out["voice_"+label+"_sample"]=len(build)
+                    out["voice_"+label+"_build_ms"]=sum(build)
+                    out["voice_"+label+"_audio_ms"]=sum(dur)
+                    prefix=[]
+                    ready_keys={u.tts_key for u in ready}
+                    for u in units:
+                        if u.tts_key not in ready_keys:break
+                        prefix.append(u.end_ms)
+                    out["voice_"+label+"_prefix_ms"]=max(prefix,default=0)
             out["trace_read_ok"]=1
         except Exception:
             out["trace_read_ok"]=0
