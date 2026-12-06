@@ -617,10 +617,11 @@ def run_windows(request, run, profile, duration, fps):
 
 
 def _completed_download_failure_idle(profile, run):
-    """Reconcile a completed CLI with no accepted download before a new request.
+    """A completed failed invocation can be retried on a new Owner request.
 
-    A timeout, live/partial download, late file, unknown history or access denial
-    is not a completed no-artifact failure. Preserve it for review.
+    Do not require a live CDP session or inspect unrelated Downloads files.
+    The existing browser lock and terminal receipt exclude a running CLI;
+    preserve active downloads or completed provider downloads for review.
     """
     try:
         terminal = _json(run / "terminal.json", 4096)
@@ -635,21 +636,20 @@ def _completed_download_failure_idle(profile, run):
                 or type(timing.get("cli_ms")) is not int or timing["cli_ms"] < 0
                 or type(wall) not in (int, float) or not 0 < wall <= time.time()):
             return False
-        dest = _download_destination(profile)
-        before = _download_observation(profile, dest)
-        if before is None:
-            return False
         cutoff = int((wall + 11644473600) * 1000000)
         history = profile / "Default/History"
-        with closing(sqlite3.connect(history.resolve().as_uri() + "?mode=ro", uri=True, timeout=3)) as con:
-            if con.execute("select 1 from downloads where start_time>=? and state=1 limit 1",
-                           (cutoff,)).fetchone():
-                return False
-        if any(f.is_file() and f.suffix.lower() in (".srt", ".zip")
-               and f.stat().st_mtime >= wall - 1 for f in dest.iterdir()):
+        if not history.is_file() or history.is_symlink():
             return False
-        time.sleep(2)
-        return _download_observation(profile, dest) == before
+        with closing(sqlite3.connect(history.resolve().as_uri() + "?mode=ro", uri=True, timeout=3)) as con:
+            rows = con.execute("select id,state from downloads where start_time>=?", (cutoff,))
+            for download_id, state in rows:
+                if state not in (1, 2, 3):
+                    return False
+                if state == 1 and _download_refs(row[0] for row in con.execute(
+                        "select url from downloads_url_chains where id=? order by chain_index",
+                        (download_id,))):
+                    return False
+        return True
     except (OSError, ValueError, TypeError, AttributeError, sqlite3.Error, AgyEnglishUnavailable):
         return False
 
