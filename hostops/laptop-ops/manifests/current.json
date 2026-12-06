@@ -1,9 +1,9 @@
 {
   "schema": "TTV-LAPTOP-HOSTOPS-OPERATION-V1",
-  "operation": "owner-source-inventory-readonly",
+  "operation": "owner-avd07-p2-idle-readout",
   "category": "diagnostics",
   "risk": "ROUTINE",
-  "script_path": "hostops/laptop-ops/operations/owner-source-inventory-readonly.ps1",
-  "script_sha256": "5eb9bb03d85b67c9a07ef51c2f23fde0855a49bd23a5a8fb98e285bcf403c14f",
+  "script_path": "hostops/laptop-ops/operations/owner-avd07-p2-idle-readout.ps1",
+  "script_sha256": "20962c0e216eafd581d0e5538a6b0940d784484cb13d702f666a8df36c7aafe1",
   "arguments": []
 }
