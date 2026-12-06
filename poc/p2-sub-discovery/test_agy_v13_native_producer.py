@@ -643,7 +643,7 @@ class NativeProducerTests(unittest.TestCase):
                         execute.assert_not_called()
                         self.assertTrue(pending.exists())
 
-    def test_completed_download_failure_idle_rejects_late_artifact_or_incomplete_cli(self):
+    def test_completed_download_failure_offline_ignores_unrelated_downloads(self):
         import agy_v13_native_producer as native
         import time
         with TemporaryDirectory() as temp:
@@ -654,26 +654,36 @@ class NativeProducerTests(unittest.TestCase):
             dest.mkdir()
             history = root / "Default"
             history.mkdir()
+            now = int((time.time()+11644473600)*1000000)
             with closing(sqlite3.connect(history / "History")) as con:
-                con.execute("create table downloads (start_time integer, state integer)")
+                con.execute("create table downloads (id integer, start_time integer, state integer)")
+                con.execute("create table downloads_url_chains (id integer, chain_index integer, url text)")
+                con.executemany("insert into downloads values (?, ?, 1)", [(1, now), (2, now)])
+                con.executemany("insert into downloads_url_chains values (?, 0, ?)",
+                                [(1, "https://example.org/a.zip"), (2, "https://example.org/b.srt")])
                 con.commit()
+            for i in range(8):
+                (dest / f"unrelated-{i}.srt").write_text("unrelated")
             _write(job / "terminal.json", {"status": "RESULT_UNKNOWN_REVIEW_REQUIRED",
                 "reason": "AGY_EN_NATIVE_DOWNLOAD_UNVERIFIED"})
             _write(job / "provider.started.json", {"started": time.time() - 30})
-            with mock.patch.object(native, "_download_destination", return_value=dest), \
-                 mock.patch.object(native, "_download_observation", return_value={"stable": True}), \
-                 mock.patch.object(native.time, "sleep"):
+            with mock.patch.object(native, "_download_destination", side_effect=AssertionError("no directory gate")), \
+                 mock.patch.object(native, "_download_observation", side_effect=AssertionError("no live CDP gate")):
                 self.assertFalse(native._completed_download_failure_idle(root, job))
                 _write(job / "cli-timing.json", {"schema": "TTV-CLI-PHASE-TIMING-V1", "cli_ms": 5})
                 self.assertTrue(native._completed_download_failure_idle(root, job))
-                late = dest / "late.srt"
-                late.write_text("late")
-                self.assertFalse(native._completed_download_failure_idle(root, job))
-                late.unlink()
                 with closing(sqlite3.connect(history / "History")) as con:
-                    con.execute("insert into downloads values (?, 1)",
-                                (int((time.time()+11644473600)*1000000),))
+                    con.execute("insert into downloads values (3, ?, 0)", (now,))
                     con.commit()
+                    self.assertFalse(native._completed_download_failure_idle(root, job))
+                    con.execute("update downloads set state=1 where id=3")
+                    con.execute("insert into downloads_url_chains values (3, 0, 'https://www.opensubtitles.org/en/subtitles/123')")
+                    con.commit()
+                    self.assertFalse(native._completed_download_failure_idle(root, job))
+                    con.execute("update downloads set state=2 where id=3")
+                    con.commit()
+                self.assertTrue(native._completed_download_failure_idle(root, job))
+                (job / "download.bin").write_bytes(b"retained")
                 self.assertFalse(native._completed_download_failure_idle(root, job))
 
     def test_unknown_effect_blocks_same_and_other_media(self):
