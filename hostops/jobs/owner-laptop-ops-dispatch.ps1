@@ -1054,6 +1054,18 @@ for ($i=0; $i -lt $waitSeconds; $i++) {
             }
         }
     }
+    if ($receipt.operation -ceq 'owner-avd07-reference-demo' -and $receipt.result -ceq 'SUCCESS') {
+        $v=Get-Content -LiteralPath (Join-Path $outbox ('avd07-reference-'+$nonce+'.json')) -Raw|ConvertFrom-Json
+        if($v.nonce -cne $nonce -or $v.status -cnotin @('PASS','FAILED','MISSING') -or $v.error -cnotmatch '^(NONE|AVD07_[A-Z_]+)$'){throw 'AVD07_RECEIPT_INVALID'}
+        Write-Output ('AVD07_REFERENCE_STATUS='+$v.status)
+        Write-Output ('AVD07_REFERENCE_ERROR='+$v.error)
+        if($v.status -ceq 'PASS'){
+            if($v.reference_sha256 -cnotmatch '^[a-f0-9]{64}$' -or $v.profile_sha256 -cnotmatch '^[a-f0-9]{64}$' -or [long]$v.samples -le 4800){throw 'AVD07_PROFILE_RECEIPT_INVALID'}
+            Write-Output ('AVD07_PROFILE_SHA256='+$v.profile_sha256)
+            Write-Output ('AVD07_DEMO_SAMPLES='+$v.samples)
+            Write-Output ('AVD07_DEMO_FOLDER=TorrentTV-AVD07-'+$nonce)
+        }
+    }
     if ($receipt.operation -ceq 'owner-vieneu-preset-audit' -and $receipt.result -ceq 'SUCCESS') {
         $f=Join-Path $outbox ('avd07-preset-'+$nonce+'.json')
         $v=Get-Content -LiteralPath $f -Raw|ConvertFrom-Json
