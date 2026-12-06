@@ -177,3 +177,44 @@ class EmbeddedSmartSeekTests(unittest.TestCase):
             with self.assertRaisesRegex(SmartSeekUnavailable, "SEGMENT_CHECKPOINT_INVALID"):
                 read_segments(root, final, changed)
 
+    def test_catalog_keeps_embedded_partial_separate_and_binds_native_receipt(self):
+        from dual_subtitle_catalog import DualSubtitleCatalog
+        from owner_selected_file_resolver import TorrServerSelectedFile, _fingerprint
+        from owner_torrserver_embedded_en import OwnerTorrServerEmbeddedEnglishReader
+        from owner_torrserver_readonly import OwnerLocalTorrServer
+        from owner_embedded_smart_seek import EmbeddedIndex
+        from matcher import Media
+        from opensubtitles import SubtitleApiError
+        from unittest.mock import patch
+        media = Media("test-profile", H, 1, "Synthetic.mkv")
+        fp = _fingerprint(media.server_profile_id, H, 1)
+        selected = TorrServerSelectedFile(1, "Synthetic.mkv", 1000)
+        index = EmbeddedIndex(fp, 1000, 7, 1000000, 0, 1000,
+                              "c"*64, ((0,0,0),(2000,10,0)))
+        saved = EmbeddedCapture(index, ((0,0,1000,"Synthetic EN"),),
+                                "SMART_SEEK_PARTIAL", 1)
+        reader = OwnerTorrServerEmbeddedEnglishReader(
+            OwnerLocalTorrServer("test-profile", 8090))
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            catalog = DualSubtitleCatalog(root, native=True)
+            def capture_step(*args, **kwargs):
+                save_capture(root, saved)
+                return saved
+            with patch.object(reader, "extract_warm", side_effect=capture_step) as step, \
+                 patch("agy_v13_native_producer.retained_native_no_source") as proof:
+                proof.return_value = False
+                with self.assertRaisesRegex(SubtitleApiError, "NO_SOURCE_UNVERIFIED"):
+                    catalog.capture_embedded(media, fp, selected, reader)
+                step.assert_not_called()
+                proof.return_value = True
+                with self.assertRaisesRegex(SubtitleApiError, "SELECTION_INVALID"):
+                    catalog.capture_embedded(media, fp,
+                        TorrServerSelectedFile(2, "Synthetic.mkv", 1000), reader)
+                step.assert_not_called()
+                self.assertIsNone(catalog.read_embedded(media, fp, selected))
+                self.assertEqual(catalog.capture_embedded(media, fp, selected, reader), saved)
+                self.assertEqual(catalog.read_embedded(media, fp, selected).cues, saved.cues)
+                self.assertIsNone(catalog.read(media, fp, "ai_en"))
+                step.assert_called_once_with(media, selected=selected, private_root=root)
+
