@@ -6,11 +6,24 @@ $req=Get-Content -LiteralPath (Join-Path $spool 'Requests\request.json') -Raw|Co
 if($req.nonce -cnotmatch '^[a-f0-9]{32}$'){throw 'AVD07_NONCE'}
 $downloads=Join-Path $env:USERPROFILE 'Downloads'
 $hashes=@('42c8ac3c1f268e0308fea52a54720252f7c0f3ad9eff0231b0e1b15af86d16eb','9687c20f56c1e5e77b1974bfa0b34bb7c332e642ef0591c446b4be893256d6d6')
-$matches=@(Get-ChildItem -LiteralPath $downloads -File -Filter '*.wav'|Where-Object {$_.Length -in @(1955562,764204) -and (Get-FileHash -LiteralPath $_.FullName -Algorithm SHA256).Hash.ToLowerInvariant() -cin $hashes})
-$rec=[ordered]@{nonce=[string]$req.nonce;status='MISSING';reference_sha256='';profile_sha256='';samples=0;encoder_sha256='';error='NONE'}
+$referenceFiles=@(Get-ChildItem -LiteralPath $downloads -File -Filter '*.wav'|Where-Object {$_.Length -in @(1955562,764204) -and (Get-FileHash -LiteralPath $_.FullName -Algorithm SHA256).Hash.ToLowerInvariant() -cin $hashes})
+$rec=[ordered]@{nonce=[string]$req.nonce;status='MISSING';reference_sha256='';profile_sha256='';samples=0;encoder_sha256='';error='NONE';stage='RECONCILE';exception='NONE';line=0;python_type='NONE';python_line=0}
 $outfile=Join-Path $spool ('Receipts\avd07-reference-'+$req.nonce+'.json')
 try {
- if($matches.Count -gt 0){
+ # Exact R2 receipt must show the already provisioned encoder and no prior completed profile/demo.
+ $start=[DateTimeOffset]::Parse('2026-12-06T10:27:35Z').UtcDateTime
+ $end=[DateTimeOffset]::Parse('2026-12-06T10:28:06Z').UtcDateTime
+ $prior=@(Get-ChildItem -LiteralPath (Join-Path $spool 'Receipts') -File -Filter 'avd07-reference-*.json'|Where-Object {$_.LastWriteTimeUtc -ge $start -and $_.LastWriteTimeUtc -le $end}|ForEach-Object{
+  $v=Get-Content -LiteralPath $_.FullName -Raw|ConvertFrom-Json
+  if($v.nonce -cmatch '^[a-f0-9]{32}$' -and $v.status -ceq 'FAILED' -and $v.error -ceq 'AVD07_OTHER' -and $v.encoder_sha256 -ceq 'a6ac6a63997761ae2997373e2ee1c47040854b4b759ea41ec48e4e42df0f4d73'){$v}
+ })
+ if($prior.Count -ne 1){throw 'AVD07_PRIOR_RECEIPT_UNCERTAIN'}
+ $priorRoot=Join-Path $downloads ('TorrentTV-AVD07-'+$prior[0].nonce)
+ foreach($name in @('result.json','duyen-ha-my-profile.npz','Duyen-Ha-My-demo.wav','reference.wav','stderr.txt')){
+  if(Test-Path -LiteralPath (Join-Path $priorRoot $name)){throw 'AVD07_PRIOR_ARTIFACT_RECONCILE'}
+ }
+ $rec.stage='REFERENCE'
+ if($referenceFiles.Count -gt 0){
   $rec.status='FAILED'
   $base=Join-Path $env:LOCALAPPDATA 'TorrentTVVietsub\VieNeuBenchmark'
   $exe=[IO.File]::ReadAllText((Join-Path $base 'sdk385-ready.txt')).Trim()
@@ -77,8 +90,8 @@ finally:
   $env:PYTHONUTF8='1'
   Remove-Item Env:HF_TOKEN -ErrorAction SilentlyContinue
   Remove-Item Env:PYTHONPATH -ErrorAction SilentlyContinue
-  # Resolve only the missing speaker encoder from the exact pinned repository.
-  # The existing cache and model graph are not changed or replaced.
+  # Verify the already provisioned speaker encoder, offline only.
+  $rec.stage='ENCODER'
   $provision=@'
 import hashlib, json, re
 from pathlib import Path
@@ -88,10 +101,8 @@ rev="61b85e3d937fbbacb387714180e8182823512523"
 cfg=Path(hf_hub_download(repo,"onnx_int8/config.json",revision=rev,local_files_only=True,token=False))
 name=json.loads(cfg.read_text(encoding="utf-8")).get("speaker_encoder_filename","speaker_encoder.onnx")
 assert isinstance(name,str) and re.fullmatch(r"[A-Za-z0-9_.-]+\.onnx",name)
-try:
-    p=Path(hf_hub_download(repo,name,revision=rev,local_files_only=True,token=False))
-except Exception:
-    p=Path(hf_hub_download(repo,name,revision=rev,local_files_only=False,token=False))
+p=Path(hf_hub_download(repo,name,revision=rev,local_files_only=True,token=False))
+assert hashlib.sha256(p.read_bytes()).hexdigest()=="a6ac6a63997761ae2997373e2ee1c47040854b4b759ea41ec48e4e42df0f4d73"
 assert p==cfg.parent.parent/name and p.is_file() and p.stat().st_size>1024
 print("AVD07_ENCODER_READY "+hashlib.sha256(p.read_bytes()).hexdigest())
 '@
@@ -100,7 +111,7 @@ print("AVD07_ENCODER_READY "+hashlib.sha256(p.read_bytes()).hexdigest())
   $pi=[Diagnostics.ProcessStartInfo]::new()
   $pi.FileName=$exe;$pi.WorkingDirectory=$root;$pi.UseShellExecute=$false
   $pi.RedirectStandardOutput=$true;$pi.RedirectStandardError=$true
-  $pi.Environment['HF_HUB_OFFLINE']='0'
+  $pi.Environment['HF_HUB_OFFLINE']='1'
   $pi.Environment['HF_HUB_DOWNLOAD_TIMEOUT']='30'
   $pi.ArgumentList.Add($provisionFile)
   $pp=[Diagnostics.Process]::Start($pi)
@@ -112,24 +123,31 @@ print("AVD07_ENCODER_READY "+hashlib.sha256(p.read_bytes()).hexdigest())
    if($pp.ExitCode -ne 0 -or $pout -notmatch '(?m)^AVD07_ENCODER_READY ([a-f0-9]{64})\r?$'){throw 'AVD07_ENCODER_UNAVAILABLE'}
    $rec.encoder_sha256=$Matches[1]
   }finally{$pp.Dispose()}
+  $rec.stage='SYNTHESIS'
   $si=[Diagnostics.ProcessStartInfo]::new()
   $si.FileName=$exe;$si.WorkingDirectory=$root;$si.UseShellExecute=$false
   $si.RedirectStandardOutput=$true;$si.RedirectStandardError=$true
-  foreach($arg in @($file,$matches[0].FullName,$root)){$si.ArgumentList.Add($arg)}
+  foreach($arg in @($file,$referenceFiles[0].FullName,$root)){$si.ArgumentList.Add($arg)}
   $p=[Diagnostics.Process]::Start($si)
   try {
    $o=$p.StandardOutput.ReadToEndAsync();$e=$p.StandardError.ReadToEndAsync()
    if(-not $p.WaitForExit(180000)){$p.Kill($true);$p.WaitForExit();throw 'AVD07_DEMO_TIMEOUT'}
    $stdout=$o.GetAwaiter().GetResult()
-   [IO.File]::WriteAllText((Join-Path $root 'stderr.txt'),$e.GetAwaiter().GetResult())
+   $stderr=$e.GetAwaiter().GetResult()
+   [IO.File]::WriteAllText((Join-Path $root 'stderr.txt'),$stderr)
+   $frames=@([regex]::Matches($stderr,'(?m)File "[^"\r\n]*[\\/]demo\.py", line (\d+)'))
+   if($frames.Count){$rec.python_line=[int]$frames[-1].Groups[1].Value}
+   $types=@([regex]::Matches($stderr,'(?m)^(?:[\w.]+\.)?([A-Za-z_]\w*(?:Error|Exception|Fail|Found|Argument|Graph|Implemented))(?::[^\r\n]*)?\r?$'))
+   if($types.Count){$rec.python_type=$types[-1].Groups[1].Value}
    if($p.ExitCode -ne 0 -or $stdout -notmatch '(?m)^AVD07_REFERENCE_DEMO_PASS\r?$'){throw 'AVD07_DEMO_FAILED'}
   }finally{$p.Dispose()}
+  $rec.stage='RESULT'
   $v=Get-Content -LiteralPath (Join-Path $root 'result.json') -Raw|ConvertFrom-Json
   if($v.reference_sha256 -cne $hashes[1] -or $v.profile_sha256 -cnotmatch '^[a-f0-9]{64}$' -or [long]$v.samples -le 4800){throw 'AVD07_RESULT_INVALID'}
-  $rec.reference_sha256=$v.reference_sha256;$rec.profile_sha256=$v.profile_sha256;$rec.samples=[long]$v.samples;$rec.status='PASS'
+  $rec.reference_sha256=$v.reference_sha256;$rec.profile_sha256=$v.profile_sha256;$rec.samples=[long]$v.samples;$rec.status='PASS';$rec.stage='DONE'
  }
 }catch{
- $rec.status='FAILED';$msg=$_.Exception.Message;$rec.error=if($msg -cmatch '^AVD07_[A-Z_]+$'){$msg}else{'AVD07_OTHER'}
+ $rec.status='FAILED';$rec.exception=$_.Exception.GetType().Name;$rec.line=[int]$_.InvocationInfo.ScriptLineNumber;$msg=$_.Exception.Message;$rec.error=if($msg -cmatch '^AVD07_[A-Z_]+$'){$msg}else{'AVD07_OTHER'}
 }
 [IO.File]::WriteAllText($outfile,($rec|ConvertTo-Json -Compress),[Text.UTF8Encoding]::new($false))
 Write-Output ('AVD07_REFERENCE_'+$rec.status)

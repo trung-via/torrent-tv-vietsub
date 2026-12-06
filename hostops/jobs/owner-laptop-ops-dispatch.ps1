@@ -1067,6 +1067,12 @@ for ($i=0; $i -lt $waitSeconds; $i++) {
         if($v.nonce -cne $nonce -or $v.status -cnotin @('PASS','FAILED','MISSING') -or $v.error -cnotmatch '^(NONE|AVD07_[A-Z_]+)$'){throw 'AVD07_RECEIPT_INVALID'}
         Write-Output ('AVD07_REFERENCE_STATUS='+$v.status)
         Write-Output ('AVD07_REFERENCE_ERROR='+$v.error)
+        if($v.PSObject.Properties.Name -contains 'stage'){
+            if($v.stage -cnotin @('RECONCILE','REFERENCE','ENCODER','SYNTHESIS','RESULT','DONE') -or $v.exception -cnotmatch '^[A-Za-z_][A-Za-z0-9_]{0,80}$' -or $v.python_type -cnotmatch '^[A-Za-z_][A-Za-z0-9_]{0,80}$' -or [int]$v.line -lt 0 -or [int]$v.line -gt 300 -or [int]$v.python_line -lt 0 -or [int]$v.python_line -gt 200){throw 'AVD07_DIAGNOSTIC_INVALID'}
+            Write-Output ('AVD07_STAGE='+$v.stage)
+            Write-Output ('AVD07_PS_EXCEPTION='+$v.exception+' LINE='+$v.line)
+            Write-Output ('AVD07_PY_EXCEPTION='+$v.python_type+' LINE='+$v.python_line)
+        }
         if($v.PSObject.Properties.Name -contains 'encoder_sha256' -and $v.encoder_sha256 -cmatch '^[a-f0-9]{64}$'){Write-Output ('AVD07_ENCODER_SHA256='+$v.encoder_sha256)}
         if($v.status -ceq 'PASS'){
             if($v.reference_sha256 -cnotmatch '^[a-f0-9]{64}$' -or $v.profile_sha256 -cnotmatch '^[a-f0-9]{64}$' -or [long]$v.samples -le 4800){throw 'AVD07_PROFILE_RECEIPT_INVALID'}

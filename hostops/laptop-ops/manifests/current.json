@@ -4,6 +4,6 @@
   "category": "development",
   "risk": "ROUTINE",
   "script_path": "hostops/laptop-ops/operations/owner-avd07-reference-demo.ps1",
-  "script_sha256": "39ad135331f43091184e6bdda400300c53cc75849812c3fbaebf7543ea22c355",
+  "script_sha256": "de371dfd5c9cfc89bedb5249afe365b75f05227516d27a7d0eea5f2f8282c448",
   "arguments": []
 }
