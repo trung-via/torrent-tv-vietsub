@@ -572,8 +572,14 @@ class NativeProducerTests(unittest.TestCase):
                 else:
                     self.assertEqual(producer(BrowserRequest(b),root).media,b)
                     self.assertEqual(len(browser_calls),2)
-                with self.assertRaises(AgyEnglishUnavailable):
+                # The independently observed no-source result must resume as
+                # the same typed outcome; ambiguous effects remain HOLD.
+                terminal_before = (_job(root,MEDIA)/"terminal.json").read_bytes()
+                with self.assertRaisesRegex(
+                        AgyEnglishUnavailable if ambiguous else NativeTerminalNoSource,
+                        "PRIOR_ATTEMPT_REVIEW_REQUIRED" if ambiguous else "AGY_EN_NATIVE_NO_SOURCE"):
                     producer(BrowserRequest(MEDIA),root)
+                self.assertEqual((_job(root,MEDIA)/"terminal.json").read_bytes(), terminal_before)
                 self.assertEqual(len(browser_calls),1 if ambiguous else 2)
 
     def test_access_blocked_reconciliation_never_replays_or_bypasses(self):

@@ -715,6 +715,11 @@ class NativeBrowserProducer:
         # Recover only a known no-call attempt and preserve its audit.
         recover = False
         if run.exists():
+            # A reconciled terminal NO_SOURCE is a stable acquisition result.
+            # Resume it without probing, launching AGY or changing the receipt.
+            # Unverified terminal/unknown/access-blocked attempts keep HOLD.
+            if retained_native_no_source(cache_root, request.media):
+                raise NativeTerminalNoSource("AGY_EN_NATIVE_NO_SOURCE")
             terminal = _json(run / "terminal.json", 4096)
             recover = (terminal.get("status") == "PRE_PROVIDER_BLOCKED"
                        and not (run / "provider.started.json").exists()
