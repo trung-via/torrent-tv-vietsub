@@ -4,12 +4,12 @@ $PSNativeCommandUseErrorActionPreference=$false
 Set-StrictMode -Version Latest
 if($env:GITHUB_REPOSITORY -cne 'trung-via/torrent-tv-vietsub' -or $env:RUNNER_NAME -cne 'torrent-tv-vietsub-win' -or $env:RUNNER_OS -cne 'Windows'){throw 'G3_RUNNER_MISMATCH'}
 $cache=Join-Path $env:RUNNER_WORKSPACE '_omp-fast-cache'
-$candidate='edbd4fbcfa7895711619c3fb4dc22a6a3e1b94a3'
-$sha='0a6213ad35fd38f87b1e703ab7c58dc0a2aa020c763b5ef72de1b22c17b19fd8'
+$candidate='1ad8dfcaf4d30cefb6346d24d781cfe965e76cf1'
+$sha='5981c99cfc0c93040127dfd5219ca1cb2d9d7794b0c66309d0c140c27d339ce8'
 $stage=Join-Path $cache ('omp-upgrade-staged\'+$candidate)
 $apk=Join-Path $stage 'app-armeabi-v7a-sideload-debug.apk'
 $meta=Get-Content -LiteralPath (Join-Path $stage 'stage-receipt.txt')
-foreach($line in @('schema=TTV-FLOW3-DUAL-APK-STAGE-V1',('app_commit='+$candidate),'baseline_commit=a6bd7882054b2d942809502c34c25c5b9c682cd1','omp_commit=92e3122880b9b7c0dd16224e001a03e837996393','submodule_commit=54ad1a13a398edfe324be1d4956424272df90d00','variant=app-armeabi-v7a-sideload-debug.apk',('sha256='+$sha),'run_id=47642370170','device_installed=no')){
+foreach($line in @('schema=TTV-FLOW3-DUAL-APK-STAGE-V1',('app_commit='+$candidate),'baseline_commit=a6bd7882054b2d942809502c34c25c5b9c682cd1','omp_commit=92e3122880b9b7c0dd16224e001a03e837996393','submodule_commit=54ad1a13a398edfe324be1d4956424272df90d00','variant=app-armeabi-v7a-sideload-debug.apk',('sha256='+$sha),'run_id=47646593623','device_installed=no')){
     if($meta -cnotcontains $line){throw 'G3_STAGE_RECEIPT_DRIFT'}
 }
 if((Get-FileHash -LiteralPath $apk -Algorithm SHA256).Hash.ToLowerInvariant() -cne $sha){throw 'G3_STAGED_APK_DRIFT'}
@@ -45,11 +45,11 @@ $nonce=$req.nonce
         if($currentSha -ceq $sha){Write-Output 'G3_TV_ALREADY_INSTALLED_HASH_PASS';return}
         if($playing){Write-Output 'G3_TV_HOLD_ACTIVE_PLAYBACK';return}
         # Retain actual old base APK privately for rollback, no device writes.
-        $rollback=Join-Path $cache ('g3-vieneu-rollback\'+$nonce)
+        $rollback=Join-Path $cache ('g3-vieneu-rollback\'+$nonce+'-avd07f')
         if(Test-Path -LiteralPath (Join-Path $rollback 'install-intent.json')){throw 'G3_PRIOR_INSTALL_RECONCILE'}
         $old=Join-Path $rollback 'previous-base.apk'
         # One new rollback backup for this exact deployment; reuse only if hash matches.
-        if($currentSha -cne 'b6c0b2ef68d08c612365c6d92aff4c7764df87ec8f1f15c9d20ce87200a066dd'){throw 'AVD_INSTALLED_BASELINE_DRIFT'}
+        if($currentSha -cne '0a6213ad35fd38f87b1e703ab7c58dc0a2aa020c763b5ef72de1b22c17b19fd8'){throw 'AVD_INSTALLED_BASELINE_DRIFT'}
         if(!(Test-Path -LiteralPath $old -PathType Leaf)){
             New-Item -ItemType Directory -Path $rollback -Force|Out-Null
             & $adb -s $serial pull $remote $old 2>$null|Out-Null
