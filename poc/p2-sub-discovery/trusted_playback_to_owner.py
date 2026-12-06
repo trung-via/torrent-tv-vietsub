@@ -62,7 +62,8 @@ class TrustedPlaybackToOwner:
         caller-supplied bool or title is accepted by this owner enqueue seam.
         """
         if (not isinstance(verified_viewer_request, AuthenticatedSelectionSignal)
-                or verified_viewer_request.kind != "VIEWER_VIETSUB_REQUESTED"):
+                or verified_viewer_request.kind not in (
+                    "VIEWER_VIETSUB_REQUESTED", "VIEWER_EMBEDDED_REQUESTED")):
             return TriggerDecision("SKIP", "NO_VERIFIED_VIEWER_REQUEST")
         try:
             event = verified_snapshot if verified_snapshot is not None else self.read_current()
@@ -77,6 +78,7 @@ class TrustedPlaybackToOwner:
         if (event.kind not in ("PLAY_REQUEST_ACCEPTED", "NEXT_QUEUE_ITEM_ACCEPTED")
                 or event.attested is not True or event.active is not True
                 or event.subtitle_choice != "REQUESTED"
+                or event.source_mode != ("embedded" if verified_viewer_request.kind == "VIEWER_EMBEDDED_REQUESTED" else "auto")
                 or event.tv_session_id != verified_viewer_request.tv_session_id
                 or event.torrent_hash.lower() != verified_viewer_request.torrent_hash
                 or event.file_index != verified_viewer_request.file_index):
@@ -94,6 +96,7 @@ class TrustedPlaybackToOwner:
                     "server_id": event.server_id,
                     "torrent_hash": event.torrent_hash.lower(),
                     "file_index": event.file_index,
+                    **({"source_mode": "embedded"} if event.source_mode == "embedded" else {}),
                 })
         except Exception:
             # In-memory dedup MUST NOT swallow an event if private enqueue

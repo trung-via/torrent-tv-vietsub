@@ -78,7 +78,9 @@ class OwnerCurrentRedmiReader:
             if (first.tv_session_id != second.tv_session_id
                     or first.torrent_hash != second.torrent_hash
                     or first.file_index != second.file_index
-                    or first.kind != second.kind or first.boot_id != second.boot_id):
+                    or first.kind != second.kind or first.boot_id != second.boot_id
+                    or first.subtitle_choice.startswith("EMBEDDED_") !=
+                       second.subtitle_choice.startswith("EMBEDDED_")):
                 raise OwnerTvStateUnavailable("P3_TV_STATE_CHANGED")
             if type(allowed) is not bool or type(rights) is not bool or vi not in (
                     "ABSENT", "PRESENT", "UNKNOWN"):
@@ -97,8 +99,9 @@ class OwnerCurrentRedmiReader:
             tv_session_id=state.tv_session_id,
             torrent_hash=state.torrent_hash, file_index=state.file_index,
             video_name=name, owner_auto_enabled=allowed,
-            subtitle_choice=state.subtitle_choice,
-            media_rights_approved=rights, local_vi_state=vi)
+            subtitle_choice=state.subtitle_choice.removeprefix("EMBEDDED_"),
+            media_rights_approved=rights, local_vi_state=vi,
+            source_mode="embedded" if state.subtitle_choice.startswith("EMBEDDED_") else "auto")
 
     def read_v3(self) -> CurrentPlaying:
         state, name, allowed, rights, vi = self._current()
@@ -108,6 +111,7 @@ class OwnerCurrentRedmiReader:
             tv_session_id=state.tv_session_id,
             torrent_hash=state.torrent_hash, file_index=state.file_index,
             video_name=name, owner_auto_enabled=allowed,
-            viewer_choice=state.subtitle_choice,
+            viewer_choice=state.subtitle_choice.removeprefix("EMBEDDED_"),
             media_rights_approved=rights, local_vi_state=vi,
-            native_p4_media_key=state.native_p4_media_key)
+            native_p4_media_key=state.native_p4_media_key,
+            source_mode="embedded" if state.subtitle_choice.startswith("EMBEDDED_") else "auto")
