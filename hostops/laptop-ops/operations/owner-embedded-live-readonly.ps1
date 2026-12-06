@@ -1,4 +1,4 @@
-# Read-only Cunk narration checkpoint/timeline diagnostic; no provider or media range call.
+# AVD-11 read-only: preserved Cunk checkpoint and current-PID WAV timing.
 Set-StrictMode -Version Latest
 $ErrorActionPreference='Stop'
 if($env:GITHUB_ACTIONS -eq 'true' -or -not [Environment]::UserInteractive){throw 'OWNER_CONTEXT_REQUIRED'}
@@ -12,7 +12,7 @@ class NoRedirect(HTTPRedirectHandler):
     def redirect_request(self,*args): return None
 root=pathlib.Path(os.environ["LOCALAPPDATA"])/"TorrentTVVietsub"
 owner=root/"OwnerBridge"
-out=dict(scope="UNVERIFIED",event="NONE",retry="NONE",mode="NONE",p4="NONE",layout="UNVERIFIED",cache="UNVERIFIED",header="UNKNOWN",tail="UNKNOWN",en=-1,index=-1,segments=-1,vi_committed=-1,pieces=-1,complete=-1,claims=0,dispatches=0,search_markers=0,reason="NONE",event_steps=0,event_en=-1,event_vi=-1,pid_p4_activate=0,pid_p4_200=0,pid_p4_204=0,en_near=-1,vi_near=-1,index_near=-1,en_end_ms=-1,vi_end_ms=-1,voice_near=-1,voice_end_ms=-1,voice_a_ready=-1,voice_b_ready=-1,voice_a_near=-1,voice_b_near=-1,voice_a_bad=-1,voice_b_bad=-1,voice_a_end_ms=-1,voice_b_end_ms=-1,voice_a_missing_ms=-1,voice_b_missing_ms=-1,pid_voice_fail=0,pid_voice_partial=0,pid_voice_yield=0,pid_voice_register_fail=0,trace_read_ok=0,block_reason="NONE",pid_voice_manifest=0,pid_voice_wav=0,pid_voice_source_hold=0,pid_voice_verify_hold=0,key_read="UNVERIFIED",block_type="UNKNOWN",block_site="UNKNOWN",voice_a_sample=0,voice_b_sample=0,voice_a_build_ms=0,voice_b_build_ms=0,voice_a_audio_ms=0,voice_b_audio_ms=0,voice_a_inflight=0,voice_b_inflight=0,voice_a_prefix_ms=-1,voice_b_prefix_ms=-1)
+out=dict(scope="UNVERIFIED",event="NONE",retry="NONE",mode="NONE",p4="NONE",layout="UNVERIFIED",cache="UNVERIFIED",header="UNKNOWN",tail="UNKNOWN",en=-1,index=-1,segments=-1,vi_committed=-1,pieces=-1,complete=-1,claims=0,dispatches=0,search_markers=0,reason="NONE",event_steps=0,event_en=-1,event_vi=-1,pid_p4_activate=0,pid_p4_200=0,pid_p4_204=0,en_near=-1,vi_near=-1,index_near=-1,en_end_ms=-1,vi_end_ms=-1,voice_near=-1,voice_end_ms=-1,voice_a_ready=-1,voice_b_ready=-1,voice_a_near=-1,voice_b_near=-1,voice_a_bad=-1,voice_b_bad=-1,voice_a_end_ms=-1,voice_b_end_ms=-1,voice_a_missing_ms=-1,voice_b_missing_ms=-1,pid_voice_fail=0,pid_voice_partial=0,pid_voice_yield=0,pid_voice_register_fail=0,trace_read_ok=0,block_reason="NONE",pid_voice_manifest=0,pid_voice_wav=0,pid_voice_source_hold=0,pid_voice_verify_hold=0,key_read="UNVERIFIED",block_type="UNKNOWN",block_site="UNKNOWN",voice_a_sample=0,voice_b_sample=0,voice_a_build_ms=0,voice_b_build_ms=0,voice_a_audio_ms=0,voice_b_audio_ms=0,voice_a_inflight=0,voice_b_inflight=0,voice_a_prefix_ms=-1,voice_b_prefix_ms=-1,history_claims=0,voice_b_total=-1,voice_b_verified=-1,voice_b_60_ready=-1,voice_b_60_total=-1,voice_b_120_ready=-1,voice_b_120_total=-1,new_wav_count=0,new_wav_build_ms=0,new_wav_audio_ms=0,cunk_new_wav_count=0,cunk_new_wav_build_ms=0,cunk_new_wav_audio_ms=0)
 def read(p,cap):
     if p.is_symlink() or not p.is_file() or not 0<p.stat().st_size<=cap:raise ValueError("READ")
     return json.loads(p.read_bytes())
@@ -35,18 +35,19 @@ def main():
     ls=raw.decode("utf-8","replace").splitlines()
     starts=[(i,int(m.group(1))) for i,l in enumerate(ls) if (m:=re.fullmatch(r"OWNER_FULL_DIAGNOSTICS_STARTED pid="+str(health["pid"])+r" epoch=(\d{1,12})",l))]
     if not starts:return
-    start,epoch=starts[-1];ls=ls[start+1:]
+    start,epoch=starts[-1];history=ls[:];ls=ls[start+1:]
     dispatch=[i for i,l in enumerate(ls) if "OWNER_FULL_TRACE 'P3_SELECTION_ACCEPTED'" in l and "'status': 'DISPATCH'" in l]
     out["dispatches"]=len(dispatch)
-    # Bind to an exact claim in the current Owner PID log, not event creation
-    # time or a new TV tap. The installation preserved the existing event.
+    # Existing blocked event predates this PID. Use a retained exact claim
+    # from the bounded log, but keep all new activity counters PID-local.
     claimed=set()
-    for line in ls:
+    historical=set()
+    for line in history:
         if not line.startswith("OWNER_FULL_TRACE 'P2_EVENT_CLAIMED' "):continue
         try:
             ctx=ast.literal_eval(line.split(" ",2)[2])
             eid=ctx.get("event_id","")
-            if re.fullmatch("[a-f0-9]{32}",eid):claimed.add(eid)
+            if re.fullmatch("[a-f0-9]{32}",eid):historical.add(eid)
         except Exception:continue
     out["pid_p4_activate"]=sum("'code': 'P4_ACTIVATE_HTTP_200'" in l and "P4_DELIVERY_STATUS" in l for l in ls)
     out["pid_p4_200"]=sum("'code': 'P4_REVISION_HTTP_200'" in l and "P4_DELIVERY_STATUS" in l for l in ls)
@@ -57,8 +58,33 @@ def main():
     out["pid_voice_register_fail"]=sum("VOICEOVER_AUDIO_REGISTRATION_FAILED" in l for l in ls)
     for key,code in (("pid_voice_manifest","P4_VOICE_MANIFEST_HTTP_200"),("pid_voice_wav","P4_VOICE_WAV_HTTP_200"),("pid_voice_source_hold","P4_VOICE_CURRENT_SOURCE_HOLD"),("pid_voice_verify_hold","P4_VOICE_VERIFICATION_HOLD")):
         out[key]=sum("P4_DELIVERY_STATUS" in l and "'code': '"+code+"'" in l for l in ls)
-    if not claimed:return
-    # A PID-local claim is required for each candidate, including resumed events.
+    for line in ls:
+        if not line.startswith("OWNER_FULL_TRACE 'P2_EVENT_CLAIMED' "):continue
+        try:
+            eid=ast.literal_eval(line.split(" ",2)[2]).get("event_id","")
+            if re.fullmatch("[a-f0-9]{32}",eid):claimed.add(eid)
+        except Exception:continue
+    # Count only newly committed WAVs reported by the current PID.
+    new=[]
+    seen=set()
+    for line in ls:
+        if not line.startswith("OWNER_FULL_TRACE 'VOICEOVER_STATUS' "):continue
+        try:
+            v=ast.literal_eval(line.split(" ",2)[2])
+            if v.get("code")!="VOICEOVER_WAV_COMMITTED":continue
+            if not re.fullmatch(r"media\.[a-f0-9]{64}",v.get("media_key","")) or not re.fullmatch("[a-f0-9]{64}",v.get("source_sha256","")):continue
+            if not re.fullmatch("[A-Za-z0-9_-]{1,64}",v.get("voice_id","")):continue
+            if any(type(v.get(k)) is not int for k in ("cue_number","build_ms","duration_ms","start_ms","end_ms")):continue
+            if not 0<=v["build_ms"]<=180000 or not 0<v["duration_ms"]<=120000:continue
+            key=(v["media_key"],v["source_sha256"],v["voice_id"],v["cue_number"],v["start_ms"],v["end_ms"])
+            if key in seen:continue
+            seen.add(key);new.append(v)
+        except Exception:continue
+    out["new_wav_count"]=len(new)
+    out["new_wav_build_ms"]=sum(v["build_ms"] for v in new)
+    out["new_wav_audio_ms"]=sum(v["duration_ms"] for v in new)
+    if not historical:return
+    # Match a retained claim and the same exact event on disk, not a new tap.
     hits=[]
     inbox=owner/"inbox"
     for p in inbox.glob("event-*"):
@@ -69,7 +95,7 @@ def main():
             eid=e.get("event_id","");fp=e.get("source_fingerprint","")
             # Select one matching film event, not arbitrary newest filename.
             if not re.search(r"\bcunk[ ._-]+on[ ._-]+earth\b",str(e.get("selected_video_filename","")),re.I):continue
-            if eid not in claimed or e.get("schema")!="TTV-OWNER-VIDEO-EVENT-V4" or not re.fullmatch("[a-f0-9]{32}",eid) or p.stem!="event-"+eid or not re.fullmatch("[a-f0-9]{64}",fp):continue
+            if eid not in historical or e.get("schema")!="TTV-OWNER-VIDEO-EVENT-V4" or not re.fullmatch("[a-f0-9]{32}",eid) or p.stem!="event-"+eid or not re.fullmatch("[a-f0-9]{64}",fp):continue
             if not re.fullmatch("[a-f0-9]{40}|[a-f0-9]{64}",a.get("torrent_hash","")) or type(a.get("file_index")) is not int or not isinstance(a.get("server_id"),str):continue
             if hashlib.sha256("\0".join((a["server_id"],a["torrent_hash"],str(a["file_index"]))).encode()).hexdigest()!=fp:continue
             hits.append((p,e,a))
@@ -78,9 +104,10 @@ def main():
         out["scope"]="NO_UNIQUE_MANUAL_EVENT" if not hits else "MULTIPLE_MANUAL_EVENTS"
         return
     p,e,a=hits[0];eid=e["event_id"];fp=e["source_fingerprint"];th=a["torrent_hash"];idx=a["file_index"]
-    out["scope"]="UNIQUE_RECENT_MANUAL";out["mode"]="EMBEDDED"
+    out["scope"]="UNIQUE_RECENT_MANUAL" if eid in claimed else "UNIQUE_HISTORICAL_MANUAL";out["mode"]="EMBEDDED"
     out["event"]={".json":"PENDING",".review":"REVIEW",".blocked":"BLOCKED",".done":"DONE"}[p.suffix]
     out["claims"]=sum("P2_EVENT_CLAIMED" in l and eid in l for l in ls)
+    out["history_claims"]=sum("P2_EVENT_CLAIMED" in l and eid in l for l in history)
     retry=inbox/("preprovider-retry-"+eid+".json")
     if (inbox/("claim-"+eid)).is_file() and p.suffix==".json":out["retry"]="CLAIMED"
     elif retry.is_file():
@@ -112,13 +139,13 @@ def main():
     # Bind traceback to the exact P2 event header; emit only fixed code tokens.
     if p.suffix==".blocked":
         out["block_reason"]="UNCLASSIFIED"
-        for i,line in enumerate(ls):
+        for i,line in enumerate(history):
             if not line.startswith("OWNER_FULL_TRACE 'P2_EVENT_BLOCKED' "):continue
             try:
                 ctx=ast.literal_eval(line.split(" ",2)[2])
                 if ctx.get("event_id")!=eid or ctx.get("source_fingerprint")!=fp or ctx.get("tv_session_id")!=e.get("tv_session_id"):continue
             except Exception:continue
-            for item in ls[i+1:i+121]:
+            for item in history[i+1:i+121]:
                 if item.startswith("OWNER_FULL_TRACE "):break
                 m=re.fullmatch(r"(?:[A-Za-z_][A-Za-z0-9_.]*): ((?:SMART_SEEK|AUTO_LEAN120|LEAN120|P4|VOICEOVER|V3|DUAL|AGY|OWNER_BRIDGE|BAD_SUBTITLE|TV_SUBTITLE)_[A-Z0-9_]{1,80})",item.strip())
                 if m:out["block_reason"]=m.group(1)
@@ -208,6 +235,10 @@ def main():
                 try:out["key_read"],mk=native_key()
                 except Exception:out["key_read"]="PREFS_UNAVAILABLE";mk=None
                 if mk is None:return
+                exact=[v for v in new if v["media_key"]==mk and v["source_sha256"]==src and v["voice_id"]==HA_MY_VOICE_ID]
+                out["cunk_new_wav_count"]=len(exact)
+                out["cunk_new_wav_build_ms"]=sum(v["build_ms"] for v in exact)
+                out["cunk_new_wav_audio_ms"]=sum(v["duration_ms"] for v in exact)
                 rev=SubtitleRevision(len(cues),src,mk,"srt",len(cues),agg.indexed_count,
                     cues[-1].end_ms,agg.sha256,agg.payload,coverage="embedded_index",
                     embedded_ordinals=agg.ordinals,embedded_voice_runs=agg.voice_runs)
@@ -217,22 +248,23 @@ def main():
                     near=[u for u in units if u.start_ms<hi and u.end_ms>lo]
                     out["voice_near"]=len(near)
                     out["voice_end_ms"]=max((u.end_ms for u in units),default=0)
-                    ready=[];bad=0;missing=[];build=[];dur=[];inflight=0
+                    ready=[];bad=0;missing=[];build=[];dur=[];inflight=0;verified=0
                     # Verify WAV hashes only for bounded near-boundary sample
                     # and preceding units; count later receipt pairs as presence.
                     for u in units:
                         try:
                             wav,rec,marker=store._paths(u)
                             if marker.is_file() and not marker.is_symlink():inflight+=1
-                            receipt=store.read(u) if u.start_ms<hi else None
+                            receipt=store.read(u) if label=="b" or u.start_ms<hi else None
                             if receipt is not None:
+                                verified+=1
                                 # WAV's inode is the synthesis temp file; creation
                                 # to committed JSON mtime is only an approximation.
                                 birth=getattr(wav.stat(),"st_birthtime",None)
                                 dt=(rec.stat().st_mtime-birth) if birth is not None else -1
-                                if 0<dt<=180:
+                                if u.start_ms<hi and 0<dt<=180:
                                     build.append(round(dt*1000));dur.append(receipt.duration_ms)
-                            if u.start_ms>=hi:
+                            if label!="b" and u.start_ms>=hi:
                                 wav,rec,_=store._paths(u)
                                 exists=wav.is_file() and rec.is_file() and not wav.is_symlink() and not rec.is_symlink()
                             else:exists=receipt is not None
@@ -250,6 +282,13 @@ def main():
                     out["voice_"+label+"_audio_ms"]=sum(dur)
                     prefix=[]
                     ready_keys={u.tts_key for u in ready}
+                    if label=="b":
+                        out["voice_b_total"]=len(units)
+                        out["voice_b_verified"]=verified
+                        for sec in (60,120):
+                            window=[u for u in units if u.end_ms>99000 and u.start_ms<99000+sec*1000]
+                            out["voice_b_"+str(sec)+"_total"]=len(window)
+                            out["voice_b_"+str(sec)+"_ready"]=sum(u.tts_key in ready_keys for u in window)
                     for u in units:
                         if u.tts_key not in ready_keys:break
                         prefix.append(u.end_ms)
@@ -257,33 +296,9 @@ def main():
             out["trace_read_ok"]=1
         except Exception:
             out["trace_read_ok"]=0
-    policy=read(owner/"p3-p4-policy.json",32768)
-    port=policy.get("torrserver_port")
-    if type(port) is not int or not 1024<=port<=65535 or policy.get("profile_id")!=a["server_id"]:return
-    base="http://127.0.0.1:"+str(port)
-    doc=request(base,"/torrents",{"action":"get","hash":th},8388608)
-    fs=doc.get("file_stats");total=doc.get("torrent_size")
-    if doc.get("hash")!=th or not isinstance(fs,list) or not 0<len(fs)<=4096 or type(total) is not int:return
-    rows=[f for f in fs if f.get("id")==idx]
-    if len(rows)!=1:return
-    f=rows[0];size=f.get("length");path=f.get("path")
-    if not isinstance(path,str) or path.rsplit("/",1)[-1]!=e["selected_video_filename"] or type(size) is not int or not 0<size<=total:return
-    if any(type(x.get("length")) is not int or x["length"]<0 for x in fs) or sum(x["length"] for x in fs)!=total or set(x["id"] for x in fs)!=set(range(1,len(fs)+1)):return
-    out["layout"]="SINGLE" if len(fs)==1 else "MULTI"
-    cache=request(base,"/cache",{"action":"get","hash":th},8388608)
-    piece=cache.get("PiecesLength");count=cache.get("PiecesCount");pieces=cache.get("Pieces")
-    if str(cache.get("Hash","")).lower()!=th or type(piece) is not int or not 0<piece<=67108864 or type(count) is not int or count!=(total+piece-1)//piece or not isinstance(pieces,dict):return
-    if cache.get("Torrent",{}).get("hash")!=th or cache["Torrent"].get("torrent_size")!=total:return
-    out["cache"]="METADATA_OK";out["pieces"]=count
-    out["complete"]=sum(isinstance(x,dict) and x.get("Completed") is True for x in pieces.values())
-    def warm(lo,hi):
-        first=lo//piece;last=min(total-1,total-size+hi+1048575)//piece
-        if last-first+1>len(pieces):return "COLD"
-        return "WARM" if all(isinstance(pieces.get(str(i)),dict) and pieces[str(i)].get("Id")==i and pieces[str(i)].get("Completed") is True for i in range(first,last+1)) else "COLD"
-    out["header"]=warm(0,min(size-1,262143))
-    out["tail"]=warm(max(0,(size-1)//262144*262144),size-1)
+
 try:main()
-except Exception:out["scope"]="PARTIAL_READ" if out["scope"]=="UNIQUE_RECENT_MANUAL" else "READ_ERROR"
+except Exception:out["scope"]="PARTIAL_READ" if out["scope"] in ("UNIQUE_RECENT_MANUAL","UNIQUE_HISTORICAL_MANUAL") else "READ_ERROR"
 emit()
 '@
 $lines=@(& py -3 -I -B -c $py 2>$null)

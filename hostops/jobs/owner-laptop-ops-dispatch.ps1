@@ -1069,7 +1069,7 @@ for ($i=0; $i -lt $waitSeconds; $i++) {
         $v=Get-Content -LiteralPath $file -Raw|ConvertFrom-Json
         if($v.nonce -cne $nonce){throw 'EMBEDDED_READ_NONCE'}
         $enums=@{
-          scope=@('UNVERIFIED','NO_UNIQUE_MANUAL_EVENT','MULTIPLE_MANUAL_EVENTS','UNIQUE_RECENT_MANUAL','PARTIAL_READ','READ_ERROR')
+          scope=@('UNVERIFIED','NO_UNIQUE_MANUAL_EVENT','MULTIPLE_MANUAL_EVENTS','UNIQUE_RECENT_MANUAL','UNIQUE_HISTORICAL_MANUAL','PARTIAL_READ','READ_ERROR')
           event=@('NONE','PENDING','REVIEW','BLOCKED','DONE');retry=@('NONE','EMBEDDED','PREPROVIDER','CLAIMED')
           mode=@('NONE','EMBEDDED','AUTO_OR_OTHER')
           p4=@('NONE','OTHER','ACTIVATE_OK','P4_ASSUMED_SOURCE_MISSING','P3_READY_NO_CURRENT_ACCEPTED_SOURCE','P4_PROGRESSIVE_FEED_BIND_FAILED','P4_ROLLING_CURRENT_TV_UNAVAILABLE','P4_ROLLING_TV_SESSION_CHANGED','P3_READY_CURRENT_MEDIA_OR_CONSENT_CHANGED','UNCLASSIFIED')
@@ -1087,7 +1087,7 @@ for ($i=0; $i -lt $waitSeconds; $i++) {
         Write-Output ('EMBEDDED_KEY_READ='+$v.key_read)
         Write-Output ('EMBEDDED_BLOCK_TYPE='+$v.block_type)
         Write-Output ('EMBEDDED_BLOCK_SITE='+$v.block_site)
-        foreach($k in @('en','index','segments','vi_committed','pieces','complete','claims','dispatches','search_markers','event_steps','event_en','event_vi','pid_p4_activate','pid_p4_200','pid_p4_204','en_near','vi_near','index_near','en_end_ms','vi_end_ms','voice_near','voice_end_ms','voice_a_ready','voice_b_ready','voice_a_near','voice_b_near','voice_a_bad','voice_b_bad','voice_a_end_ms','voice_b_end_ms','voice_a_missing_ms','voice_b_missing_ms','pid_voice_fail','pid_voice_partial','pid_voice_yield','pid_voice_register_fail','trace_read_ok','pid_voice_manifest','pid_voice_wav','pid_voice_source_hold','pid_voice_verify_hold','voice_a_sample','voice_b_sample','voice_a_build_ms','voice_b_build_ms','voice_a_audio_ms','voice_b_audio_ms','voice_a_inflight','voice_b_inflight','voice_a_prefix_ms','voice_b_prefix_ms')){
+        foreach($k in @('en','index','segments','vi_committed','pieces','complete','claims','dispatches','search_markers','event_steps','event_en','event_vi','pid_p4_activate','pid_p4_200','pid_p4_204','en_near','vi_near','index_near','en_end_ms','vi_end_ms','voice_near','voice_end_ms','voice_a_ready','voice_b_ready','voice_a_near','voice_b_near','voice_a_bad','voice_b_bad','voice_a_end_ms','voice_b_end_ms','voice_a_missing_ms','voice_b_missing_ms','pid_voice_fail','pid_voice_partial','pid_voice_yield','pid_voice_register_fail','trace_read_ok','pid_voice_manifest','pid_voice_wav','pid_voice_source_hold','pid_voice_verify_hold','voice_a_sample','voice_b_sample','voice_a_build_ms','voice_b_build_ms','voice_a_audio_ms','voice_b_audio_ms','voice_a_inflight','voice_b_inflight','voice_a_prefix_ms','voice_b_prefix_ms','history_claims','voice_b_total','voice_b_verified','voice_b_60_ready','voice_b_60_total','voice_b_120_ready','voice_b_120_total','new_wav_count','new_wav_build_ms','new_wav_audio_ms','cunk_new_wav_count','cunk_new_wav_build_ms','cunk_new_wav_audio_ms')){
           if($v.$k -isnot [ValueType] -or [long]$v.$k -lt -1 -or [long]$v.$k -gt 10000000){throw 'EMBEDDED_READ_COUNT'}
           Write-Output ('EMBEDDED_'+$k.ToUpperInvariant()+'='+[long]$v.$k)
         }
