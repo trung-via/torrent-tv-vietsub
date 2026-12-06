@@ -58,13 +58,17 @@ internal class P4VoiceoverAudioTrack {
         /** Reuse the active AudioTrack; never cut/requeue the waveform. */
         internal fun start(speed: Float, positionMs: Long, deadlineMs: Long?) {
             startedAtMs = positionMs
-            val first = if (deadlineMs == null) speed else
+            val ordinary = deadlineMs?.let {
+                P4VoiceoverTimeline.adaptiveRate(offer.durationMs, positionMs, it)
+            } ?: 1.0f
+            // A dense-cluster rate must not be undone by a per-phrase slowdown.
+            val first = if (deadlineMs == null || speed > ordinary) speed else
                 P4VoiceoverTimeline.firstPhraseRate(offer.durationMs,
                     positionMs, deadlineMs, quiet)
-            if (applyRate(first) && first > speed && quiet != null) {
-                phraseDeadline = deadlineMs
-            } else if (first > speed && appliedSpeed == 1.0f) {
-                applyRate(speed)
+            if (applyRate(first)) {
+                if (first > speed && quiet != null) phraseDeadline = deadlineMs
+            } else if (appliedSpeed == 1.0f) {
+                applyRate(if (speed > 1.25f) 1.25f else speed)
             }
             play()
             if (deadlineMs != null &&
@@ -181,7 +185,7 @@ internal class P4VoiceoverAudioTrack {
     }
 
     /** Called on the OMP Activity clock, not the TTS/network worker clock. */
-    internal fun tick(positionMs: Long, playing: Boolean, buffering: Boolean): Boolean {
+    internal fun tick(positionMs: Long, playing: Boolean, buffering: Boolean, epochMs: Long): Boolean {
         val nowPlaying = playing && !buffering
         val resuming = nowPlaying && !wasPlaying
         wasPlaying = nowPlaying
@@ -208,7 +212,8 @@ internal class P4VoiceoverAudioTrack {
         while (pending.isNotEmpty()) {
             val first = pending.firstEntry()
             val cue = first.value.offer
-            if (!P4VoiceoverTimeline.canStart(cue.startMs, cue.endMs, positionMs)) {
+            if (!P4VoiceoverTimeline.canContinue(cue.startMs, cue.endMs, positionMs, epochMs)) {
+                Log.w("TorrentTV-Vietsub", "P4_VOICE_CONTINUITY_EXPIRED_OR_PRE_EPOCH")
                 pending.pollFirstEntry().value.close()
                 queuedKeys.remove(cue.ttsKey)
                 continue
@@ -227,8 +232,12 @@ internal class P4VoiceoverAudioTrack {
                     val ready = pending.pollFirstEntry().value
                     try {
                         val speed = if (window == null) 1.0f else
-                            P4VoiceoverTimeline.adaptiveRate(cue.durationMs,
-                                positionMs, window.deadlineMs)
+                            P4VoiceoverTimeline.continuousRate(
+                                P4VoiceoverTimeline.SpeechSpan(cue.startMs, cue.endMs, cue.durationMs),
+                                positionMs, window.deadlineMs,
+                                pending.values.map { it.offer }.filter {
+                                    P4VoiceoverTimeline.canContinue(it.startMs, it.endMs, positionMs, epochMs)
+                                }.map { P4VoiceoverTimeline.SpeechSpan(it.startMs, it.endMs, it.durationMs) })
                         ready.start(speed, positionMs, window?.deadlineMs)
                         previousEndMs = cue.endMs
                         active = ready

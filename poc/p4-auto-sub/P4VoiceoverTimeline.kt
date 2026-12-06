@@ -21,6 +21,40 @@ internal object P4VoiceoverTimeline {
     fun canStart(startMs: Long, endMs: Long, positionMs: Long): Boolean =
         endMs > positionMs && positionMs - startMs <= 1_000L
 
+    // Only a continuous playback epoch may carry overdue dialogue forward.
+    // A seek, voice switch, offset change or resume restores strict admission.
+    const val CONTINUOUS_LATE_MS = 6_000L
+    const val DENSE_MAX_RATE = 1.5f
+
+    fun canContinue(startMs: Long, endMs: Long, positionMs: Long, epochMs: Long): Boolean =
+        canStart(startMs, endMs, epochMs) && positionMs - startMs <= CONTINUOUS_LATE_MS
+
+    // Existing authenticated manifest filter: never request pre-epoch history,
+    // but keep a bounded continuous backlog visible on the Owner.
+    fun manifestPosition(positionMs: Long, epochMs: Long): Long =
+        maxOf(0L, epochMs, positionMs - CONTINUOUS_LATE_MS)
+
+    data class SpeechSpan(val startMs: Long, val endMs: Long, val durationMs: Int)
+
+    /** Use already prepared adjacent WAVs to anticipate a dense conversation.
+     * A distant scene cannot accelerate this one. Retain natural rate when it fits. */
+    fun continuousRate(current: SpeechSpan, positionMs: Long, deadlineMs: Long,
+                       upcoming: List<SpeechSpan>): Float {
+        var needed = current.durationMs.toDouble() / (deadlineMs - positionMs).coerceAtLeast(1L)
+        var total = current.durationMs.toLong()
+        var end = current.endMs
+        for (next in upcoming) {
+            if (next.startMs - end > 500L) break
+            total += next.durationMs
+            end = maxOf(end, next.endMs)
+            needed = maxOf(needed, total.toDouble() /
+                (end + 150L - positionMs).coerceAtLeast(1L))
+        }
+        return if (needed <= 1.0) 1.0f
+        else maxOf(adaptiveRate(current.durationMs, positionMs, deadlineMs),
+            needed.coerceIn(1.0, DENSE_MAX_RATE.toDouble()).toFloat())
+    }
+
     fun staleOnResume(startMs: Long, endMs: Long, startedAtMs: Long,
                       positionMs: Long): Boolean =
         endMs <= positionMs &&
