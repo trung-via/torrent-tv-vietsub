@@ -157,24 +157,71 @@ try:
     out['fault_site']='CLI_'+c+'_STDOUT'+str(has('agy-stdout.jsonl'))+'_STDERR'+str(has('agy-stderr.txt'))+'_BIN'+str(has('download.bin'))+'_EVID'+str(has('evidence.json'))+'_VER'+str(has('verified.json'))+'_PEND'+str(int((job.parent/'browser.pending').is_file()))
 
 
-    # Latest blocked event: distinguish current exception from original terminal.
-    if not 0<=time.time()-ep.stat().st_mtime<=900:
-        out['reason']='LATEST_EVENT_NOT_FRESH'; finish(); sys.exit(0)
-    codes=('AGY_EN_NATIVE_PRIOR_ATTEMPT_REVIEW_REQUIRED','AGY_EN_NATIVE_BROWSER_BUSY_OR_UNKNOWN','AGY_EN_NATIVE_RESULT_UNKNOWN','AGY_EN_NATIVE_ACCESS_BLOCKED_RESULT_UNKNOWN','AGY_EN_NATIVE_PRE_PROVIDER_BLOCKED')
-    body='\n'.join(current[blocks[-1]:blocks[-1]+101])
-    matches=[v for v in codes if re.search(r'\b'+v+r'\b',body)]
-    prior_status=out['reason']
-    started=job/'provider.started.json'
-    start_epoch=None
-    if started.is_file() and not started.is_symlink():
-        start_epoch=json.loads(started.read_text('utf-8-sig')).get('started')
-    before= isinstance(start_epoch,(int,float)) and start_epoch<ep.stat().st_mtime-30
-    same=False
+
+    if ev_id!='d61bd6fba777499e3c16c6755d3a74c6':
+        out['reason']='LATEST_EVENT_NOT_USER_EVENT'; finish(); sys.exit(0)
+    # Inspect exact installed predicate without mutating a file or running AGY.
+    sys.path[:0]=[str(app/'poc'/x) for x in ('p2-aisub','p2-sub-discovery','p3-vietsub-trigger','p2-source')]
+    import agy_v13_native_producer as native
+    import sqlite3
+    from contextlib import closing
+    profile=root.parent/'NativeBrowserTest/CDP9555Profile'
     pending=job.parent/'browser.pending'
-    if pending.is_file() and not pending.is_symlink() and pending.stat().st_size<=128:
-        same=pending.read_text('utf-8').strip()==job.name
-    out['reason']=matches[0] if len(matches)==1 else 'LATEST_EXCEPTION_UNCLASSIFIED'
-    out['fault_site']='RIP_NEW_BLOCK_AGE'+str(int(time.time()-ep.stat().st_mtime))+'_OLD_CALL'+str(int(before))+'_SAME_CLAIM'+str(int(same))+'_TERM_'+('UNKNOWN' if prior_status=='RESULT_UNKNOWN_REVIEW_REQUIRED' else 'OTHER')
+    same=pending.is_file() and not pending.is_symlink() and pending.read_text('utf-8').strip()==job.name
+    out['exception_code']='AGY_EN_NATIVE_PRIOR_ATTEMPT_REVIEW_REQUIRED'
+    if not same:
+        out['reason']='CLAIM_NOT_BOUND'; finish(); sys.exit(0)
+    # Match the product predicate step by step. Count history and files separately.
+    q=native._json(job/'terminal.json',4096)
+    timing=native._json(job/'cli-timing.json',4096)
+    wall=native._json(job/'provider.started.json',4096).get('started')
+    if q.get('status')!='RESULT_UNKNOWN_REVIEW_REQUIRED' or q.get('reason')!='AGY_EN_NATIVE_DOWNLOAD_UNVERIFIED':
+        out['reason']='TERMINAL_MISMATCH'; finish(); sys.exit(0)
+    if any((job/n).exists() or (job/n).is_symlink() for n in ('download.bin','evidence.json','verified.json')):
+        out['reason']='JOB_ARTIFACT_PRESENT'; finish(); sys.exit(0)
+    if timing.get('schema')!='TTV-CLI-PHASE-TIMING-V1' or type(timing.get('cli_ms')) is not int or timing['cli_ms']<0 or type(wall) not in (int,float) or not 0<wall<=time.time():
+        out['reason']='TIMING_INVALID'; finish(); sys.exit(0)
+    try:dest=native._download_destination(profile)
+    except Exception:
+        out['reason']='DOWNLOAD_DEST_INVALID'; finish(); sys.exit(0)
+    from urllib.request import build_opener,ProxyHandler
+    from urllib.parse import urlsplit
+    cdp='UNKNOWN'; tabcount=-1
+    try:
+        op=build_opener(ProxyHandler({}))
+        with op.open('http://127.0.0.1:9555/json/list',timeout=3) as f:
+            tabs=[v for v in json.loads(f.read(65536)) if v.get('type')=='page']
+        tabcount=len(tabs)
+        cdp='PROVIDER' if tabcount==1 and urlsplit(tabs[0].get('url','')).hostname in native.SITE else 'OTHER'
+    except Exception:cdp='OFFLINE'
+    cutoff=int((wall+11644473600)*1000000)
+    hist=profile/'Default/History'
+    h='OK'; active=-1; done=-1; interrupted=-1; later=-1; same_dest=-1; refs=-1; total=-1
+    try:
+        with closing(sqlite3.connect(hist.resolve().as_uri()+'?mode=ro',uri=True,timeout=3)) as con:
+            rows=con.execute('select id,state,start_time,received_bytes,target_path from downloads order by id limit 10001').fetchall()
+            total=len(rows)
+            active=sum(row[1] not in (1,2,3) for row in rows)
+            recent=[row for row in rows if row[2]>=cutoff]
+            done=sum(row[1]==1 for row in recent)
+            interrupted=sum(row[1] in (2,3) for row in recent)
+            same_dest=sum(row[1]==1 and Path(row[4]).parent.resolve()==dest.resolve() for row in recent)
+            refs=sum(row[1]==1 and bool(native._download_refs(x[0] for x in con.execute('select url from downloads_url_chains where id=? order by chain_index',(row[0],)))) for row in recent)
+    except Exception:h='ERR'
+    fs=list(dest.iterdir())
+    partial=sum(p.suffix.lower() in ('.crdownload','.part','.tmp','.download') for p in fs)
+    links=sum(p.is_symlink() for p in fs)
+    late=sum(p.is_file() and p.suffix.lower() in ('.srt','.zip') and p.stat().st_mtime>=wall-1 for p in fs)
+    id_ok=False
+    try:id_ok=native._browser_identity() is not None
+    except Exception:pass
+    before=native._download_observation(profile,dest)
+    out['reason']='OBSERVATION_UNAVAILABLE' if before is None else 'COMPLETED_HISTORY_PRESENT' if done>0 else 'LATE_FILE_PRESENT' if late else 'PREDICATE_STABLE_CHECK'
+    if before is not None and done==0 and late==0:
+        time.sleep(2)
+        out['reason']='NOW_IDLE' if native._download_observation(profile,dest)==before else 'OBSERVATION_CHANGED'
+    def count(n):return str(n) if n>=0 else 'U'
+    out['fault_site']=('CDP_'+cdp+'_T'+count(tabcount)+'_ID'+str(int(id_ok))+'_H'+h+'_A'+count(active)+'_D'+count(done)+'_I'+count(interrupted)+'_SD'+count(same_dest)+'_R'+count(refs)+'_P'+count(partial)+'_L'+count(late)+'_S'+count(links))[:79].rstrip('_')
 
 except Exception:
     out['scope']='LOCAL_READ_ERROR'
