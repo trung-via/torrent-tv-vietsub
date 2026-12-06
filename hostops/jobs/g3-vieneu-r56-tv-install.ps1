@@ -4,12 +4,12 @@ $PSNativeCommandUseErrorActionPreference=$false
 Set-StrictMode -Version Latest
 if($env:GITHUB_REPOSITORY -cne 'trung-via/torrent-tv-vietsub' -or $env:RUNNER_NAME -cne 'torrent-tv-vietsub-win' -or $env:RUNNER_OS -cne 'Windows'){throw 'G3_RUNNER_MISMATCH'}
 $cache=Join-Path $env:RUNNER_WORKSPACE '_omp-fast-cache'
-$candidate='e0b41f239752f1f70fb41b084b890c560cdf1cd8'
-$sha='b6c0b2ef68d08c612365c6d92aff4c7764df87ec8f1f15c9d20ce87200a066dd'
+$candidate='edbd4fbcfa7895711619c3fb4dc22a6a3e1b94a3'
+$sha='0a6213ad35fd38f87b1e703ab7c58dc0a2aa020c763b5ef72de1b22c17b19fd8'
 $stage=Join-Path $cache ('omp-upgrade-staged\'+$candidate)
 $apk=Join-Path $stage 'app-armeabi-v7a-sideload-debug.apk'
 $meta=Get-Content -LiteralPath (Join-Path $stage 'stage-receipt.txt')
-foreach($line in @('schema=TTV-FLOW3-DUAL-APK-STAGE-V1',('app_commit='+$candidate),'baseline_commit=a6bd7882054b2d942809502c34c25c5b9c682cd1','omp_commit=92e3122880b9b7c0dd16224e001a03e837996393','submodule_commit=54ad1a13a398edfe324be1d4956424272df90d00','variant=app-armeabi-v7a-sideload-debug.apk',('sha256='+$sha),'run_id=47609792928','device_installed=no')){
+foreach($line in @('schema=TTV-FLOW3-DUAL-APK-STAGE-V1',('app_commit='+$candidate),'baseline_commit=a6bd7882054b2d942809502c34c25c5b9c682cd1','omp_commit=92e3122880b9b7c0dd16224e001a03e837996393','submodule_commit=54ad1a13a398edfe324be1d4956424272df90d00','variant=app-armeabi-v7a-sideload-debug.apk',('sha256='+$sha),'run_id=47642370170','device_installed=no')){
     if($meta -cnotcontains $line){throw 'G3_STAGE_RECEIPT_DRIFT'}
 }
 if((Get-FileHash -LiteralPath $apk -Algorithm SHA256).Hash.ToLowerInvariant() -cne $sha){throw 'G3_STAGED_APK_DRIFT'}
@@ -18,11 +18,11 @@ Write-Output 'G3_STAGED_APK_SHA256_PASS'
 $spool=Join-Path $env:ProgramData 'TorrentTVVietsub\LaptopHostOps'
 $req=Get-Content -LiteralPath (Join-Path $spool 'Requests\request.json') -Raw|ConvertFrom-Json
 $rr=Get-Content -LiteralPath (Join-Path $spool 'Receipts\receipt.json') -Raw|ConvertFrom-Json
-if($req.source_commit -cne '68dc4ddf5e65a3640cde0ee0e25a7d3a665a31ff' -or $rr.source_commit -cne '68dc4ddf5e65a3640cde0ee0e25a7d3a665a31ff' -or $rr.operation -cne 'owner-g1-rca-install' -or $rr.result -cne 'SUCCESS' -or $rr.nonce -cne $req.nonce){throw 'G3_OWNER_RECEIPT_DRIFT'}
+if($req.source_commit -cne 'cede15a6e095d51110468dab0eb9645082d8d25a' -or $rr.source_commit -cne 'cede15a6e095d51110468dab0eb9645082d8d25a' -or $rr.operation -cne 'owner-g1-rca-install' -or $rr.result -cne 'SUCCESS' -or $rr.nonce -cne $req.nonce){throw 'G3_OWNER_RECEIPT_DRIFT'}
 $v=Get-Content -LiteralPath (Join-Path $spool ('Receipts\g1-rca-install-'+$req.nonce+'.json')) -Raw|ConvertFrom-Json
-if($v.schema -cne 'TTV-G1-RCA-OWNER-INSTALL-V1' -or $v.nonce -cne $req.nonce -or $v.source -cne 'e0b41f239752f1f70fb41b084b890c560cdf1cd8' -or $v.result -cne 'INSTALLED_OWNER_READY' -or [int]$v.count -ne 2 -or $v.phase -cne 'START' -or [long]$v.new_pid -le 0 -or [long]$v.new_pid -eq [long]$v.old_pid){throw 'G3_OWNER_NOT_READY'}
+if($v.schema -cne 'TTV-G1-RCA-OWNER-INSTALL-V1' -or $v.nonce -cne $req.nonce -or $v.source -cne 'edbd4fbcfa7895711619c3fb4dc22a6a3e1b94a3' -or $v.result -cne 'INSTALLED_OWNER_READY' -or [int]$v.count -ne 7 -or $v.profile_sha256 -cne 'ba9a7cb73da8482cb6470aaafaf1d41a2d5fa61a3b1b918ce37a6ec646700c73' -or $v.phase -cne 'START' -or [long]$v.new_pid -le 0 -or [long]$v.new_pid -eq [long]$v.old_pid){throw 'G3_OWNER_NOT_READY'}
 if([string](Get-ScheduledTask -TaskName 'TorrentTV-Vietsub-OwnerAgent' -TaskPath '\').State -cne 'Running'){throw 'G3_OWNER_TASK_NOT_RUNNING'}
-Write-Output 'AVD06_OWNER_RECEIPT_PASS_MODULES_2_OF_2_PID_CHANGED_NO_REPLAY'
+Write-Output 'AVD07_OWNER_RECEIPT_PASS_MODULES_7_OF_7_PROFILE_VERIFIED_PID_CHANGED_NO_REPLAY'
 $nonce=$req.nonce
         $adb='C:\TOOL\Android-SDK\platform-tools\adb.exe'
         $devices=@(& $adb devices 2>$null)
@@ -43,13 +43,13 @@ $nonce=$req.nonce
         if($LASTEXITCODE -ne 0 -or $currentHash -notmatch '^([a-fA-F0-9]{64})\s'){throw 'G3_TV_READBACK_HASH'}
         $currentSha=$Matches[1].ToLowerInvariant()
         if($currentSha -ceq $sha){Write-Output 'G3_TV_ALREADY_INSTALLED_HASH_PASS';return}
-        if($playing){Write-Output 'AVD06_HUMAN_AUTHORIZED_CLOSE_AFTER_PREFLIGHT'}
+        if($playing){Write-Output 'G3_TV_HOLD_ACTIVE_PLAYBACK';return}
         # Retain actual old base APK privately for rollback, no device writes.
         $rollback=Join-Path $cache ('g3-vieneu-rollback\'+$nonce)
         if(Test-Path -LiteralPath (Join-Path $rollback 'install-intent.json')){throw 'G3_PRIOR_INSTALL_RECONCILE'}
         $old=Join-Path $rollback 'previous-base.apk'
         # One new rollback backup for this exact deployment; reuse only if hash matches.
-        if($currentSha -cne '8f4c5ddf6a042b2b9b43ce9cf65e72a4f4130d481fc596eebdd35ae51bfca2a8'){throw 'AVD_INSTALLED_BASELINE_DRIFT'}
+        if($currentSha -cne 'b6c0b2ef68d08c612365c6d92aff4c7764df87ec8f1f15c9d20ce87200a066dd'){throw 'AVD_INSTALLED_BASELINE_DRIFT'}
         if(!(Test-Path -LiteralPath $old -PathType Leaf)){
             New-Item -ItemType Directory -Path $rollback -Force|Out-Null
             & $adb -s $serial pull $remote $old 2>$null|Out-Null
@@ -81,14 +81,6 @@ $nonce=$req.nonce
 if($newver -lt $oldver){Write-Output 'G3_TV_HOLD_VERSION_DOWNGRADE';return}
 Write-Output 'G3_TV_PREFLIGHT_PASS_ARM32_SIGNATURE_VALID_VERSION_ROLLBACK'
 # Android PackageManager enforces signer compatibility on install -r; no uninstall or downgrade bypass.
-# One-shot Human authorization to close this exact package for this APK only.
-# All staged/Owner/device/rollback/signature checks have passed; no app data clear.
-& $adb -s $serial shell am force-stop $pkg 2>$null | Out-Null
-if($LASTEXITCODE -ne 0){throw 'AVD06_TV_CLOSE_FAILED'}
-Start-Sleep -Milliseconds 700
-$remaining=((& $adb -s $serial shell pidof $pkg 2>$null)|Out-String).Trim()
-if($remaining){throw 'AVD06_TV_CLOSE_PROCESS_REMAINS'}
-Write-Output 'AVD06_TV_APP_CLOSED_HUMAN_AUTHORIZED'
 # Recheck playback and base hash immediately before a single in-place replacement.
 $act=((& $adb -s $serial shell dumpsys activity activities 2>$null)|Out-String)
 if($LASTEXITCODE -ne 0){throw 'G3_TV_ACTIVITY_RECHECK'}
