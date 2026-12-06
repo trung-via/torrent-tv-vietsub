@@ -188,14 +188,15 @@ class DualSubtitleCatalog:
         return load_capture(self.root, fingerprint, selected.length)
 
     def capture_embedded(self, media, fingerprint, selected, reader, *, manual_embedded=False):
-        """One warm-only step through the existing Owner's configured reader."""
+        """One bounded step through the existing Owner; manual intent permits demand reads."""
         from owner_torrserver_embedded_en import OwnerTorrServerEmbeddedEnglishReader
         from owner_embedded_smart_seek import EmbeddedCapture
         self._verify_embedded_selection(media, fingerprint, selected,
                                         manual_embedded=manual_embedded)
         if not isinstance(reader, OwnerTorrServerEmbeddedEnglishReader):
             raise SubtitleApiError("DUAL_EMBEDDED_READER_INVALID")
-        saved = reader.extract_warm(media, selected=selected, private_root=self.root)
+        saved = reader.extract_warm(media, selected=selected, private_root=self.root,
+                                    direct_ranges=manual_embedded)
         durable = self.read_embedded(media, fingerprint, selected,
                                      manual_embedded=manual_embedded)
         if (not isinstance(saved, EmbeddedCapture) or durable is None

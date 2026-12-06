@@ -1,4 +1,4 @@
-"""Bounded, source-agnostic warm MKV subtitle reader.
+"""Bounded, source-agnostic MKV subtitle reader (warm or explicit direct).
 Port of EF-R03I Smart Seek (d4a52b20); no service, worker or provider.
 The caller supplies the verified selected file, not a title search.
 The Cues index is a partial coverage map, never proof of full-film subtitles.
@@ -151,7 +151,7 @@ def selected_file_layout(doc, torrent_hash, file_index, path, size):
 
 class WarmRangeReader:
     def __init__(self, *, size, torrent_hash, source_fingerprint, cache_fetch, range_fetch,
-                 torrent_size=None, stream_buffer=0):
+                 torrent_size=None, stream_buffer=0, direct_ranges=False):
         if (type(size) is not int or size <= 0 or not isinstance(torrent_hash, str)
                 or not _HASH.fullmatch(torrent_hash) or not isinstance(source_fingerprint, str)
                 or not re.fullmatch(r"[0-9a-f]{64}", source_fingerprint)):
@@ -164,6 +164,7 @@ class WarmRangeReader:
         self.torrent_size = total
         self.max_offset = total - size
         self.stream_buffer = stream_buffer
+        self.direct_ranges = direct_ranges
         self.hash = torrent_hash
         self.source_fingerprint = source_fingerprint
         self._cache_fetch = cache_fetch
@@ -226,10 +227,10 @@ class WarmRangeReader:
                 length = hi - lo + 1
                 if self.bytes + length > MAX_PAYLOAD or self.requests >= 300:
                     raise SmartSeekUnavailable("SMART_SEEK_READ_BUDGET")
-                # Fresh snapshot before EVERY new request. No atomic piece pin
-                # is exposed by this API: eviction can race the HTTP request.
+                # Keep identity/layout validation in both modes. Only explicit
+                # manual Embedded intent may demand a cold selected-file range.
                 self.refresh()
-                if not self.warm(lo, hi):
+                if not self.direct_ranges and not self.warm(lo, hi):
                     raise SmartSeekUnavailable("SMART_SEEK_WAIT_CACHE")
                 self.requests += 1
                 # Charge attempted bytes even if the server times out.
@@ -237,10 +238,11 @@ class WarmRangeReader:
                 raw = self._range_fetch(lo, hi)
                 if not isinstance(raw, bytes) or len(raw) != length:
                     raise SmartSeekUnavailable("SMART_SEEK_RANGE_SHORT")
-                # The API cannot pin pieces atomically. Reject the observed
-                # eviction race before admitting bytes into a local window.
+                # Warm-only callers still reject observed eviction. Direct
+                # callers admit only the exact, complete HTTP range after
+                # revalidating identity; cache residency is not a prerequisite.
                 self.refresh()
-                if not self.warm(lo, hi):
+                if not self.direct_ranges and not self.warm(lo, hi):
                     raise SmartSeekUnavailable("SMART_SEEK_WAIT_CACHE")
                 self.windows[lo] = raw
             n = min(count, hi - at + 1)
@@ -604,6 +606,11 @@ def capture(reader, *, prior=None, max_new=120):
     for ordinal, (_, co, rel) in enumerate(index.points):
         if ordinal in found:
             continue
+        if reader.direct_ranges:
+            # The cache envelope cannot exclude a selected-file Cues point.
+            # The same bounded reader will fetch only its required windows.
+            ready.append(ordinal)
+            continue
         at = index.segment + co
         if (aligned_warm(at, min(reader.size - 1, at + WINDOW - 1)) and
                 aligned_warm(at + 5 + rel, min(reader.size - 1, at + 12 + rel + WINDOW - 1))):
@@ -830,7 +837,8 @@ def translate_segments(root, saved, worker, *, on_aggregate=None):
     return aggregate_segments(root, saved, worker)
 
 
-def selected_capture(config, media, selected, *, private_root=None, prior=None):
+def selected_capture(config, media, selected, *, private_root=None, prior=None,
+                     direct_ranges=False):
     """Entry seam for Owner: caller already authenticated the selected film.
     No global state, no title enumeration, no /ffp or FFmpeg.
     """
@@ -870,6 +878,7 @@ def selected_capture(config, media, selected, *, private_root=None, prior=None):
 
     rd = WarmRangeReader(size=selected.length, torrent_hash=h, torrent_size=total,
                          stream_buffer=STREAM_BUFFER, source_fingerprint=fingerprint,
+                         direct_ranges=direct_ranges,
                          cache_fetch=current_cache,
                          range_fetch=lambda lo, hi: _range(base, h, selected.id, selected.length, lo, hi))
     saved = capture(rd, prior=prior)

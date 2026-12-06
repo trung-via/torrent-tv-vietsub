@@ -303,12 +303,17 @@ class AutomaticVietsubFlow:
                 media, fingerprint, selected, self.torrent_embedded_en,
                 manual_embedded=manual_embedded)
         except SmartSeekUnavailable as exc:
+            # Retain the existing retry/consumer state, but expose the exact
+            # typed reason (no media identity, subtitle text or URL in logs).
+            self.emit("AUTO_EMBEDDED_CAPTURE_REASON=" + exc.code)
             if exc.code not in ("SMART_SEEK_WAIT_CACHE", "SMART_SEEK_TIME_BUDGET",
                                 "SMART_SEEK_READ_BUDGET", "SMART_SEEK_METADATA_UNAVAILABLE",
                                 "SMART_SEEK_RANGE_UNAVAILABLE", "SMART_SEEK_RANGE_SHORT"):
                 raise
             if saved is None:
                 return AutoResult("REVIEW_REQUIRED", embedded_state="WAIT_CACHE")
+        else:
+            self.emit("AUTO_EMBEDDED_CAPTURE_REASON=" + saved.state)
 
         def deliver(aggregate):
             if aggregate is not None:
