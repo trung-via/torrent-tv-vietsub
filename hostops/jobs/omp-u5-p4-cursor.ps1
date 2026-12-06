@@ -3,17 +3,26 @@ $ErrorActionPreference='Stop'
 $PSNativeCommandUseErrorActionPreference=$false
 Set-StrictMode -Version Latest
 if($env:GITHUB_REPOSITORY -cne 'trung-via/torrent-tv-vietsub' -or $env:RUNNER_NAME -cne 'torrent-tv-vietsub-win' -or $env:RUNNER_OS -cne 'Windows'){throw 'U2_RUNNER_MISMATCH'}
-$source=(Resolve-Path -LiteralPath $env:GITHUB_WORKSPACE).Path
+$appPin='685d40133375d94677b740a5e5423fdbafd28946'
 $pin='92e3122880b9b7c0dd16224e001a03e837996393'
 $player='54ad1a13a398edfe324be1d4956424272df90d00'
 $prior='a6bd7882054b2d942809502c34c25c5b9c682cd1'
 $dir=Join-Path $env:RUNNER_TEMP ('omp-upgrade-u2-'+$env:GITHUB_RUN_ID+'-'+$env:GITHUB_RUN_ATTEMPT)
 $omp=Join-Path $dir 'p1-g1-prod-0304'
 $hist=Join-Path $dir 'baseline'
+$source=Join-Path $dir 'app-source'
 $env:GIT_TERMINAL_PROMPT='0'
 New-Item -ItemType Directory -Path $dir -ErrorAction Stop|Out-Null
 $stage='FETCH'
 try{
+ New-Item -ItemType Directory -Path $source|Out-Null
+ & git -C $source init --quiet
+ if($LASTEXITCODE -ne 0){throw 'AVD_SOURCE_INIT'}
+ & git -C $source -c credential.helper= fetch --quiet --depth 1 --no-tags https://github.com/trung-via/torrent-tv-vietsub.git $appPin
+ if($LASTEXITCODE -ne 0 -or ((& git -C $source rev-parse FETCH_HEAD)|Out-String).Trim() -cne $appPin){throw 'AVD_SOURCE_PIN'}
+ & git -C $source -c core.longpaths=true checkout --quiet --detach $appPin
+ if($LASTEXITCODE -ne 0){throw 'AVD_SOURCE_CHECKOUT'}
+ Write-Output ('AVD_SOURCE_PIN='+$appPin)
  & git -c core.longpaths=true -c credential.helper= clone --quiet --depth 1 --branch v0.30.4 --no-checkout https://github.com/spacesarmat/omp.git $omp
  if($LASTEXITCODE -ne 0){throw 'U2_OMP_FETCH_FAILED'}
  & git -C $omp -c core.longpaths=true checkout --quiet --detach $pin
@@ -158,7 +167,7 @@ try{
    if(@($zip.Entries|Where-Object{$_.FullName -match '^lib/(arm64-v8a|x86|x86_64)/' -or $_.FullName -match '(?i)p1-g1c\.register|p1-g1-external\.vi\.srt|p1-vietsub-utf8\.srt'}).Count){throw 'U3_APK_CONTENT_MISMATCH'}
  }finally{$zip.Dispose()}
  $candidate=(& git -C $source rev-parse HEAD|Out-String).Trim()
- if($LASTEXITCODE -ne 0 -or $candidate -cnotmatch '^[a-f0-9]{40}$'){throw 'U3_CANDIDATE_PIN'}
+ if($LASTEXITCODE -ne 0 -or $candidate -cne $appPin){throw 'U3_CANDIDATE_PIN'}
  $sum=(Get-FileHash -LiteralPath $apk.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
  $stageDir=Join-Path $cache ('omp-upgrade-staged\'+$candidate)
  if(Test-Path -LiteralPath $stageDir){throw 'U3_STAGE_ALREADY_EXISTS'}
