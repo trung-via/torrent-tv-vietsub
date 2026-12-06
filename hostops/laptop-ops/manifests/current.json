@@ -1,9 +1,9 @@
 {
   "schema": "TTV-LAPTOP-HOSTOPS-OPERATION-V1",
-  "operation": "owner-avd07-p2-idle-readout",
-  "category": "diagnostics",
+  "operation": "owner-g1-rca-install",
+  "category": "owner-maintenance",
   "risk": "ROUTINE",
-  "script_path": "hostops/laptop-ops/operations/owner-avd07-p2-idle-readout.ps1",
-  "script_sha256": "20962c0e216eafd581d0e5538a6b0940d784484cb13d702f666a8df36c7aafe1",
+  "script_path": "hostops/laptop-ops/operations/owner-g1-rca-install.ps1",
+  "script_sha256": "a177dc9f57fbfe0f42fd116164156749b89b82ea65e5277ca855bcb27e5b5fb5",
   "arguments": []
 }

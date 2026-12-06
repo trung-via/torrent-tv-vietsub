@@ -67,10 +67,11 @@ function NoWork {
 function NoP2InFlight {
     if (Test-Path -LiteralPath $stateRoot) {
         if (-not (Test-Path -LiteralPath $stateRoot -PathType Container)) { Fail 'P2_STATE_INVALID' }
-        foreach ($pattern in @('batch-*.inflight','active.lock')) {
-            if (@(Get-ChildItem -LiteralPath $stateRoot -File -Recurse -Filter $pattern).Count -gt 0) {
-                Fail 'P2_ACTIVE_OR_UNCERTAIN'
-            }
+        # Active lock spans provider admission, all futures and final drain.
+        # Retained inflight/results are durable per-job unknown-effect evidence,
+        # not live locks. Leave them untouched; worker still refuses replay.
+        if (@(Get-ChildItem -LiteralPath $stateRoot -File -Recurse -Filter 'active.lock').Count -gt 0) {
+            Fail 'P2_ACTIVE_OR_UNCERTAIN'
         }
     }
 }
