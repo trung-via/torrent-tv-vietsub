@@ -163,6 +163,7 @@ class VerifiedV3Processor:
         source_fingerprint: str | None = None,
         tv_session_id: str | None = None,
         authorized_selection: dict[str, object] | None = None,
+        embedded_resume_only: bool = False,
     ) -> object:
         if (not isinstance(source_fingerprint, str)
                 or not isinstance(tv_session_id, str) or not tv_session_id):
@@ -256,6 +257,8 @@ class VerifiedV3Processor:
             raise PreProviderTransient("V3_TV_REFRESH_UNAVAILABLE")
 
         embedded = {}
+        if embedded_resume_only and self.on_embedded is None:
+            raise V3IdentityError("V3_EMBEDDED_RESUME_CONSUMER_MISSING")
         if self.on_embedded is not None:
             # Pass the very same independently resolved record, not TV JSON
             # or a filename-only reconstruction. The registry must still
@@ -266,7 +269,8 @@ class VerifiedV3Processor:
                     tv_session_id=tv_session_id, flow=self.flow,
                     aggregate=aggregate)
             embedded = {"verified_selected_file": record,
-                        "on_embedded_aggregate": publish}
+                        "on_embedded_aggregate": publish,
+                        "embedded_resume_only": embedded_resume_only}
         outcome = self.flow.selected_media(
             video_filename,
             source_fingerprint=source_fingerprint,

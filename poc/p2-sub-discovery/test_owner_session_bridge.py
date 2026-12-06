@@ -65,6 +65,45 @@ class OwnerSessionBridgeTests(unittest.TestCase):
         self.assertEqual(len(processor.calls), 1)
         self.assertEqual(self.lines, ["OWNER_BRIDGE_EVENT_COMPLETE"])
 
+
+    def test_embedded_yield_reuses_same_event_but_never_releases_unknown_claim(self):
+        from automatic_vietsub_flow import AutoResult
+        event_id = enqueue_selected_media(
+            "Synthetic.Film.mkv", owner_root=self.root,
+            source_fingerprint="a"*64, tv_session_id="b"*32)
+        class Processor:
+            calls = []
+            def selected_media(self, name, **kwargs):
+                self.calls.append(kwargs)
+                if len(self.calls) == 1:
+                    return AutoResult("REVIEW_REQUIRED", embedded_state="WAIT_CACHE")
+                if len(self.calls) == 2:
+                    raise PreProviderTransient("V3_SERVER_READER_UNAVAILABLE")
+                raise ValueError("AUTO_LEAN120_WINDOW_PLAN_UNCERTAIN")
+        processor = Processor()
+        folder = self.root/"inbox"
+        retry = folder/("preprovider-retry-"+event_id+".json")
+        claim = folder/("claim-"+event_id)
+        def poll(now):
+            with mock.patch("owner_session_bridge.time.time", return_value=now):
+                return poll_private_events(owner_root=self.root,
+                    processor=processor, emit=self.lines.append)
+        self.assertEqual(poll(100), 1)
+        self.assertEqual(json.loads(retry.read_text())["schema"],
+                         "TTV-OWNER-EMBEDDED-RESUME-V1")
+        self.assertFalse(claim.exists())
+        self.assertEqual(poll(103), 0)
+        self.assertEqual(poll(106), 1)
+        self.assertTrue(processor.calls[1]["embedded_resume_only"])
+        self.assertEqual(json.loads(retry.read_text())["schema"],
+                         "TTV-OWNER-EMBEDDED-RESUME-V1")
+        self.assertEqual(poll(122), 1)
+        self.assertTrue(processor.calls[2]["embedded_resume_only"])
+        self.assertTrue(claim.exists())
+        self.assertTrue((folder/("event-"+event_id+".blocked")).exists())
+        self.assertEqual(poll(200), 0)
+        self.assertEqual(len(processor.calls), 3)
+
     def test_provider_error_fails_closed_and_keeps_claim(self):
         event_id = enqueue_selected_media(
             "Synthetic.Film.2017.1080p.BluRay.x265-GRP", owner_root=self.root)

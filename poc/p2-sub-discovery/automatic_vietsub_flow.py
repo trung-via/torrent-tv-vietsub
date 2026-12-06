@@ -331,7 +331,8 @@ class AutomaticVietsubFlow:
 
     def _selected_media_dual(self, media: Media, fingerprint: str,
                              local: object | None, *, selected=None,
-                             on_embedded_aggregate=None) -> AutoResult:
+                             on_embedded_aggregate=None,
+                             embedded_resume_only=False) -> AutoResult:
         """Owner AI mode: cached EN, otherwise one AGY OpenSubtitles task.
 
         The older catalog's ai_en kind is deliberately preserved for P4 and
@@ -355,6 +356,13 @@ class AutomaticVietsubFlow:
         native = getattr(self.source_acquirer, "native_v13", False) is True
         catalog = DualSubtitleCatalog(self.cache_root, native=native)
         ai = catalog.read(media, fingerprint, "ai_en")
+        if embedded_resume_only:
+            from agy_v13_native_producer import retained_native_no_source
+            if (ai is not None or not native or selected is None
+                    or on_embedded_aggregate is None
+                    or not retained_native_no_source(self.cache_root, media)):
+                raise ValueError("AUTO_EMBEDDED_RESUME_PROOF_LOST")
+            return self._embedded_step(media, fingerprint, selected, on_embedded_aggregate)
         if ai is None and staged is None and not native:
             imported = catalog.import_legacy(media, fingerprint, only_en=True)
             if imported is not None and imported.kind == "ai_en":
@@ -473,7 +481,8 @@ class AutomaticVietsubFlow:
                        verified_media: Media | None = None,
                        local_source: LocalMediaSelection | None = None,
                        verified_selected_file=None,
-                       on_embedded_aggregate=None) -> AutoResult:
+                       on_embedded_aggregate=None,
+                       embedded_resume_only=False) -> AutoResult:
         """A single owner-local call from an existing TV/media selection event.
 
         Search exactly once, download the unique highest-confidence source
@@ -507,7 +516,10 @@ class AutomaticVietsubFlow:
         elif local_source is not None:
             raise ValueError("AUTO_V3_LOCAL_SOURCE_REQUIRES_MEDIA")
 
-        if verified_selected_file is not None or on_embedded_aggregate is not None:
+        if type(embedded_resume_only) is not bool:
+            raise ValueError("AUTO_EMBEDDED_RESUME_INVALID")
+        if (verified_selected_file is not None or on_embedded_aggregate is not None
+                or embedded_resume_only):
             from owner_selected_file_resolver import TorrServerSelectedFile, _one_basename
             if (verified_media is None or not self.dual_mode
                     or getattr(self.source_acquirer, "native_v13", False) is not True
@@ -543,7 +555,8 @@ class AutomaticVietsubFlow:
             return self._selected_media_dual(
                 verified_media, source_fingerprint, local,
                 selected=verified_selected_file,
-                on_embedded_aggregate=on_embedded_aggregate)
+                on_embedded_aggregate=on_embedded_aggregate,
+                embedded_resume_only=embedded_resume_only)
 
         cached = self._reuse_source(
             video_name, source_fingerprint=source_fingerprint)

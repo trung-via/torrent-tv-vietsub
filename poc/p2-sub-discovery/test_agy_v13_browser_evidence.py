@@ -430,10 +430,11 @@ class V13EvidenceTests(unittest.TestCase):
             def step(*args, **kwargs):
                 save_capture(flow.cache_root, saved)
                 return saved
-            def select():
+            def select(*, resume=False):
                 return flow.selected_media(media.filename, verified_media=media,
                     source_fingerprint=fp, verified_selected_file=selected,
-                    on_embedded_aggregate=revisions.append)
+                    on_embedded_aggregate=revisions.append,
+                    embedded_resume_only=resume)
             with mock.patch.object(reader, "extract_warm", side_effect=step), \
                  mock.patch("agy_v13_native_producer.retained_native_no_source",
                             side_effect=lambda *_: bool(calls)):
@@ -441,7 +442,7 @@ class V13EvidenceTests(unittest.TestCase):
                 self.assertEqual(first.status, "REVIEW_REQUIRED")
                 self.assertEqual(first.embedded_state, "INDEX_TRANSLATED")
                 self.assertEqual(first.translated_cues, 2)
-                self.assertEqual(select(), first)
+                self.assertEqual(select(resume=True), first)
                 self.assertEqual(len(calls), 1)
                 self.assertEqual([len(x) for x in provider.calls], [2])
                 self.assertEqual(len(revisions[-1].ordinals), 2)
@@ -450,6 +451,9 @@ class V13EvidenceTests(unittest.TestCase):
             with mock.patch.object(reader, "extract_warm") as read, \
                  mock.patch("agy_v13_native_producer.retained_native_no_source",
                             return_value=False):
+                with self.assertRaisesRegex(ValueError, "RESUME_PROOF_LOST"):
+                    select(resume=True)
+                self.assertEqual(len(calls), 1)
                 self.assertIsNone(select().embedded_state)
                 read.assert_not_called()
 

@@ -45,6 +45,7 @@ _HEALTH_STATES = frozenset({"STARTING", "READY", "STOPPED", "BLOCKED"})
 _HEALTH_SCHEMA = "TTV-OWNER-AGENT-HEALTH-V1"
 _HEALTH_TICK_SECONDS = 3.0
 _RETRY_SCHEMA = "TTV-OWNER-PREPROVIDER-RETRY-V1"
+_EMBEDDED_RETRY_SCHEMA = "TTV-OWNER-EMBEDDED-RESUME-V1"
 _RETRY_DELAYS = (5, 15, 30)
 _FULL_LOG = None
 _FULL_LOG_LOCK = threading.RLock()
@@ -204,9 +205,9 @@ def _retry_file(inbox: Path, event_id: str) -> Path:
     return inbox / ("preprovider-retry-" + event_id + ".json")
 
 
-def _retry_state(file: Path) -> tuple[int, int]:
+def _retry_state(file: Path) -> tuple[int, int, str]:
     if not file.exists() and not file.is_symlink():
-        return 0, 0
+        return 0, 0, _RETRY_SCHEMA
     if file.is_symlink() or not file.is_file() or file.stat().st_size > 256:
         raise ValueError("OWNER_BRIDGE_RETRY_STATE_INVALID")
     try:
@@ -215,22 +216,25 @@ def _retry_state(file: Path) -> tuple[int, int]:
         raise ValueError("OWNER_BRIDGE_RETRY_STATE_INVALID") from None
     if (not isinstance(state, dict)
             or set(state) != {"schema", "attempts", "not_before_epoch"}
-            or state["schema"] != _RETRY_SCHEMA
+            or state["schema"] not in (_RETRY_SCHEMA, _EMBEDDED_RETRY_SCHEMA)
             or type(state["attempts"]) is not int
             or not 1 <= state["attempts"] <= len(_RETRY_DELAYS)
             or type(state["not_before_epoch"]) is not int
             or state["not_before_epoch"] < 0):
         raise ValueError("OWNER_BRIDGE_RETRY_STATE_INVALID")
-    return state["attempts"], state["not_before_epoch"]
+    return state["attempts"], state["not_before_epoch"], state["schema"]
 
 
-def _record_preprovider_retry(file: Path, attempts: int, now: int) -> None:
-    """Durably record a bounded retry BEFORE releasing the provider claim."""
-    _write_retry_record(file, attempts, now + _RETRY_DELAYS[attempts - 1])
+def _record_preprovider_retry(file: Path, attempts: int, now: int,
+                              *, schema: str = _RETRY_SCHEMA) -> None:
+    """Durably record a typed retry BEFORE releasing the event claim."""
+    _write_retry_record(file, attempts, now + _RETRY_DELAYS[attempts - 1],
+                        schema=schema)
 
 
-def _write_retry_record(file: Path, attempts: int, retry_at: int) -> None:
-    record = {"schema": _RETRY_SCHEMA, "attempts": attempts,
+def _write_retry_record(file: Path, attempts: int, retry_at: int, *,
+                        schema: str = _RETRY_SCHEMA) -> None:
+    record = {"schema": schema, "attempts": attempts,
               "not_before_epoch": retry_at}
     temporary = file.parent / ("preprovider-retry-" + secrets.token_hex(8) + ".tmp")
     try:
@@ -246,7 +250,7 @@ def _write_retry_record(file: Path, attempts: int, retry_at: int) -> None:
 
 
 def _release_preprovider_claim(claim: Path, retry: Path) -> bool:
-    """Only an atomic pre-provider receipt on THIS claim permits release.
+    """Only an atomic typed retry receipt on THIS claim permits release.
 
     A normal or unknown-effect claim is never removed. If a transient
     filesystem failure prevents completing the handoff, a later poll can
@@ -256,10 +260,10 @@ def _release_preprovider_claim(claim: Path, retry: Path) -> bool:
     if not claim.exists() or claim.is_symlink():
         return False
     try:
-        attempts, retry_at = _retry_state(claim)
+        attempts, retry_at, schema = _retry_state(claim)
         if not attempts:
             return False
-        _write_retry_record(retry, attempts, retry_at)
+        _write_retry_record(retry, attempts, retry_at, schema=schema)
         claim.unlink()
         return True
     except (OSError, ValueError):
@@ -475,7 +479,9 @@ def poll_private_events(
         with _PREPROVIDER_RELEASE_LOCK:
             _release_preprovider_claim(claim, retry)
         try:
-            retry_attempts, retry_at = _retry_state(retry)
+            retry_attempts, retry_at, retry_schema = _retry_state(retry)
+            if retry_schema == _EMBEDDED_RETRY_SCHEMA and event.tv_session_id is None:
+                raise ValueError("OWNER_BRIDGE_EMBEDDED_SESSION_REQUIRED")
         except (OSError, ValueError) as exc:
             owner_full_trace("P2_RETRY_RECEIPT_INVALID", error=exc,
                              event_id=event.event_id)
@@ -502,7 +508,8 @@ def poll_private_events(
 
         def run_claimed(event: LocalEvent = event, path: Path = path,
                         retry: Path = retry, claim: Path = claim,
-                        retry_attempts: int = retry_attempts) -> None:
+                        retry_attempts: int = retry_attempts,
+                        retry_schema: str = retry_schema) -> None:
             try:
                 if event.tv_session_id is not None:
                     result = processor.selected_media(
@@ -510,7 +517,9 @@ def poll_private_events(
                         source_fingerprint=event.source_fingerprint,
                         tv_session_id=event.tv_session_id,
                         **({"authorized_selection": event.authorized_selection}
-                           if event.authorized_selection is not None else {}))
+                           if event.authorized_selection is not None else {}),
+                        **({"embedded_resume_only": True}
+                           if retry_schema == _EMBEDDED_RETRY_SCHEMA else {}))
                 elif event.source_fingerprint is not None:
                     result = processor.selected_media(
                         event.selected_video_filename,
@@ -520,6 +529,24 @@ def poll_private_events(
                 status = getattr(result, "status", None)
                 if status not in ("VI_READY", "VIETSUB_READY", "REVIEW_REQUIRED"):
                     raise ValueError("OWNER_BRIDGE_INVALID_RESULT")
+                embedded = getattr(result, "embedded_state", None)
+                if embedded in ("WAIT_CACHE", "PARTIAL", "P2_PREFLIGHT_PENDING"):
+                    # A normal completed capture/translation step can yield.
+                    # Its next invocation is EMBEDDED ONLY, never an AGY replay.
+                    if status != "REVIEW_REQUIRED" or event.tv_session_id is None:
+                        raise ValueError("OWNER_BRIDGE_EMBEDDED_RESULT_INVALID")
+                    try:
+                        with _PREPROVIDER_RELEASE_LOCK:
+                            _record_preprovider_retry(
+                                claim, min(retry_attempts + 1, len(_RETRY_DELAYS)),
+                                int(time.time()), schema=_EMBEDDED_RETRY_SCHEMA)
+                            if not _release_preprovider_claim(claim, retry):
+                                raise OSError("EMBEDDED_RELEASE_PENDING")
+                    except (OSError, ValueError):
+                        emit("OWNER_BRIDGE_EVENT_EMBEDDED_DEFER_HOLD")
+                    else:
+                        emit("OWNER_BRIDGE_EVENT_EMBEDDED_DEFERRED")
+                    return
                 suffix = ".done" if status != "REVIEW_REQUIRED" else ".review"
                 os.replace(path, inbox / ("event-" + event.event_id + suffix))
                 _remove_finished_retry(retry)
@@ -542,7 +569,7 @@ def poll_private_events(
                             # before attempting the recoverable retry handoff.
                             _record_preprovider_retry(
                                 claim, min(retry_attempts + 1, len(_RETRY_DELAYS)),
-                                int(time.time()))
+                                int(time.time()), schema=retry_schema)
                             if not _release_preprovider_claim(claim, retry):
                                 raise OSError("PREPROVIDER_RELEASE_PENDING")
                     except (OSError, ValueError):
