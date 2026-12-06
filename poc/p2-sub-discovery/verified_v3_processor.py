@@ -133,6 +133,7 @@ class VerifiedV3Processor:
         read_verified_torrserver_file: Callable[[str, str, int], TorrServerSelectedFile],
         locate_owner_pinned_files: Callable[[str, str, int, str], OwnerPinnedFiles | None],
         on_vietsub_ready: Callable[..., object] | None = None,
+        on_embedded_aggregate: Callable[..., object] | None = None,
     ) -> None:
         if not callable(getattr(flow, "selected_media", None)):
             raise V3IdentityError("V3_EXISTING_WORKER_REQUIRED")
@@ -153,6 +154,9 @@ class VerifiedV3Processor:
             raise V3IdentityError("V3_READY_CALLBACK_INVALID")
         self.locate_owner = locate_owner_pinned_files
         self.on_ready = on_vietsub_ready
+        if on_embedded_aggregate is not None and not callable(on_embedded_aggregate):
+            raise V3IdentityError("V3_EMBEDDED_CONSUMER_INVALID")
+        self.on_embedded = on_embedded_aggregate
 
     def selected_media(
         self, video_filename: str, *,
@@ -251,11 +255,24 @@ class VerifiedV3Processor:
             # an otherwise unchanged and explicitly requested selection.
             raise PreProviderTransient("V3_TV_REFRESH_UNAVAILABLE")
 
+        embedded = {}
+        if self.on_embedded is not None:
+            # Pass the very same independently resolved record, not TV JSON
+            # or a filename-only reconstruction. The registry must still
+            # independently verify live media/session at delivery time.
+            def publish(aggregate):
+                self.on_embedded(media=lookup.media, selected=record,
+                    source_fingerprint=source_fingerprint,
+                    tv_session_id=tv_session_id, flow=self.flow,
+                    aggregate=aggregate)
+            embedded = {"verified_selected_file": record,
+                        "on_embedded_aggregate": publish}
         outcome = self.flow.selected_media(
             video_filename,
             source_fingerprint=source_fingerprint,
             verified_media=lookup.media,
             local_source=local,
+            **embedded,
         )
         if self.on_ready is not None and getattr(outcome, "status", None) in (
                 "VI_READY", "VIETSUB_READY"):
