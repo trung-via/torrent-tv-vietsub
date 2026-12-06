@@ -20,5 +20,47 @@ fun main() {
     check(c.discontinuity(2000, 1200))
     check(!c.discontinuity(2000, 1700))
     check(c.discontinuity(1000, 6000))
+    // Fitting speech stays at native speed, no premature lead.
+    val fit = c.adaptiveWindow(1000, 3000, 1500, null, null)
+    check(fit.startMs == 1000L && c.adaptiveRate(1500, 1000, fit.deadlineMs) == 1.0f)
+    val dense = c.adaptiveWindow(1000, 3000, 3000, 300, 3100)
+    check(dense.startMs == 500L && dense.deadlineMs == 3040L)
+    check(c.adaptiveRate(3000, dense.startMs, dense.deadlineMs) in 1.15f..1.25f)
+    val noLead = c.adaptiveWindow(1000, 3000, 4000, 1000, 3100)
+    check(noLead.startMs == 1000L)
+    check(c.adaptiveRate(4000, 2000, noLead.deadlineMs) == 1.25f)
+    val overlap = c.adaptiveWindow(1000, 3000, 4000, 1200, 1050)
+    check(overlap.startMs == 1000L && overlap.deadlineMs > overlap.startMs)
+    check(c.adaptiveRate(4000, 5000, overlap.deadlineMs) == 1.25f)
+    // Synthetic PCM (no film/audio data). Verify quiet-window detection
+    // and the real policy invoked by Prepared, not only arithmetic.
+    fun pcm(vararg quietRanges: IntRange): ByteArray {
+        val wav = ByteArray(44 + 48_000 * 2 * 4)
+        for (frame in 0 until 48_000 * 4) {
+            val ms = frame / 48
+            val value = if (quietRanges.any { ms in it }) 0 else 12000
+            val at = 44 + frame * 2
+            wav[at] = value.toByte()
+            wav[at + 1] = (value shr 8).toByte()
+        }
+        return wav
+    }
+    val quiet = checkNotNull(c.quietWindow(pcm(2000..2319)))
+    check(quiet.fromFrame == 2020 * 48 && quiet.untilFrame == 2300 * 48)
+    check(c.quietWindow(pcm()) == null)
+    check(c.quietWindow(pcm(0..399, 3600..3999)) == null)
+    check(c.quietWindow(pcm(900..1219, 2000..2319)) == null)
+    check(c.quietWindow(pcm(2000..2099)) == null)
+    check(c.firstPhraseRate(4000, 0, 4200, quiet) == 1.0f)
+    val firstRate = c.firstPhraseRate(4000, 0, 3650, quiet)
+    check(firstRate > c.adaptiveRate(4000, 0, 3650) && firstRate <= 1.25f)
+    val tail = checkNotNull(c.tailPhraseRate(192000, 2100 * 48,
+        1750, 3650, quiet, firstRate))
+    check(tail == 1.0f)
+    check(c.tailPhraseRate(192000, 2400 * 48, 2000, 3650, quiet, firstRate) == null)
+    check(c.tailPhraseRate(192000, 1900 * 48, 1600, 3650, quiet, firstRate) == null)
+    check(c.firstPhraseRate(4000, 0, 2000, quiet) == 1.25f)
+    check(c.firstPhraseRate(4000, 0, 3650, null) == c.adaptiveRate(4000, 0, 3650))
+    println("P4_VOICEOVER_ADAPTIVE_PHRASE_POLICY_PASS_NOT_TV_AUDIO")
     println("P4_VOICEOVER_NATURAL_QUEUE_CLOCK_PASS_NOT_TV_AUDIO")
 }

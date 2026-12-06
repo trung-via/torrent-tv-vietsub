@@ -10,13 +10,14 @@ from pathlib import Path
 import sys
 from typing import Callable, Iterable
 
-from voiceover_revision import NarrationCue
+from voiceover_revision import NarrationCue, ADAPTIVE_VOICE_ID
 
-# Owner-selected preset, verified in upstream v3 Turbo's curated voices list.
+# Human selected Mai Anh V04 (2026-12-06, standalone FP32 demo).
+# Production SDK 3.8.5 INT8 voice quality remains to be verified.
 # The ASCII identity is for deterministic WAV receipts; the SDK must receive
 # the accented upstream preset name, not this identity.
-DEFAULT_VOICE_PRESET = "Ngọc Linh"
-DEFAULT_VOICE_CACHE_ID = "ngoc_linh_v3turbo_385_int8_cpu8_r1"
+DEFAULT_VOICE_PRESET = "Mai Anh"
+DEFAULT_VOICE_CACHE_ID = ADAPTIVE_VOICE_ID
 DEFAULT_SDK_VERSION = "3.8.5"
 MODEL_REPO = "pnnbao-ump/VieNeu-TTS-v3-Turbo"
 MODEL_REVISION = "61b85e3d937fbbacb387714180e8182823512523"

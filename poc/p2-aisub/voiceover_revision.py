@@ -12,7 +12,7 @@ import json
 import re
 from typing import Protocol, Sequence, runtime_checkable
 
-from cue_pipeline import parse_cues
+from cue_pipeline import Cue, parse_cues
 
 
 @runtime_checkable
@@ -29,6 +29,8 @@ class TranslationRevision(Protocol):
     payload: bytes
 
 _VOICE = re.compile(r"[a-zA-Z0-9_-]{1,64}\Z")
+# Profile binds the grouping/timing policy as well as voice/model precision.
+ADAPTIVE_VOICE_ID = "mai_anh_v3turbo_385_int8_cpu8_avd1"
 
 
 @dataclass(frozen=True)
@@ -38,6 +40,11 @@ class NarrationCue:
     end_ms: int
     text: str
     tts_key: str
+    last_number: int | None = None
+
+    @property
+    def covered_count(self) -> int:
+        return (self.last_number or self.number) - self.number + 1
 
 
 @dataclass(frozen=True)
@@ -74,6 +81,60 @@ def _audio_key(revision: TranslationRevision, cue: object, voice_id: str) -> str
     return hashlib.sha256(body).hexdigest()
 
 
+def _plain_continuation(cue: Cue) -> bool:
+    # No speaker labels, markup, dialogue dashes or multiline turns.
+    text = cue.text.strip()
+    return bool(text) and "\n" not in text and not any(
+        char in text for char in "<>:-—–[]")
+
+def _can_join(left: Cue, right: Cue) -> bool:
+    # Conservative textual continuation, NOT a speaker-identification proof.
+    # Unknown turns stay separate; no semantic inference from a bare gap.
+    return (_plain_continuation(left) and _plain_continuation(right)
+            and left.text.rstrip().endswith(",")
+            and right.text.lstrip()[0].islower()
+            and right.text.rstrip().endswith((".", "?", "!"))
+            and 0 <= right.start_ms - left.end_ms <= 350
+            and right.end_ms - left.start_ms <= 8_000
+            and len(left.text) + len(right.text) <= 220)
+
+def _narration_units(revision: TranslationRevision, cues: tuple[Cue, ...],
+                     voice_id: str) -> tuple[NarrationCue, ...]:
+    result = []
+    i = 0
+    while i < len(cues):
+        first = cues[i]
+        # A partial revision ending on an open continuation can be extended
+        # on the next committed revision. Never change an already sent unit.
+        if (voice_id == ADAPTIVE_VOICE_ID and i == len(cues) - 1
+                and revision.translated_count < revision.total_count
+                and _plain_continuation(first)
+                and first.text.rstrip().endswith(",")):
+            break
+        group = (first,)
+        if (voice_id == ADAPTIVE_VOICE_ID and i + 1 < len(cues)
+                and _can_join(first, cues[i + 1])):
+            group = (first, cues[i + 1])
+        if len(group) == 1:
+            key = _audio_key(revision, first, voice_id)
+        else:
+            # Bind both original IDs, exact times and original text, not only
+            # the merged text/span. No ephemeral revision/session in the key.
+            canonical = {"schema": "TTV-VOICEOVER-GROUP-V1",
+                         "media_key": revision.media_key,
+                         "source_sha256": revision.source_sha256,
+                         "voice_id": voice_id,
+                         "cues": [(c.number, c.start_ms, c.end_ms, c.text)
+                                  for c in group]}
+            key = hashlib.sha256(json.dumps(canonical, ensure_ascii=False,
+                sort_keys=True, separators=(",", ":")).encode("utf-8")).hexdigest()
+        result.append(NarrationCue(first.number, first.start_ms,
+            group[-1].end_ms, " ".join(" ".join(c.text.split()) for c in group),
+            key, group[-1].number if len(group) > 1 else None))
+        i += len(group)
+    return tuple(result)
+
+
 def plan_voiceover(
     revision: TranslationRevision, *, voice_id: str,
     completed_keys: Sequence[str] = (),
@@ -102,16 +163,13 @@ def plan_voiceover(
             or revision.translated_count > revision.total_count
             or cues[-1].end_ms != revision.last_end_ms):
         raise ValueError("VOICEOVER_REVISION_CUES_INVALID")
-    if len(completed_keys) > len(cues):
+    units = _narration_units(revision, cues, voice_id)
+    if len(completed_keys) > len(units):
         raise ValueError("VOICEOVER_RECEIPT_AHEAD_OF_REVISION")
     for index, received in enumerate(completed_keys):
-        if received != _audio_key(revision, cues[index], voice_id):
+        if received != units[index].tts_key:
             raise ValueError("VOICEOVER_RECEIPT_PREFIX_MISMATCH")
-    new_cues = tuple(NarrationCue(
-        number=c.number, start_ms=c.start_ms, end_ms=c.end_ms,
-        text=" ".join(c.text.split()),
-        tts_key=_audio_key(revision, c, voice_id),
-    ) for c in cues[len(completed_keys):])
+    new_cues = units[len(completed_keys):]
     return VoiceoverPlan(
         media_key=revision.media_key,
         source_sha256=revision.source_sha256,
@@ -119,7 +177,7 @@ def plan_voiceover(
         revision_sha256=revision.sha256,
         voice_id=voice_id,
         translated_count=revision.translated_count,
-        completed_count=len(completed_keys),
+        completed_count=sum(c.covered_count for c in units[:len(completed_keys)]),
         new_cues=new_cues,
     )
 

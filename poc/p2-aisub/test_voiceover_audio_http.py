@@ -128,6 +128,70 @@ class PairedAudioLaneTests(unittest.TestCase):
         self.assertEqual(hashlib.sha256(wav).hexdigest(), self.receipt.wav_sha256)
         self.assertTrue(wav.startswith(b"RIFF"))
 
+    def test_adaptive_group_roundtrip_stable_cursor_and_reopen(self):
+        from voiceover_fanout import VieNeuBatchConsumer
+
+        class FakeTts:
+            def __init__(self):
+                self.calls = []
+            def stream(self, cue):
+                self.calls.append(cue.tts_key)
+                yield [0.1] * 480
+
+        # The final open cue of a partial revision must not be published
+        # and subsequently regrouped under the same TV cursor.
+        rows = (Cue(1, 0, 1000, "Nếu có thể,"),
+                Cue(2, 1050, 2000, "hãy chờ tôi."),
+                Cue(3, 2400, 3500, "Đi thôi!"))
+        def make(n):
+            rev = Revision(MEDIA, self.source_sha)
+            rev.version = n
+            rev.translated_count = n
+            rev.total_count = len(rows)
+            rev.last_end_ms = rows[n-1].end_ms
+            rev.payload = render(rows[:n], "srt")
+            rev.sha256 = hashlib.sha256(rev.payload).hexdigest()
+            return rev
+
+        lane = VoiceoverAudioLane(store=self.store)
+        tts = FakeTts()
+        batch = VieNeuBatchConsumer(wav_store=self.store, tts=tts,
+                                   on_audio_ready=lane.on_audio_ready)
+        self.assertEqual(batch(make(1)), ())
+        self.assertEqual(tts.calls, [])
+        pair_receipts = batch(make(2))
+        self.assertEqual(len(pair_receipts), 1)
+        full = batch(make(3))
+        self.assertEqual(len(full), 2)
+        self.assertEqual(full[0], pair_receipts[0])
+        self.assertEqual(len(tts.calls), 2)
+        self.assertEqual(batch(make(3)), full)
+        self.assertEqual(len(tts.calls), 2)
+
+        path = "/p4/voice/" + self.sid
+        status, _, payload = self._get(path,
+            self._auth("manifest:0", "6" * 32), lane=lane)
+        self.assertEqual(status, 200)
+        offers = [SignedVoiceoverOffer(**x) for x in json.loads(payload)["offers"]]
+        self.assertEqual([x.cue_number for x in offers], [1, 3])
+        self.assertEqual((offers[0].start_ms, offers[0].end_ms), (0, 2000))
+        self.assertEqual(offers[0].tts_key, full[0].tts_key)
+        receiver = PairedVoiceoverReceiver(session_id=self.sid, media_key=MEDIA,
+            source_sha256=self.source_sha, pairing_secret=self.secret)
+        for offer in offers:
+            self.assertEqual(receiver.receive(offer, active_session=self.sid,
+                active_media_key=MEDIA, presentation_mode="VOICE",
+                on_native_audio=lambda _: True), "AUDIO_MANIFEST_ACCEPTED")
+        status, _, payload = self._get(path,
+            self._auth("manifest:1", "7" * 32) | {"X-P4-After-Cue": "1"},
+            lane=lane)
+        self.assertEqual(status, 200)
+        self.assertEqual([x["cue_number"] for x in json.loads(payload)["offers"]], [3])
+        code, _, wav = self._get("/p4/audio/" + self.sid + "/" + full[0].tts_key,
+            self._auth("audio:" + full[0].tts_key, "8" * 32), lane=lane)
+        self.assertEqual(code, 200)
+        self.assertEqual(hashlib.sha256(wav).hexdigest(), full[0].wav_sha256)
+
     def test_replay_and_cross_endpoint_auth_rejected(self):
         url = "/p4/voice/" + self.sid
         hdr = self._auth("manifest:0", "3" * 32)

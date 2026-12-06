@@ -4,6 +4,9 @@ package com.spacesarmat.omp.player
 import android.media.AudioAttributes
 import android.media.AudioFormat
 import android.media.AudioTrack
+import android.media.PlaybackParams
+import android.os.Build
+import android.util.Log
 import java.util.TreeMap
 
 /**
@@ -19,13 +22,67 @@ internal class P4VoiceoverAudioTrack {
     internal class Prepared private constructor(
         val offer: P4VoiceoverOffer, private val player: AudioTrack,
         private val frames: Int,
+        private val quiet: P4VoiceoverTimeline.QuietWindow?,
     ) {
         private var running = false
+        private var appliedSpeed = 1.0f
+        private var phraseDeadline: Long? = null
         internal fun complete(): Boolean = player.playbackHeadPosition >= frames
         internal fun play() {
             if (!running) {
                 player.play()
                 running = true
+            }
+        }
+        private fun applyRate(speed: Float): Boolean {
+            if (speed == appliedSpeed) return true
+            if (Build.VERSION.SDK_INT >= 23) {
+                try {
+                    player.playbackParams = PlaybackParams()
+                        .setSpeed(speed).setPitch(1.0f)
+                        .setAudioFallbackMode(PlaybackParams.AUDIO_FALLBACK_MODE_FAIL)
+                    appliedSpeed = speed
+                    return true
+                } catch (_: Exception) {
+                    // Unsupported stretching must not drop/mute speech.
+                }
+            }
+            Log.w("TorrentTV-Vietsub", "P4_VOICE_ADAPTIVE_RATE_FALLBACK")
+            return false
+        }
+
+        /** Reuse the active AudioTrack; never cut/requeue the waveform. */
+        internal fun start(speed: Float, positionMs: Long, deadlineMs: Long?) {
+            val first = if (deadlineMs == null) speed else
+                P4VoiceoverTimeline.firstPhraseRate(offer.durationMs,
+                    positionMs, deadlineMs, quiet)
+            if (applyRate(first) && first > speed && quiet != null) {
+                phraseDeadline = deadlineMs
+            } else if (first > speed && appliedSpeed == 1.0f) {
+                applyRate(speed)
+            }
+            play()
+            if (deadlineMs != null &&
+                positionMs + kotlin.math.ceil(offer.durationMs / appliedSpeed.toDouble()).toLong()
+                    > deadlineMs + 20L) {
+                Log.w("TorrentTV-Vietsub", "P4_VOICE_ADAPTIVE_TIMING_MISS")
+            }
+        }
+
+        /** Switch once only within the observed quiet interval on the PCM clock.
+         * If the main-thread tick misses it, finish at the existing safe rate.
+         * Pause/buffer never changes rate; a seek discards this Prepared object.
+         */
+        internal fun adaptPhrase(positionMs: Long) {
+            val deadline = phraseDeadline ?: return
+            val boundary = quiet ?: return
+            val head = player.playbackHeadPosition
+            if (head < boundary.fromFrame) return
+            phraseDeadline = null
+            val tail = P4VoiceoverTimeline.tailPhraseRate(
+                frames, head, positionMs, deadline, boundary, appliedSpeed) ?: return
+            if (applyRate(tail)) {
+                Log.i("TorrentTV-Vietsub", "P4_VOICE_ADAPTIVE_PHRASE_SWITCH")
             }
         }
         internal fun pause() {
@@ -81,7 +138,9 @@ internal class P4VoiceoverAudioTrack {
                         track.state != AudioTrack.STATE_INITIALIZED) {
                         throw IllegalStateException("P4_VOICE_AUDIO_TRACK_NOT_READY")
                     }
-                    return Prepared(offer, track, pcmLength / 2)
+                    val quiet = if (offer.voiceId == P4VoiceoverTimeline.ADAPTIVE_VOICE_ID)
+                        P4VoiceoverTimeline.quietWindow(wav) else null
+                    return Prepared(offer, track, pcmLength / 2, quiet)
                 } catch (exc: Exception) {
                     track.release()
                     throw exc
@@ -93,6 +152,7 @@ internal class P4VoiceoverAudioTrack {
     private val pending = TreeMap<Pair<Long, Int>, Prepared>(
         compareBy<Pair<Long, Int>> { it.first }.thenBy { it.second })
     private var active: Prepared? = null
+    private var previousEndMs: Long? = null
     private val queuedKeys = mutableSetOf<String>()
     internal val isSpeaking: Boolean get() = active != null
     internal val hasAudio: Boolean get() = active != null || pending.isNotEmpty()
@@ -118,14 +178,17 @@ internal class P4VoiceoverAudioTrack {
     internal fun tick(positionMs: Long, playing: Boolean, buffering: Boolean): Boolean {
         val current = active
         if (current != null) {
-            // The controller resets on a seek/film switch; a normal cue
-            // ending does not truncate the WAV. Keep native 1.0x playback.
+            // The controller resets on seek/film switch. Never truncate an
+            // active WAV at the display deadline; preserve its chosen rate.
             if (current.complete()) {
                 current.close()
                 active = null
             } else {
                 try {
-                    if (playing && !buffering) current.play() else current.pause()
+                    if (playing && !buffering) {
+                        current.play()
+                        current.adaptPhrase(positionMs)
+                    } else current.pause()
                     return playing && !buffering
                 } catch (_: Exception) {
                     current.close()
@@ -136,13 +199,24 @@ internal class P4VoiceoverAudioTrack {
         while (pending.isNotEmpty()) {
             val first = pending.firstEntry()
             val cue = first.value.offer
-            when (P4VoiceoverTimeline.decision(
-                    positionMs, cue.startMs, playing, buffering)) {
+            val adaptive = cue.voiceId == P4VoiceoverTimeline.ADAPTIVE_VOICE_ID
+            val window = if (adaptive) P4VoiceoverTimeline.adaptiveWindow(
+                cue.startMs, cue.endMs, cue.durationMs, previousEndMs,
+                pending.higherEntry(first.key)?.value?.offer?.startMs) else null
+            val decision = if (window == null) P4VoiceoverTimeline.decision(
+                positionMs, cue.startMs, playing, buffering)
+            else if (!playing || buffering) "PAUSE"
+            else if (positionMs < window.startMs) "WAIT" else "PLAY"
+            when (decision) {
                 "PAUSE", "WAIT" -> return false
                 "PLAY" -> {
                     val ready = pending.pollFirstEntry().value
                     try {
-                        ready.play()
+                        val speed = if (window == null) 1.0f else
+                            P4VoiceoverTimeline.adaptiveRate(cue.durationMs,
+                                positionMs, window.deadlineMs)
+                        ready.start(speed, positionMs, window?.deadlineMs)
+                        previousEndMs = cue.endMs
                         active = ready
                         return true
                     } catch (_: Exception) {
@@ -158,6 +232,7 @@ internal class P4VoiceoverAudioTrack {
     internal fun reset() {
         active?.close()
         active = null
+        previousEndMs = null
         pending.values.forEach { it.close() }
         pending.clear()
         queuedKeys.clear()
