@@ -1062,6 +1062,15 @@ for ($i=0; $i -lt $waitSeconds; $i++) {
         Write-Output ('AVD07_REASON='+$v.reason)
         Write-Output ('AVD07_ARTIFACTS_REF_PROFILE_DEMO='+[int][bool]$v.reference+[int][bool]$v.profile+[int][bool]$v.demo)
     }
+    if ($receipt.operation -ceq 'owner-avd07-p2-idle-readout' -and $receipt.result -ceq 'SUCCESS') {
+        $v=Get-Content -LiteralPath (Join-Path $outbox ('avd07-p2-idle-'+$nonce+'.json')) -Raw|ConvertFrom-Json
+        if($v.nonce -cne $nonce){throw 'AVD07_IDLE_RECEIPT_INVALID'}
+        foreach($key in @('locks','old_locks','markers','old_markers','committed','ready','uncertain','inbox','browser')){
+            $n=[int]$v.$key
+            if($n -lt 0 -or $n -gt 100000){throw 'AVD07_IDLE_COUNT_INVALID'}
+            Write-Output ('AVD07_P2_'+$key.ToUpperInvariant()+'='+$n)
+        }
+    }
     if ($receipt.operation -ceq 'owner-avd07-reference-demo' -and $receipt.result -ceq 'SUCCESS') {
         $v=Get-Content -LiteralPath (Join-Path $outbox ('avd07-reference-'+$nonce+'.json')) -Raw|ConvertFrom-Json
         if($v.nonce -cne $nonce -or $v.status -cnotin @('PASS','FAILED','MISSING') -or $v.error -cnotmatch '^(NONE|AVD07_[A-Z_]+)$'){throw 'AVD07_RECEIPT_INVALID'}
