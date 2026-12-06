@@ -6,6 +6,12 @@ package com.spacesarmat.omp.player
  * Never infer playback position from wall time; buffering/pausing stops narration.
  */
 internal object P4VoiceoverTimeline {
+    // Positive delay = later presentation. Keep signed source times unchanged.
+    const val MAX_DELAY_MS = 10_000L
+    const val DELAY_STEP_MS = 250L
+    fun clampDelay(delayMs: Long): Long = delayMs.coerceIn(-MAX_DELAY_MS, MAX_DELAY_MS)
+    fun cuePosition(positionMs: Long, delayMs: Long): Long = positionMs - clampDelay(delayMs)
+
     fun discontinuity(previousMs: Long?, currentMs: Long): Boolean =
         previousMs != null &&
         (currentMs + 500L < previousMs || currentMs - previousMs > 2_500L)

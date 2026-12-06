@@ -27,6 +27,21 @@ fun main() {
     check(c.discontinuity(2000, 1200))
     check(!c.discontinuity(2000, 1700))
     check(c.discontinuity(1000, 6000))
+    // Shared subtitle/narration offset: positive is later, negative earlier.
+    check(c.cuePosition(10_000L, 0L) == 10_000L)
+    check(c.cuePosition(10_000L, 500L) == 9_500L)
+    check(c.cuePosition(10_000L, -500L) == 10_500L)
+    check(c.cuePosition(0L, 500L) == -500L) // no early cue at film start
+    check(c.clampDelay(10_250L) == 10_000L)
+    check(c.clampDelay(-10_250L) == -10_000L)
+    for (delay in listOf(-500L, 0L, 500L)) {
+        val raw = 2_000L + delay
+        val clock = c.cuePosition(raw, delay)
+        check(clock == 2_000L)
+        check(c.canStart(2_000L, 3_000L, clock))
+        check(c.adaptiveRate(1200, clock, 3000) == 1.2f)
+    }
+    println("P4_VOICEOVER_SHARED_DELAY_CLOCK_PASS_NOT_TV_AUDIO")
     // Fitting speech stays at native speed, no premature lead.
     val fit = c.adaptiveWindow(1000, 3000, 1500, null, null)
     check(fit.startMs == 1000L && c.adaptiveRate(1500, 1000, fit.deadlineMs) == 1.0f)
