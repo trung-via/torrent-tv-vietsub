@@ -18,7 +18,7 @@ Write-Output 'G3_STAGED_APK_SHA256_PASS'
 $spool=Join-Path $env:ProgramData 'TorrentTVVietsub\LaptopHostOps'
 $req=Get-Content -LiteralPath (Join-Path $spool 'Requests\request.json') -Raw|ConvertFrom-Json
 $rr=Get-Content -LiteralPath (Join-Path $spool 'Receipts\receipt.json') -Raw|ConvertFrom-Json
-if($req.source_commit -cne 'cede15a6e095d51110468dab0eb9645082d8d25a' -or $rr.source_commit -cne 'cede15a6e095d51110468dab0eb9645082d8d25a' -or $rr.operation -cne 'owner-g1-rca-install' -or $rr.result -cne 'SUCCESS' -or $rr.nonce -cne $req.nonce){throw 'G3_OWNER_RECEIPT_DRIFT'}
+if($req.source_commit -cne 'e172b1297fcbcfa6a7b430f9ab973f7821edf28a' -or $rr.source_commit -cne 'e172b1297fcbcfa6a7b430f9ab973f7821edf28a' -or $rr.operation -cne 'owner-g1-rca-install' -or $rr.result -cne 'SUCCESS' -or $rr.nonce -cne $req.nonce){throw 'G3_OWNER_RECEIPT_DRIFT'}
 $v=Get-Content -LiteralPath (Join-Path $spool ('Receipts\g1-rca-install-'+$req.nonce+'.json')) -Raw|ConvertFrom-Json
 if($v.schema -cne 'TTV-G1-RCA-OWNER-INSTALL-V1' -or $v.nonce -cne $req.nonce -or $v.source -cne 'edbd4fbcfa7895711619c3fb4dc22a6a3e1b94a3' -or $v.result -cne 'INSTALLED_OWNER_READY' -or [int]$v.count -ne 7 -or $v.profile_sha256 -cne 'ba9a7cb73da8482cb6470aaafaf1d41a2d5fa61a3b1b918ce37a6ec646700c73' -or $v.phase -cne 'START' -or [long]$v.new_pid -le 0 -or [long]$v.new_pid -eq [long]$v.old_pid){throw 'G3_OWNER_NOT_READY'}
 if([string](Get-ScheduledTask -TaskName 'TorrentTV-Vietsub-OwnerAgent' -TaskPath '\').State -cne 'Running'){throw 'G3_OWNER_TASK_NOT_RUNNING'}
