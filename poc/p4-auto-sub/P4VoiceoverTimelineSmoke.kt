@@ -68,6 +68,23 @@ fun main() {
     check(c.tailPhraseRate(192000, 1900 * 48, 1600, 3650, quiet, firstRate) == null)
     check(c.firstPhraseRate(4000, 0, 2000, quiet) == 1.25f)
     check(c.firstPhraseRate(4000, 0, 3650, null) == c.adaptiveRate(4000, 0, 3650))
+    // Regression: AVD07's new profile was excluded at BOTH native gates.
+    // Equal PCM and timeline must receive the exact same adaptive policy.
+    for (voiceId in listOf("mai_anh_v3turbo_385_int8_cpu8_avd1",
+        "duyen_ha_my_v3turbo_385_int8_cpu8_avd1_ba9a7cb7")) {
+        check(c.isAdaptiveVoice(voiceId))
+        val detected = if (c.isAdaptiveVoice(voiceId))
+            c.quietWindow(pcm(2000..2319)) else null
+        check(detected == quiet)
+        val window = if (c.isAdaptiveVoice(voiceId))
+            c.adaptiveWindow(1000, 3000, 3000, 300, 3100) else null
+        check(window == dense)
+        check(c.adaptiveRate(3000, dense.startMs, dense.deadlineMs) > 1.0f)
+        check(c.firstPhraseRate(4000, 0, 3650, detected) == firstRate)
+    }
+    check(!c.isAdaptiveVoice("ngoc_linh_v3turbo_onnx"))
+    check(!c.isAdaptiveVoice("unknown"))
+    println("P4_VOICEOVER_BOTH_PROFILES_ADAPTIVE_PASS_NOT_TV_AUDIO")
     println("P4_VOICEOVER_ADAPTIVE_PHRASE_POLICY_PASS_NOT_TV_AUDIO")
     println("P4_VOICEOVER_NATURAL_QUEUE_CLOCK_PASS_NOT_TV_AUDIO")
 }

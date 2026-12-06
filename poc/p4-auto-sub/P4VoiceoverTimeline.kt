@@ -24,6 +24,11 @@ internal object P4VoiceoverTimeline {
         kotlin.math.abs(positionMs - targetMs) <= 1_000L || elapsedMs >= 2_000L
 
     const val ADAPTIVE_VOICE_ID = "mai_anh_v3turbo_385_int8_cpu8_avd1"
+    const val HA_MY_VOICE_ID = "duyen_ha_my_v3turbo_385_int8_cpu8_avd1_ba9a7cb7"
+
+    // Both accepted profiles use the same AVD timing and phrase policy.
+    fun isAdaptiveVoice(voiceId: String): Boolean =
+        voiceId == ADAPTIVE_VOICE_ID || voiceId == HA_MY_VOICE_ID
     data class Window(val startMs: Long, val deadlineMs: Long)
 
     /** Subtitle span and actual PCM length are already signed in the V1 offer.

@@ -7,6 +7,20 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "p2-source"))
 from p4_voiceover_overlay import patch_activity, patch_vlc, CANCEL_BODY, START
 
 class VoiceCurrentOverlayTests(unittest.TestCase):
+    def test_native_both_voices_use_shared_adaptive_policy(self):
+        from voiceover_revision import ADAPTIVE_VOICE_IDS
+        import re
+        root = Path(__file__).resolve().parents[1] / "p4-auto-sub"
+        policy = (root / "P4VoiceoverTimeline.kt").read_text(encoding="utf-8")
+        player = (root / "P4VoiceoverAudioTrack.kt").read_text(encoding="utf-8")
+        client = (root / "P4VoiceoverLanClient.kt").read_text(encoding="utf-8")
+        native_ids = set(re.findall(r'const val (?:ADAPTIVE_VOICE_ID|HA_MY_VOICE_ID) = "([^"]+)"', policy))
+        self.assertEqual(native_ids, ADAPTIVE_VOICE_IDS)
+        self.assertEqual(set(re.findall(r'const val (?:MAI_ANH|HA_MY) = "([^"]+)"', client)), native_ids)
+        self.assertIn("if (P4VoiceoverTimeline.isAdaptiveVoice(offer.voiceId))", player)
+        self.assertIn("val adaptive = P4VoiceoverTimeline.isAdaptiveVoice(cue.voiceId)", player)
+        self.assertNotIn("voiceId == P4VoiceoverTimeline.ADAPTIVE_VOICE_ID", player)
+
     def test_preserves_cursor_and_flow3_while_adding_voice(self):
         source = "\n".join((
             "    private var p4ActivationInFlight = false",
