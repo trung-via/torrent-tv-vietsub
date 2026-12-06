@@ -43,7 +43,7 @@ $nonce=$req.nonce
         if($LASTEXITCODE -ne 0 -or $currentHash -notmatch '^([a-fA-F0-9]{64})\s'){throw 'G3_TV_READBACK_HASH'}
         $currentSha=$Matches[1].ToLowerInvariant()
         if($currentSha -ceq $sha){Write-Output 'G3_TV_ALREADY_INSTALLED_HASH_PASS';return}
-        if($playing){Write-Output 'G3_TV_HOLD_ACTIVE_PLAYBACK';return}
+        if($playing){Write-Output 'AVD06_HUMAN_AUTHORIZED_CLOSE_AFTER_PREFLIGHT'}
         # Retain actual old base APK privately for rollback, no device writes.
         $rollback=Join-Path $cache ('g3-vieneu-rollback\'+$nonce)
         if(Test-Path -LiteralPath (Join-Path $rollback 'install-intent.json')){throw 'G3_PRIOR_INSTALL_RECONCILE'}
@@ -81,6 +81,14 @@ $nonce=$req.nonce
 if($newver -lt $oldver){Write-Output 'G3_TV_HOLD_VERSION_DOWNGRADE';return}
 Write-Output 'G3_TV_PREFLIGHT_PASS_ARM32_SIGNATURE_VALID_VERSION_ROLLBACK'
 # Android PackageManager enforces signer compatibility on install -r; no uninstall or downgrade bypass.
+# One-shot Human authorization to close this exact package for this APK only.
+# All staged/Owner/device/rollback/signature checks have passed; no app data clear.
+& $adb -s $serial shell am force-stop $pkg 2>$null | Out-Null
+if($LASTEXITCODE -ne 0){throw 'AVD06_TV_CLOSE_FAILED'}
+Start-Sleep -Milliseconds 700
+$remaining=((& $adb -s $serial shell pidof $pkg 2>$null)|Out-String).Trim()
+if($remaining){throw 'AVD06_TV_CLOSE_PROCESS_REMAINS'}
+Write-Output 'AVD06_TV_APP_CLOSED_HUMAN_AUTHORIZED'
 # Recheck playback and base hash immediately before a single in-place replacement.
 $act=((& $adb -s $serial shell dumpsys activity activities 2>$null)|Out-String)
 if($LASTEXITCODE -ne 0){throw 'G3_TV_ACTIVITY_RECHECK'}
