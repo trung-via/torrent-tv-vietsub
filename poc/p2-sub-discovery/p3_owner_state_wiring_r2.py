@@ -9,6 +9,8 @@ from __future__ import annotations
 from dataclasses import dataclass
 
 from automatic_lean120_worker import AutomaticLean120Worker
+from automatic_vietsub_flow import AutomaticVietsubFlow
+from owner_torrserver_embedded_en import OwnerTorrServerEmbeddedEnglishReader
 from paired_activation import PairedActivation
 from voiceover_audio_lane import VoiceoverAudioLane
 from owner_r2_progressive_registry import R2OwnerProgressiveRegistry
@@ -40,6 +42,19 @@ class R2OwnerP3StatusComposition(OwnerP3StatusComposition):
         # committed checkpoint even after a lost delivery callback/restart.
         # This binding is read-only and never starts another model operation.
         registry.bind_existing_flow(existing_flow)
+        embedded_consumer = None
+        if (isinstance(existing_flow, AutomaticVietsubFlow)
+                and existing_flow.dual_mode
+                and getattr(existing_flow.source_acquirer, "native_v13", False) is True):
+            existing_flow.set_torrent_embedded_en(
+                OwnerTorrServerEmbeddedEnglishReader(self.current._ts.config))
+
+            def embedded_consumer(**_committed):
+                # The existing signed P4 pull path independently verifies and
+                # reads durable VI. Never push segment-local revisions or start
+                # a second publisher/translator from this notification.
+                owner_full_trace("P4_EMBEDDED_CHECKPOINT_AVAILABLE")
+
         return R2VerifiedV3Processor(
             progressive_registry=registry,
             voiceover_consumer=self.voiceover_consumer,
@@ -48,7 +63,8 @@ class R2OwnerP3StatusComposition(OwnerP3StatusComposition):
             read_verified_current_playback=self.current.read_v3,
             read_verified_torrserver_file=self.current._ts,
             locate_owner_pinned_files=self.locate_owner_pinned_files,
-            on_vietsub_ready=registry.register)
+            on_vietsub_ready=registry.register,
+            on_embedded_aggregate=embedded_consumer)
 
 
 def compose_owner_redmi_status(**kwargs) -> R2OwnerP3StatusComposition:
@@ -67,7 +83,8 @@ def compose_owner_redmi_status(**kwargs) -> R2OwnerP3StatusComposition:
         read_verified_current_playback=wiring.current.read_v3,
         on_status=lambda code: owner_full_trace("P4_ROLLING_STATUS", code=code),
         voiceover_lane=voiceover_lane,
-        voiceover_consumer=voiceover_consumer)
+        voiceover_consumer=voiceover_consumer,
+        read_verified_torrserver_file=wiring.current._ts)
     gateway = PairedActivation(
         device_secret=secret, supplied={},
         authenticated_vietsub_factory=registry.resolve_ai_default,
