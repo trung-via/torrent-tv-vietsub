@@ -1,9 +1,9 @@
 {
   "schema": "TTV-LAPTOP-HOSTOPS-OPERATION-V1",
-  "operation": "owner-g1-neon-training-r2",
-  "category": "development",
+  "operation": "owner-vieneu-preset-audit",
+  "category": "diagnostics",
   "risk": "ROUTINE",
-  "script_path": "hostops/laptop-ops/operations/g21-training-full-report.ps1",
-  "script_sha256": "2741482a9f5b51522a2362ae6c7d4f566ba91a7a4ff8189bd84766a44e0ff5ec",
+  "script_path": "hostops/laptop-ops/operations/owner-vieneu-preset-audit.ps1",
+  "script_sha256": "f13b375e5f88546f395eaa1d0f764f8f4b0fffbb2b0ba11a2ea693b79134f566",
   "arguments": []
 }

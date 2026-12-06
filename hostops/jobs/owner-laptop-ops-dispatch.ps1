@@ -1054,6 +1054,12 @@ for ($i=0; $i -lt $waitSeconds; $i++) {
             }
         }
     }
+    if ($receipt.operation -ceq 'owner-vieneu-preset-audit' -and $receipt.result -ceq 'SUCCESS') {
+        $f=Join-Path $outbox ('avd07-preset-'+$nonce+'.json')
+        $v=Get-Content -LiteralPath $f -Raw|ConvertFrom-Json
+        if($v.nonce -cne $nonce -or $v.result -cnotmatch '^AVD07_PRESET_(PRESENT|ABSENT)_SDK385_ASSET_[a-f0-9]{64}$'){throw 'AVD07_PRESET_RECEIPT_INVALID'}
+        Write-Output $v.result
+    }
     if ($receipt.operation -ceq 'owner-vieneu-clone-preflight' -and $receipt.result -ceq 'SUCCESS') {
         $f=Join-Path $outbox ('clone-preflight-'+$nonce+'.json')
         $v=Get-Content -LiteralPath $f -Raw|ConvertFrom-Json
