@@ -609,6 +609,72 @@ class NativeProducerTests(unittest.TestCase):
                 cli.assert_called_once()
                 downloads.assert_not_called()
 
+
+    def test_completed_download_failure_new_request_archives_and_retries(self):
+        import agy_v13_native_producer as native
+        for idle in (False, True):
+            with self.subTest(idle=idle), TemporaryDirectory() as temp:
+                root = Path(temp)
+                job = _job(root, MEDIA)
+                job.mkdir(parents=True)
+                pending = job.parent / "browser.pending"
+                pending.write_text(job.name)
+                _write(job / "terminal.json", {"status": "RESULT_UNKNOWN_REVIEW_REQUIRED",
+                    "reason": "AGY_EN_NATIVE_DOWNLOAD_UNVERIFIED"})
+                _write(job / "provider.started.json", {"started": 1})
+                execute = mock.Mock(side_effect=lambda req, run, *args: proof())
+                with mock.patch.object(native, "run_windows", execute), \
+                     mock.patch.object(native, "_completed_download_failure_idle", return_value=idle), \
+                     mock.patch.object(native, "close_completed_browser"):
+                    producer = NativeBrowserProducer(profile=root,
+                        probe=lambda _: (7200, 24), execute=execute)
+                    if idle:
+                        self.assertEqual(producer(BrowserRequest(MEDIA), root), proof())
+                        self.assertEqual(producer(BrowserRequest(MEDIA), root), proof())
+                        execute.assert_called_once()
+                        archives = list(job.parent.glob("*.download-failed-*"))
+                        self.assertEqual(len(archives), 1)
+                        self.assertTrue((archives[0] / "terminal.json").is_file())
+                        self.assertFalse(pending.exists())
+                    else:
+                        with self.assertRaisesRegex(AgyEnglishUnavailable, "PRIOR_ATTEMPT_REVIEW_REQUIRED"):
+                            producer(BrowserRequest(MEDIA), root)
+                        execute.assert_not_called()
+                        self.assertTrue(pending.exists())
+
+    def test_completed_download_failure_idle_rejects_late_artifact_or_incomplete_cli(self):
+        import agy_v13_native_producer as native
+        import time
+        with TemporaryDirectory() as temp:
+            root = Path(temp)
+            job = _job(root, MEDIA)
+            job.mkdir(parents=True)
+            dest = root / "downloads"
+            dest.mkdir()
+            history = root / "Default"
+            history.mkdir()
+            with closing(sqlite3.connect(history / "History")) as con:
+                con.execute("create table downloads (start_time integer, state integer)")
+                con.commit()
+            _write(job / "terminal.json", {"status": "RESULT_UNKNOWN_REVIEW_REQUIRED",
+                "reason": "AGY_EN_NATIVE_DOWNLOAD_UNVERIFIED"})
+            _write(job / "provider.started.json", {"started": time.time() - 30})
+            with mock.patch.object(native, "_download_destination", return_value=dest), \
+                 mock.patch.object(native, "_download_observation", return_value={"stable": True}), \
+                 mock.patch.object(native.time, "sleep"):
+                self.assertFalse(native._completed_download_failure_idle(root, job))
+                _write(job / "cli-timing.json", {"schema": "TTV-CLI-PHASE-TIMING-V1", "cli_ms": 5})
+                self.assertTrue(native._completed_download_failure_idle(root, job))
+                late = dest / "late.srt"
+                late.write_text("late")
+                self.assertFalse(native._completed_download_failure_idle(root, job))
+                late.unlink()
+                with closing(sqlite3.connect(history / "History")) as con:
+                    con.execute("insert into downloads values (?, 1)",
+                                (int((time.time()+11644473600)*1000000),))
+                    con.commit()
+                self.assertFalse(native._completed_download_failure_idle(root, job))
+
     def test_unknown_effect_blocks_same_and_other_media(self):
         calls = []
         def execute(*args):
