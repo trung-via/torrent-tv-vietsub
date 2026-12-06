@@ -245,6 +245,61 @@ class FanoutTests(unittest.TestCase):
             self.assertEqual(len(sink(mkrev())), 2)
             self.assertEqual(tts.calls, [1, 2, 1])
 
+    def test_existing_drain_fills_urgent_window_and_retries_missing_only(self):
+        from voiceover_vieneu import DEFAULT_VOICE_CACHE_ID
+        from voiceover_revision import plan_voiceover
+        rows=(Cue(1,0,1000,"Cũ."), Cue(2,100000,101000,"Hiện tại."),
+              Cue(3,115000,116000,"Gần."), Cue(4,170000,171000,"Dự phòng."),
+              Cue(5,240000,241000,"Sau."))
+        payload=render(rows,"srt")
+        rev=Rev(1,SRC,KEY,"srt",5,5,241000,hashlib.sha256(payload).hexdigest(),payload)
+        calls=[];registered=[];metrics=[]
+        class Tts:
+            def stream(self,cue):
+                calls.append(cue.number)
+                yield [0.1]
+                if cue.number == 2 and calls.count(2)==1:
+                    raise RuntimeError("local failure")
+        def register(_rev,cue,_receipt):
+            registered.append(cue.number)
+        with tempfile.TemporaryDirectory() as root:
+            sink=VieNeuBatchConsumer(wav_store=VoiceoverWavStore(Path(root)),tts=Tts(),
+                on_audio_ready=register,status=lambda code,**ctx:metrics.append((code,ctx)))
+            flow=DualSubtitleVoiceConsumer(subtitle_sink=lambda *_:None,voice_sink=sink,
+                                           require_request=True)
+            try:
+                flow.request_media(KEY,SRC,at_ms=100000)
+                flow.offer(rev)
+            finally:
+                flow.close()
+            self.assertEqual(calls,[2,3,2,4,5,1])
+            self.assertEqual(registered,[3,2,4,5,1])
+            self.assertEqual(flow._seen[(KEY,SRC)],(rev.version,rev.sha256,DEFAULT_VOICE_CACHE_ID))
+            commits=[ctx for code,ctx in metrics if code=="VOICEOVER_WAV_COMMITTED"]
+            self.assertEqual(len(commits),len(plan_voiceover(rev,voice_id=DEFAULT_VOICE_CACHE_ID).new_cues))
+            self.assertTrue(all(c["media_key"]==KEY and c["source_sha256"]==SRC for c in commits))
+
+    def test_completed_revision_is_not_rescheduled_on_clock_only_change(self):
+        from voiceover_vieneu import DEFAULT_VOICE_CACHE_ID
+        class Tts:
+            def stream(self,cue):yield [0.1]
+        with tempfile.TemporaryDirectory() as root:
+            sink=VieNeuBatchConsumer(wav_store=VoiceoverWavStore(Path(root)),tts=Tts())
+            flow=DualSubtitleVoiceConsumer(subtitle_sink=lambda *_:None,voice_sink=sink,
+                                           require_request=True)
+            rev=mkrev()
+            flow.request_media(KEY,SRC,at_ms=0)
+            flow._seen[(KEY,SRC)]=(rev.version,rev.sha256,DEFAULT_VOICE_CACHE_ID)
+            flow.request_media(KEY,SRC,at_ms=20000)
+            flow.offer(rev)
+            self.assertIsNone(flow._executor)
+            flow.request_media("media."+"c"*64,SRC,at_ms=0)
+            flow.request_media(KEY,SRC,at_ms=0)
+            self.assertIsNone(flow._seen[(KEY,SRC)][2])
+            flow.offer(rev)
+            flow.close()
+            self.assertIsNotNone(flow._executor)
+
     def test_local_retry_history_is_bounded_and_good_wav_reused_after_return(self):
         class Tts:
             def __init__(self):
