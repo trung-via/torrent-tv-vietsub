@@ -6,7 +6,7 @@ import tempfile
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "p2-sub-discovery"))
 from owner_embedded_smart_seek import (
-    SmartSeekUnavailable, WarmRangeReader, single_file_layout, capture,
+    SmartSeekUnavailable, WarmRangeReader, selected_file_layout, capture,
     EmbeddedCapture, load_capture, save_capture,
 )
 
@@ -73,10 +73,81 @@ class EmbeddedSmartSeekTests(unittest.TestCase):
     def test_path_sorted_file_stats_is_not_piece_offset(self):
         doc={"hash":H,"torrent_size":100,
              "file_stats":[{"id":1,"path":"b.mkv","length":100}]}
-        self.assertEqual(single_file_layout(doc,H,1,"b.mkv",100),0)
+        self.assertEqual(selected_file_layout(doc,H,1,"b.mkv",100),100)
         doc["file_stats"].append({"id":2,"path":"a.mkv","length":10})
         with self.assertRaisesRegex(SmartSeekUnavailable,"PIECE_MAPPING_UNVERIFIED"):
-            single_file_layout(doc,H,1,"b.mkv",100)
+            selected_file_layout(doc,H,1,"b.mkv",100)
+        doc["torrent_size"] = 110
+        self.assertEqual(selected_file_layout(doc,H,1,"b.mkv",100),110)
+        with self.assertRaisesRegex(SmartSeekUnavailable,"MEDIA_CHANGED"):
+            selected_file_layout(doc,H,1,"a.mkv",100)
+
+    def test_multifile_warm_union_and_internal_read_ahead(self):
+        from owner_embedded_smart_seek import STREAM_BUFFER
+        p = 65536
+        # Selected MKV could be first OR last in metainfo, regardless of ID.
+        # Only the conservative union permits a file-relative range.
+        size, total = 20*p, 21*p
+        cache = {"Hash":H,"PiecesLength":p,"PiecesCount":21,
+                 "Pieces":{"0":{"Id":0,"Completed":True}}}
+        calls = []
+        def fetch(lo, hi):
+            calls.append((lo, hi))
+            return b"x"*(hi-lo+1)
+        reader=WarmRangeReader(size=size,torrent_size=total,torrent_hash=H,
+            source_fingerprint="b"*64,cache_fetch=lambda:cache,range_fetch=fetch)
+        with self.assertRaisesRegex(SmartSeekUnavailable,"WAIT_CACHE"):
+            reader.get(0,1)
+        self.assertEqual(calls,[])
+        cache["Pieces"]["1"]={"Id":1,"Completed":True}
+        self.assertEqual(reader.get(0,1),b"x")
+        self.assertEqual(calls,[(0,p-1)])
+        buffered=WarmRangeReader(size=size,torrent_size=total,torrent_hash=H,
+            stream_buffer=STREAM_BUFFER,source_fingerprint="b"*64,
+            cache_fetch=lambda:cache,range_fetch=fetch)
+        with self.assertRaisesRegex(SmartSeekUnavailable,"WAIT_CACHE"):
+            buffered.get(0,1)
+        for i in range(21):
+            cache["Pieces"][str(i)]={"Id":i,"Completed":True}
+        self.assertEqual(buffered.get(0,1),b"x")
+        self.assertEqual(calls,[(0,p-1),(0,p-1)])
+
+    def test_eviction_after_range_does_not_admit_bytes(self):
+        p=65536
+        cache={"Hash":H,"PiecesLength":p,"PiecesCount":2,
+               "Pieces":{"0":{"Id":0,"Completed":True},"1":{"Id":1,"Completed":True}}}
+        def fetch(lo,hi):
+            if lo == p:
+                cache["Pieces"].pop("1",None)
+            return b"x"*(hi-lo+1)
+        reader=WarmRangeReader(size=2*p,torrent_hash=H,source_fingerprint="b"*64,
+            cache_fetch=lambda:cache,range_fetch=fetch)
+        self.assertEqual(reader.get(0,1),b"x")
+        with self.assertRaisesRegex(SmartSeekUnavailable,"WAIT_CACHE"):
+            reader.get(p,1)
+        self.assertNotIn(p,reader.windows)
+        self.assertEqual(reader.get(0,1),b"x") # earlier verified local copy survives
+        self.assertEqual((reader.requests,reader.bytes),(2,2*p))
+
+    def test_transient_mid_capture_preserves_new_cues(self):
+        from unittest.mock import patch
+        blob=fixture()
+        cache={"Hash":H,"PiecesLength":65536,"PiecesCount":1,
+               "Pieces":{"0":{"Id":0,"Completed":True}}}
+        reader=WarmRangeReader(size=len(blob),torrent_hash=H,source_fingerprint="b"*64,
+            cache_fetch=lambda:cache,range_fetch=lambda lo,hi:blob[lo:hi+1])
+        with patch("owner_embedded_smart_seek._cue",side_effect=[
+                (0,1000,"Synthetic EN 0"), SmartSeekUnavailable("SMART_SEEK_RANGE_SHORT")]):
+            result=capture(reader)
+        self.assertEqual(result.cues,((0,0,1000,"Synthetic EN 0"),))
+        self.assertEqual(result.state,"SMART_SEEK_RANGE_SHORT")
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp)
+            save_capture(root,result)
+            prior=load_capture(root,"b"*64,len(blob))
+            final=capture(reader,prior=prior)
+            self.assertEqual(final.new_cues,2)
+            self.assertEqual(len(final.cues),3)
 
     def test_generic_index_capture_and_resume(self):
         blob=fixture()

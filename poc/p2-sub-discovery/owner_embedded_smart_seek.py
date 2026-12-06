@@ -14,11 +14,15 @@ from pathlib import Path
 from dataclasses import asdict
 from urllib.request import Request, build_opener, ProxyHandler, HTTPRedirectHandler
 from urllib.error import HTTPError, URLError
+from http.client import HTTPException
 
 WINDOW = 65536
 MAX_PAYLOAD = 16 * 1024 * 1024
 MAX_INDEX = 2 * 1024 * 1024
 MAX_POINTS = 20000
+# MatriX.152 Stream wraps the selected file reader in a 1 MiB bufio.Reader.
+# Account for internal read-ahead, including a possible file-boundary crossing.
+STREAM_BUFFER = 1 << 20
 MAX_CHECKPOINT_BYTES = 16 * 1024 * 1024
 _HASH = re.compile(r"(?:[0-9a-f]{40}|[0-9a-f]{64})\Z")
 
@@ -106,36 +110,60 @@ def _range(base, torrent_hash, file_index, size, lo, hi):
                     response.headers.get("Content-Range") != f"bytes {lo}-{hi}/{size}"):
                 raise SmartSeekUnavailable("SMART_SEEK_RANGE_MISMATCH")
             return response.read(hi - lo + 1)
-    except (HTTPError, URLError, OSError, TimeoutError):
+    except (HTTPError, URLError, OSError, TimeoutError, HTTPException):
         raise SmartSeekUnavailable("SMART_SEEK_RANGE_UNAVAILABLE") from None
 
 
-def single_file_layout(doc, torrent_hash, file_index, path, size):
-    """Status.FileStats is sorted by path, NOT metainfo order (MatriX.152).
-    No multi-file offset may be guessed from this array.
+def selected_file_layout(doc, torrent_hash, file_index, path, size):
+    """Validate complete inventory; return torrent length, NOT a guessed offset.
+
+    MatriX.152 Status sorts FileStats by path before assigning IDs. The pinned
+    tsynik/torrent v1.2.34 initFiles accumulates original metainfo lengths.
+    Thus the selected file starts somewhere in [0, total - size]. The public
+    API does not expose exact offsets. Requiring the union of possible pieces
+    to be warm is conservative and needs no metainfo database or new service.
     """
     if not isinstance(doc, dict) or doc.get("hash") != torrent_hash:
         raise SmartSeekUnavailable("SMART_SEEK_MEDIA_CHANGED")
-    files = doc.get("file_stats")
-    if (not isinstance(files, list) or len(files) != 1 or
-            type(doc.get("torrent_size")) is not int or doc["torrent_size"] != size):
+    files, total = doc.get("file_stats"), doc.get("torrent_size")
+    if (not isinstance(files, list) or not 0 < len(files) <= 4096
+            or type(total) is not int or total < size):
         raise SmartSeekUnavailable("SMART_SEEK_PIECE_MAPPING_UNVERIFIED")
-    f = files[0]
-    if (not isinstance(f, dict) or type(f.get("id")) is not int or
-            f["id"] != file_index or f.get("path") != path or
-            type(f.get("length")) is not int or f["length"] != size):
+    ids, names, lengths, selected = set(), set(), 0, None
+    for f in files:
+        if (not isinstance(f, dict) or type(f.get("id")) is not int
+                or not 1 <= f["id"] <= len(files) or f["id"] in ids
+                or not isinstance(f.get("path"), str) or not f["path"]
+                or f["path"] in names or type(f.get("length")) is not int
+                or f["length"] < 0):
+            raise SmartSeekUnavailable("SMART_SEEK_PIECE_MAPPING_UNVERIFIED")
+        ids.add(f["id"])
+        names.add(f["path"])
+        lengths += f["length"]
+        if f["id"] == file_index:
+            selected = f
+    if lengths != total:
+        raise SmartSeekUnavailable("SMART_SEEK_PIECE_MAPPING_UNVERIFIED")
+    if selected is None or selected["path"] != path or selected["length"] != size:
         raise SmartSeekUnavailable("SMART_SEEK_MEDIA_CHANGED")
-    return 0
+    return total
 
 
 class WarmRangeReader:
-    def __init__(self, *, size, torrent_hash, source_fingerprint, cache_fetch, range_fetch):
+    def __init__(self, *, size, torrent_hash, source_fingerprint, cache_fetch, range_fetch,
+                 torrent_size=None, stream_buffer=0):
         if (type(size) is not int or size <= 0 or not isinstance(torrent_hash, str)
                 or not _HASH.fullmatch(torrent_hash) or not isinstance(source_fingerprint, str)
                 or not re.fullmatch(r"[0-9a-f]{64}", source_fingerprint)):
 
             raise SmartSeekUnavailable("SMART_SEEK_MEDIA_INVALID")
+        total = size if torrent_size is None else torrent_size
+        if type(total) is not int or total < size or stream_buffer not in (0, STREAM_BUFFER):
+            raise SmartSeekUnavailable("SMART_SEEK_PIECE_MAPPING_UNVERIFIED")
         self.size = size
+        self.torrent_size = total
+        self.max_offset = total - size
+        self.stream_buffer = stream_buffer
         self.hash = torrent_hash
         self.source_fingerprint = source_fingerprint
         self._cache_fetch = cache_fetch
@@ -156,7 +184,7 @@ class WarmRangeReader:
             raise SmartSeekUnavailable("SMART_SEEK_CACHE_IDENTITY")
         p, count = c.get("PiecesLength"), c.get("PiecesCount")
         if (type(p) is not int or not 0 < p <= 64 * 1024 * 1024 or
-                type(count) is not int or count != (self.size + p - 1) // p or
+                type(count) is not int or count != (self.torrent_size + p - 1) // p or
                 not isinstance(c.get("Pieces"), dict)):
             raise SmartSeekUnavailable("SMART_SEEK_PIECE_MAPPING_UNVERIFIED")
         if self.piece_length is not None and (p, count) != (self.piece_length, self.piece_count):
@@ -167,8 +195,15 @@ class WarmRangeReader:
         if not 0 <= lo <= hi < self.size:
             raise SmartSeekUnavailable("SMART_SEEK_RANGE_INVALID")
         p = self.piece_length
-        for i in range(lo // p, hi // p + 1):
-            piece = self.cache["Pieces"].get(str(i))
+        # File-relative HTTP range stays exact. Only cache readiness uses
+        # the conservative global offset envelope and possible server read-ahead.
+        first = lo // p
+        last = min(self.torrent_size - 1, self.max_offset + hi + max(0, self.stream_buffer - 1)) // p
+        pieces = self.cache["Pieces"]
+        if last - first + 1 > len(pieces):
+            return False
+        for i in range(first, last + 1):
+            piece = pieces.get(str(i))
             if piece is None:
                 return False
             if not isinstance(piece, dict) or type(piece.get("Id")) is not int or piece["Id"] != i:
@@ -197,10 +232,16 @@ class WarmRangeReader:
                 if not self.warm(lo, hi):
                     raise SmartSeekUnavailable("SMART_SEEK_WAIT_CACHE")
                 self.requests += 1
+                # Charge attempted bytes even if the server times out.
+                self.bytes += length
                 raw = self._range_fetch(lo, hi)
                 if not isinstance(raw, bytes) or len(raw) != length:
                     raise SmartSeekUnavailable("SMART_SEEK_RANGE_SHORT")
-                self.bytes += length
+                # The API cannot pin pieces atomically. Reject the observed
+                # eviction race before admitting bytes into a local window.
+                self.refresh()
+                if not self.warm(lo, hi):
+                    raise SmartSeekUnavailable("SMART_SEEK_WAIT_CACHE")
                 self.windows[lo] = raw
             n = min(count, hi - at + 1)
             out.extend(raw[at - lo:at - lo + n])
@@ -552,7 +593,7 @@ def capture(reader, *, prior=None, max_new=120):
     # Only unique Reader position may set priority; otherwise chronological.
     rs = reader.cache.get("Readers")
     rp = None
-    if isinstance(rs, list) and len(rs) == 1 and isinstance(rs[0], dict):
+    if reader.max_offset == 0 and isinstance(rs, list) and len(rs) == 1 and isinstance(rs[0], dict):
         v = rs[0].get("Reader")
         if type(v) is int and 0 <= v < reader.piece_count:
             rp = v
@@ -579,7 +620,11 @@ def capture(reader, *, prior=None, max_new=120):
         except SmartSeekUnavailable as exc:
             if exc.code == "SMART_SEEK_WAIT_CACHE":
                 continue
-            if exc.code in ("SMART_SEEK_TIME_BUDGET", "SMART_SEEK_READ_BUDGET"):
+            if exc.code in ("SMART_SEEK_TIME_BUDGET", "SMART_SEEK_READ_BUDGET",
+                            "SMART_SEEK_RANGE_UNAVAILABLE", "SMART_SEEK_RANGE_SHORT",
+                            "SMART_SEEK_METADATA_UNAVAILABLE"):
+                # Retain all earlier verified cues in this capture; resume
+                # from immutable snapshots on the existing Owner event.
                 state = exc.code
                 break
             raise
@@ -804,15 +849,28 @@ def selected_capture(config, media, selected, *, private_root=None, prior=None):
     base = "http://127.0.0.1:" + str(config.localhost_port)
     h = media.torrent_hash
     doc = _post(base, "/torrents", {"action": "get", "hash": h}, MAX_INDEX)
-    single_file_layout(doc, h, selected.id, selected.path, selected.length)
+    total = selected_file_layout(doc, h, selected.id, selected.path, selected.length)
     fingerprint = _fingerprint(config.profile_id, h, selected.id)
     if private_root is not None:
         if prior is not None:
             raise SmartSeekUnavailable("SMART_SEEK_CHECKPOINT_SOURCE_AMBIGUOUS")
         prior = load_capture(private_root, fingerprint, selected.length)
-    rd = WarmRangeReader(size=selected.length, torrent_hash=h,
-                         source_fingerprint=fingerprint,
-                         cache_fetch=lambda: _post(base, "/cache", {"action": "get", "hash": h}, 8*1024*1024),
+    if prior is not None and len(prior.cues) == len(prior.index.points):
+        _validate_capture(prior, fingerprint, selected.length)
+        # All indexed EN is durable; no cache endpoint or range needed.
+        return EmbeddedCapture(prior.index, prior.cues, "SMART_SEEK_INDEX_CAPTURED", 0)
+
+    def current_cache():
+        c = _post(base, "/cache", {"action": "get", "hash": h}, 8*1024*1024)
+        if not isinstance(c, dict) or not isinstance(c.get("Torrent"), dict):
+            raise SmartSeekUnavailable("SMART_SEEK_METADATA_UNAVAILABLE")
+        if selected_file_layout(c["Torrent"], h, selected.id, selected.path, selected.length) != total:
+            raise SmartSeekUnavailable("SMART_SEEK_PIECE_MAPPING_CHANGED")
+        return c
+
+    rd = WarmRangeReader(size=selected.length, torrent_hash=h, torrent_size=total,
+                         stream_buffer=STREAM_BUFFER, source_fingerprint=fingerprint,
+                         cache_fetch=current_cache,
                          range_fetch=lambda lo, hi: _range(base, h, selected.id, selected.length, lo, hi))
     saved = capture(rd, prior=prior)
     if private_root is not None:

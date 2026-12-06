@@ -302,7 +302,7 @@ class AutomaticVietsubFlow:
         except SmartSeekUnavailable as exc:
             if exc.code not in ("SMART_SEEK_WAIT_CACHE", "SMART_SEEK_TIME_BUDGET",
                                 "SMART_SEEK_READ_BUDGET", "SMART_SEEK_METADATA_UNAVAILABLE",
-                                "SMART_SEEK_RANGE_UNAVAILABLE"):
+                                "SMART_SEEK_RANGE_UNAVAILABLE", "SMART_SEEK_RANGE_SHORT"):
                 raise
             if saved is None:
                 return AutoResult("REVIEW_REQUIRED", embedded_state="WAIT_CACHE")
