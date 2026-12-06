@@ -195,9 +195,9 @@ class SignedRedmiStateCache:
         remaining = max(0, int(self._ttl - age))
         if not state.active:
             return "FRESH_INACTIVE", remaining
-        if state.subtitle_choice == "REQUESTED":
-            return "FRESH_REQUESTED", remaining
-        return "FRESH_" + state.subtitle_choice, remaining
+        # Preserve the existing diagnostic consumer vocabulary. The signed
+        # live state still carries the source-specific choice.
+        return "FRESH_" + state.subtitle_choice.removeprefix("EMBEDDED_"), remaining
 
     def read_fresh(self, *, monotonic_s: float | None = None) -> RedmiNow:
         now = time.monotonic() if monotonic_s is None else monotonic_s

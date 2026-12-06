@@ -132,6 +132,7 @@ class OwnerSessionBridgeTests(unittest.TestCase):
             subtitle_choice="EMBEDDED_ON",sent_at_ms=100000,nonce="d"*32,media_key="media."+"e"*64)
         cache.receive(raw,now_ms=100000,monotonic_s=10.0)
         self.assertEqual(cache.read_fresh(monotonic_s=11.0).subtitle_choice,"EMBEDDED_ON")
+        self.assertEqual(cache.diagnostic_freshness(monotonic_s=11.0), ("FRESH_ON", 7))
 
     def test_manual_embedded_snapshot_preserves_mode_and_rejects_conflicting_pending(self):
         from owner_session_bridge import _parse_event
