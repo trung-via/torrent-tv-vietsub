@@ -10,6 +10,8 @@ import hashlib
 import json
 import re
 import time
+from pathlib import Path
+from dataclasses import asdict
 from urllib.request import Request, build_opener, ProxyHandler, HTTPRedirectHandler
 from urllib.error import HTTPError, URLError
 
@@ -17,6 +19,7 @@ WINDOW = 65536
 MAX_PAYLOAD = 16 * 1024 * 1024
 MAX_INDEX = 2 * 1024 * 1024
 MAX_POINTS = 20000
+MAX_CHECKPOINT_BYTES = 16 * 1024 * 1024
 _HASH = re.compile(r"(?:[0-9a-f]{40}|[0-9a-f]{64})\Z")
 
 
@@ -416,21 +419,133 @@ def _cue(reader, index, point, clusters):
     return start, stop, txt
 
 
+def _validate_capture(saved, fingerprint, size):
+    if not isinstance(saved, EmbeddedCapture) or not isinstance(saved.index, EmbeddedIndex):
+        raise SmartSeekUnavailable("SMART_SEEK_CHECKPOINT_INVALID")
+    idx = saved.index
+    if (idx.source_fingerprint != fingerprint or idx.file_size != size):
+        raise SmartSeekUnavailable("SMART_SEEK_CHECKPOINT_IDENTITY")
+    if (type(idx.track) is not int or idx.track <= 0 or
+            type(idx.scale) is not int or not 0 < idx.scale <= 1000000000 or
+            type(idx.segment) is not int or type(idx.segment_end) is not int or
+            not 0 <= idx.segment < idx.segment_end <= size or
+            not isinstance(idx.sha256, str) or not re.fullmatch(r"[0-9a-f]{64}", idx.sha256) or
+            not isinstance(idx.points, tuple) or not 0 < len(idx.points) <= MAX_POINTS):
+        raise SmartSeekUnavailable("SMART_SEEK_CHECKPOINT_INDEX_INVALID")
+    for point in idx.points:
+        if (not isinstance(point, tuple) or len(point) != 3 or
+                any(type(x) is not int or x < 0 for x in point) or
+                not idx.segment <= idx.segment + point[1] < idx.segment_end or
+                idx.segment + point[1] + point[2] >= idx.segment_end):
+            raise SmartSeekUnavailable("SMART_SEEK_CHECKPOINT_INDEX_INVALID")
+    if tuple(sorted(set(idx.points))) != idx.points:
+        raise SmartSeekUnavailable("SMART_SEEK_CHECKPOINT_INDEX_INVALID")
+    found = {}
+    for ordinal, start, end, txt in saved.cues:
+        if (type(ordinal) is not int or not 0 <= ordinal < len(idx.points) or
+                ordinal in found or type(start) is not int or type(end) is not int or
+                start != round(idx.points[ordinal][0] * idx.scale / 1000000) or
+                end <= start or not isinstance(txt, str) or not txt.strip() or
+                "\0" in txt or len(txt.encode("utf-8")) > 65536):
+            raise SmartSeekUnavailable("SMART_SEEK_CHECKPOINT_CUE_INVALID")
+        found[ordinal] = start, end, txt
+    if tuple(found) != tuple(sorted(found)):
+        raise SmartSeekUnavailable("SMART_SEEK_CHECKPOINT_CUE_INVALID")
+    return found
+
+
+def _checkpoint_dir(root, fingerprint):
+    if (not isinstance(root, Path) or not root.is_absolute() or root.is_symlink()
+            or not isinstance(fingerprint, str) or not re.fullmatch(r"[0-9a-f]{64}", fingerprint)):
+        raise SmartSeekUnavailable("SMART_SEEK_CHECKPOINT_ROOT_INVALID")
+    parent = root / ".embedded-en"
+    folder = parent / fingerprint
+    if parent.is_symlink() or folder.is_symlink():
+        raise SmartSeekUnavailable("SMART_SEEK_CHECKPOINT_ROOT_INVALID")
+    return folder
+
+
+def load_capture(root, fingerprint, size):
+    from automatic_lean120_worker import _json_bytes
+    folder = _checkpoint_dir(root, fingerprint)
+    if not folder.exists():
+        return None
+    if not folder.is_dir():
+        raise SmartSeekUnavailable("SMART_SEEK_CHECKPOINT_ROOT_INVALID")
+    choices = []
+    for file in folder.glob("capture-*.json"):
+        m = re.fullmatch(r"capture-([0-9]{5})\.json", file.name)
+        if not m:
+            raise SmartSeekUnavailable("SMART_SEEK_CHECKPOINT_INVALID")
+        choices.append((int(m[1]), file))
+    if not choices:
+        return None
+    count, path = max(choices, key=lambda item: item[0])
+    try:
+        if (path.is_symlink() or not path.is_file() or
+                not 0 < path.stat().st_size <= MAX_CHECKPOINT_BYTES or count > MAX_POINTS):
+            raise ValueError()
+        doc = json.loads(path.read_bytes())
+        if set(doc) != {"payload", "sha256"}:
+            raise ValueError()
+        payload = doc["payload"]
+        if (hashlib.sha256(_json_bytes(payload)).hexdigest() != doc["sha256"] or
+                set(payload) != {"schema", "index", "cues"} or
+                payload["schema"] != "TTV-EMBEDDED-EN-CAPTURE-V1"):
+            raise ValueError()
+        d = dict(payload["index"])
+        d["points"] = tuple(tuple(x) for x in d["points"])
+        idx = EmbeddedIndex(**d)
+        cues = tuple(tuple(x) for x in payload["cues"])
+        if len(cues) != count:
+            raise ValueError()
+        saved = EmbeddedCapture(idx, cues, "SMART_SEEK_RESTORED", 0)
+        _validate_capture(saved, fingerprint, size)
+        return saved
+    except SmartSeekUnavailable:
+        raise
+    except (OSError, ValueError, TypeError, KeyError, UnicodeError, RecursionError):
+        raise SmartSeekUnavailable("SMART_SEEK_CHECKPOINT_INVALID") from None
+
+
+def save_capture(root, saved):
+    """Immutable snapshots; earlier EN is never overwritten or discarded."""
+    from automatic_lean120_worker import _json_bytes, _commit_new
+    fingerprint, size = saved.index.source_fingerprint, saved.index.file_size
+    found = _validate_capture(saved, fingerprint, size)
+    folder = _checkpoint_dir(root, fingerprint)
+    old = load_capture(root, fingerprint, size)
+    if old is not None:
+        if old.index != saved.index or any(found.get(n) != (a, b, text)
+                                          for n, a, b, text in old.cues):
+            raise SmartSeekUnavailable("SMART_SEEK_CHECKPOINT_CONFLICT")
+        if len(old.cues) == len(saved.cues):
+            return
+    payload = {"schema": "TTV-EMBEDDED-EN-CAPTURE-V1",
+               "index": asdict(saved.index), "cues": saved.cues}
+    raw = _json_bytes({"payload": payload,
+                      "sha256": hashlib.sha256(_json_bytes(payload)).hexdigest()})
+    if len(raw) > MAX_CHECKPOINT_BYTES:
+        raise SmartSeekUnavailable("SMART_SEEK_CHECKPOINT_SIZE")
+    try:
+        folder.mkdir(parents=True, exist_ok=True, mode=0o700)
+        _commit_new(folder / ("capture-%05d.json" % len(saved.cues)), raw)
+    except OSError:
+        raise SmartSeekUnavailable("SMART_SEEK_CHECKPOINT_COMMIT_FAILED") from None
+
+
 def capture(reader, *, prior=None, max_new=120):
     if type(max_new) is not int or not 1 <= max_new <= 120:
         raise SmartSeekUnavailable("SMART_SEEK_CAPTURE_LIMIT")
-    index = read_index(reader)
-    found = {}
-    if prior is not None:
-        if not isinstance(prior, EmbeddedCapture) or prior.index != index:
-            raise SmartSeekUnavailable("SMART_SEEK_CHECKPOINT_IDENTITY")
-        for ordinal, start, end, txt in prior.cues:
-            if (type(ordinal) is not int or not 0 <= ordinal < len(index.points)
-                    or ordinal in found or type(start) is not int or type(end) is not int
-                    or start != round(index.points[ordinal][0] * index.scale / 1000000)
-                    or end <= start or not isinstance(txt, str) or not txt.strip()):
-                raise SmartSeekUnavailable("SMART_SEEK_CHECKPOINT_CUE_INVALID")
-            found[ordinal] = start, end, txt
+    if prior is None:
+        index = read_index(reader)
+        found = {}
+    else:
+        # The verified torrent/file identity is immutable. The private
+        # checkpoint includes the validated index, so resume need not request
+        # header/Cues ranges that playback has already evicted.
+        found = _validate_capture(prior, reader.source_fingerprint, reader.size)
+        index = prior.index
     before = len(found)
     reader.refresh()
     p = reader.piece_length
@@ -476,7 +591,7 @@ def capture(reader, *, prior=None, max_new=120):
                            state, len(found) - before)
 
 
-def selected_capture(config, media, selected, *, prior=None):
+def selected_capture(config, media, selected, *, private_root=None, prior=None):
     """Entry seam for Owner: caller already authenticated the selected film.
     No global state, no title enumeration, no /ffp or FFmpeg.
     """
@@ -496,8 +611,16 @@ def selected_capture(config, media, selected, *, prior=None):
     h = media.torrent_hash
     doc = _post(base, "/torrents", {"action": "get", "hash": h}, MAX_INDEX)
     single_file_layout(doc, h, selected.id, selected.path, selected.length)
+    fingerprint = _fingerprint(config.profile_id, h, selected.id)
+    if private_root is not None:
+        if prior is not None:
+            raise SmartSeekUnavailable("SMART_SEEK_CHECKPOINT_SOURCE_AMBIGUOUS")
+        prior = load_capture(private_root, fingerprint, selected.length)
     rd = WarmRangeReader(size=selected.length, torrent_hash=h,
-                         source_fingerprint=_fingerprint(config.profile_id, h, selected.id),
+                         source_fingerprint=fingerprint,
                          cache_fetch=lambda: _post(base, "/cache", {"action": "get", "hash": h}, 8*1024*1024),
                          range_fetch=lambda lo, hi: _range(base, h, selected.id, selected.length, lo, hi))
-    return capture(rd, prior=prior)
+    saved = capture(rd, prior=prior)
+    if private_root is not None:
+        save_capture(private_root, saved)
+    return saved

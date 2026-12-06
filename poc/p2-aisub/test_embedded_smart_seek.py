@@ -2,11 +2,12 @@
 from pathlib import Path
 import sys
 import unittest
+import tempfile
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "p2-sub-discovery"))
 from owner_embedded_smart_seek import (
     SmartSeekUnavailable, WarmRangeReader, single_file_layout, capture,
-    EmbeddedCapture,
+    EmbeddedCapture, load_capture, save_capture,
 )
 
 H = "a" * 40
@@ -92,6 +93,26 @@ class EmbeddedSmartSeekTests(unittest.TestCase):
         self.assertEqual(final.cues,tuple((i,2000*i,2000*i+1000,"Synthetic EN "+str(i)) for i in range(3)))
         self.assertEqual(final.state,"SMART_SEEK_INDEX_CAPTURED")
         self.assertEqual(capture(rd(),prior=final).new_cues,0)
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            save_capture(root,first)
+            restored = load_capture(root,"b"*64,len(blob))
+            self.assertEqual(restored.cues,first.cues)
+            self.assertEqual(restored.index,first.index)
+            save_capture(root,final)
+            restored = load_capture(root,"b"*64,len(blob))
+            self.assertEqual(restored.cues,final.cues)
+            self.assertEqual(len(list(root.rglob("capture-*.json"))),2)
+            # Metadata and all media bytes now evicted. A completed index
+            # still restores without another HTTP range request.
+            cache["Pieces"]={}
+            no_read = WarmRangeReader(size=len(blob),torrent_hash=H,source_fingerprint="b"*64,
+                                       cache_fetch=lambda:cache,
+                                       range_fetch=lambda *_: self.fail("unexpected range"))
+            self.assertEqual(capture(no_read,prior=restored).cues,final.cues)
+            self.assertEqual(no_read.requests,0)
+            cache["Pieces"]={"0":{"Id":0,"Completed":True}}
+
         other = WarmRangeReader(size=len(blob),torrent_hash=H,source_fingerprint="c"*64,
                                 cache_fetch=lambda:cache,range_fetch=lambda lo,hi:blob[lo:hi+1])
         with self.assertRaisesRegex(SmartSeekUnavailable,"CHECKPOINT_IDENTITY"):
