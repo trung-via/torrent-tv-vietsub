@@ -1,127 +1,148 @@
+# G1 Neon Low self-training from successful R2 transcript only; reuse full-report receipt.
 Set-StrictMode -Version Latest
 $ErrorActionPreference='Stop'
 if($env:GITHUB_ACTIONS -eq 'true' -or -not [Environment]::UserInteractive){throw 'OWNER_CONTEXT_REQUIRED'}
 $spool=Join-Path $env:ProgramData 'TorrentTVVietsub\LaptopHostOps'
-$rq=Get-Content -LiteralPath (Join-Path $spool 'Requests\request.json') -Raw | ConvertFrom-Json
-$root=Join-Path $env:LOCALAPPDATA 'TorrentTVVietsub\NativeBrowserTest'
-$run=Join-Path $root ('g21-full-report-'+$rq.nonce)
-New-Item -ItemType Directory -Path $run -ErrorAction Stop|Out-Null
+$rq=Get-Content -LiteralPath (Join-Path $spool 'Requests\request.json') -Raw|ConvertFrom-Json
+if($rq.schema -cne 'TTV-LAPTOP-HOSTOPS-REQUEST-V1' -or $rq.nonce -cnotmatch '^[a-f0-9]{32}$'){throw 'REQUEST_INVALID'}
+$owner=Join-Path $env:LOCALAPPDATA 'TorrentTVVietsub\OwnerBridge'
 $py=@'
-import pathlib,sys,json,re
-root,spool,run=map(pathlib.Path,sys.argv[1:4])
-source="2487de73a7f4d65e5fbb7e7d1f5f73acf7a838c9"
-def read(p,limit=16777216):
-    if not p.is_file() or p.is_symlink() or p.stat().st_size>limit:return ""
-    return p.read_text(encoding="utf-8-sig",errors="replace")
-def obj(p):
-    try:
-        v=json.loads(read(p))
-        return v if isinstance(v,dict) else {}
-    except ValueError:return {}
-prior=[]
-for p in (spool/"History").glob("receipt-*.json"):
-    v=obj(p);n=v.get("nonce","")
-    if v.get("source_commit")!=source or v.get("result")!="SUCCESS" or not re.fullmatch("[a-f0-9]{32}",str(n)):continue
-    q=obj(spool/"History"/("request-"+n+".json"))
-    if q.get("nonce")==n and q.get("source_commit")==source:prior.append((q.get("requested_utc_epoch",0),n))
-if len(prior)!=2:print("G21_READOUT_RECEIPT_COUNT_"+str(len(prior)));sys.exit(0)
-reports=[]
+import pathlib,sys,json,re,time,os,subprocess,hashlib,ast
+from collections import Counter
+root,spool=map(pathlib.Path,sys.argv[1:3]);nonce=sys.argv[3]
+assert re.fullmatch(r'[a-f0-9]{32}',nonce)
 lines=[]
-known={"list_pages":"LIST_PAGES","select_page":"SELECT_PAGE","navigate_page":"NAVIGATE_PAGE","take_snapshot":"TAKE_SNAPSHOT","click":"CLICK","fill":"FILL","press_key":"PRESS_KEY","wait_for":"WAIT_FOR","evaluate_script":"EVALUATE_SCRIPT"}
-def flags(s,patterns):
-    return "+".join(k for k,p in patterns if re.search(p,s,re.I)) or "NONE"
-actions=[("QUERY",r"big[ +%20._-]+buck[ +%20._-]+bunny"),("FORM",r"\bform\b|searchinput|search_input|input\[|input\.|input#"),("SUBMIT",r"\.submit\(|requestSubmit|dispatchEvent|\.click\(|press_key"),("NAVIGATION",r"location\.href|location\.assign|location\.replace|window\.open|navigate_page"),("DOM_SELECT",r"querySelector|getElementById|getElementsBy|querySelectorAll"),("TEXT_READ",r"innerText|textContent|document\.title"),("LINK_READ",r"\.href|a\[href|\.links"),("ROW_READ",r"\brows\b|tbody|querySelectorAll\(.{0,30}tr|table|torrent"),("SEED_READ",r"seeders?|seeds"),("SIZE_READ",r"\bsize\b|filesize|[0-9]\s*[GM]i?B"),("RESOLUTION",r"1080p|720p|2160p|resolution"),("SORT",r"\.sort\(|sortBy|orderBy|sort=")]
-signals=[("BLOCK",r"captcha|access denied|403 forbidden|just a moment|verify (?:you are|that you are) human|checking your browser|cloudflare"),("QUERY",actions[0][1]),("SEED",r"seeders?|seeds"),("SIZE",r"\bsize\b|[0-9.]+\s*[GM]i?B"),("RESULT",r"\bresults?\b|no torrents|no matches|nothing found"),("1080P",r"1080p"),("720P",r"720p"),("2160P",r"2160p"),("EXT_TO",r"(?:www\.)?ext\.to")]
-def safe_status(x):
-    return x if isinstance(x,str) and x in ("MATCH_FOUND","NO_MATCH","ACCESS_BLOCKED","TOOL_UNAVAILABLE","UNKNOWN","TIMEOUT","CLI_FAILED","MCP_UNVERIFIED","CONFIG_CHANGED") else "UNKNOWN"
-def num(value):
-    if isinstance(value,bool):return None
-    if type(value) in (float,int) and 0<=value<=100000000000000:return value
-    if isinstance(value,str):
-        v=value.strip().replace(",","")
-        if re.fullmatch(r"\d+(?:\.\d+)?",v):return float(v)
-    return None
-def get(c,keys):
-    if not isinstance(c,dict):return None
-    for k in keys:
-        if k in c:return c[k]
-    return None
-def size_mb(x):
-    if isinstance(x,str):
-        m=re.fullmatch(r"\s*(\d+(?:[.,]\d+)?)\s*(B|KB|KIB|MB|MIB|GB|GIB|TB|TIB)\s*",x,re.I)
-        if m:
-            return round(float(m[1].replace(",","."))*{"B":1/1000000,"KB":.001,"KIB":.001024,"MB":1,"MIB":1.048576,"GB":1000,"GIB":1073.741824,"TB":1000000,"TIB":1099511.627776}[m[2].upper()])
-    return None
-recipes={"LIST_TASK_TAB","QUERY_TITLE_YEAR","READ_VISIBLE_RESULTS","FILTER_EXACT_TITLE","RANK_SIZE_SEEDS","READ_DETAIL_IF_NEEDED","STOP_ON_DENIAL","MARK_UNKNOWN_METADATA","FINAL_REPORT"}
-for ri,(_,n) in enumerate(sorted(prior),1):
-    d=root/("g21-teacher-"+n)
-    report=obj(d/"BRAIN_HANDOFF.json")
-    result=obj(d/"BRAIN_RESULT.json")
-    if report.get("source_commit")!=source or result.get("metrics")!=report:print("G21_FULL_REPORT_DRIFT");sys.exit(0)
-    raw=read(d/"agy-stdout.jsonl")
-    final=result.get("model_final",{})
-    if not isinstance(final,dict):final={}
-    rec=[x for x in report.get("recipe_codes",[]) if isinstance(x,str) and x in recipes]
-    lines.append(f"G21_FULL_R{ri}_SUMMARY=PROCESS:{safe_status(report.get('status'))},MODEL:{safe_status(final.get('status'))},CANDIDATES:{report.get('candidate_count',0) if type(report.get('candidate_count')) is int else 0}")
-    lines.append(f"G21_FULL_R{ri}_RECIPE="+("+".join(rec[:16]) or "NONE"))
-    pending=None; i=0; eventrows=[]
-    for line in raw.splitlines():
-        try:e=json.loads(line)
+reason='G1_TRAINING_UNVERIFIED'
+def read(p,limit=16777216):
+    if p.is_symlink() or not p.is_file() or not 0<p.stat().st_size<=limit:raise ValueError('file')
+    return json.loads(p.read_text('utf-8-sig'))
+def emit(k,v):lines.append('G21_FULL_R1_'+k+'='+v)
+def run():
+    global reason
+    sys.path[:0]=[str(root/'app/poc'/x) for x in ('p2-sub-discovery','p2-aisub','p3-vietsub-trigger','p2-source')]
+    from agy_v13_native_producer import _job,_retained_verified
+    from agy_v13_browser_evidence import filter_gate,MODEL,RECIPE
+    from matcher import Media
+    from translator_gateway import preflight_antigravity
+    assert MODEL=='gemini-4-neon-low'
+    # Bind original successful R2 run by exact media fingerprint and install epoch;
+    # never export the fingerprint, raw media title, candidate ID, path or URL.
+    fp='f7ebad4c93a00d9386fbc5df0faa788ab31fa189ed5b5b18e8d6d2dc5a3ee970'
+    cache=root.parent/'subtitle-trials';job=cache/'.native-v13'/fp
+    proof=read(job/'evidence.json');media=Media(**proof['media'])
+    assert _job(cache,media)==job and re.search(r'\bthe rip\b',re.sub(r'[^a-z0-9]+',' ',media.filename.lower()))
+    _,asset=_retained_verified(job,media)
+    wall=read(job/'provider.started.json',4096)['started']
+    assert wall>=1796548575
+    timing=read(job/'cli-timing.json',4096)
+    gate=filter_gate(proof['outcomes'],proof['artifacts'])
+    assert gate['accepted'] and len(proof['outcomes'])==36
+    raw=(job/'agy-stdout.jsonl').read_text('utf-8',errors='replace')
+    assert len(raw.encode('utf-8'))<=16777216
+    events=raw.splitlines()
+    try:
+        obs=read(job/'cli-event-timing.json')
+        stamp=obs['observed_ms'] if obs.get('complete') and len(obs['observed_ms'])==len(events) else []
+    except (OSError,ValueError,KeyError):stamp=[]
+    tools={'list_pages':'LIST','select_page':'SELECT','navigate_page':'NAV','evaluate_script':'EVAL','take_snapshot':'SNAP','click':'CLICK','fill':'FILL','press_key':'KEY','wait_for':'WAIT'}
+    signals=[('ENLIST',r'sublanguageid-eng'),('ROWS',r'"rows"\s*:'),('DETAIL',r'"candidate_id"\s*:'),('BUTTON',r'"btnVisible"\s*:\s*true'),('CLICKED',r'"clicked"\s*:\s*true'),('NOCLICK',r'"clicked"\s*:\s*false'),('SEARCH',r'search_text|search_submit|searchinput'),('FORM',r'querySelector|querySelectorAll|getElementById'),('SUBMIT',r'\.submit\(|requestSubmit|\.click\('),('WAIT',r'waitFor|setTimeout'),('ERROR',r'net::ERR_|execution context was destroyed|no element found|timed out')]
+    def flags(value):
+        return '+'.join(k for k,p in signals if re.search(p,value,re.I)) or 'NONE'
+    seen=set();steps=[];pending={}
+    final='UNKNOWN'
+    for i,line in enumerate(events):
+        try:q=json.loads(line)
         except ValueError:continue
-        if not isinstance(e,dict):continue
-        st=e.get("step_update")
-        if not isinstance(st,dict) or st.get("tool_name")!="call_mcp_tool":continue
-        info=st.get("tool_info")
-        if not isinstance(info,dict):info={}
-        params=info.get("parameters")
-        if not isinstance(params,dict):params={}
-        name=known.get(params.get("ToolName"),"OTHER") if isinstance(params.get("ToolName"),str) else "OTHER"
-        err=bool(info.get("error") or st.get("error"))
-        if err or "output" in info:
-            i+=1
-            name,features,plen=pending if pending else (name,"UNKNOWN",0)
-            data=json.dumps(info.get("output",""),ensure_ascii=True)
-            out=flags(data,signals)
-            row=f"G21_FULL_R{ri}_A{i}={name},ACTION:{features},PARAM_BYTES:{plen},OUTPUT_BYTES:{len(data.encode())},SIGNALS:{out},RESULT:{'ERROR' if err else 'RETURNED'}"
-            lines.append(row);eventrows.append(row);pending=None
-        else:
-            p=json.dumps(params,ensure_ascii=True)
-            pending=(name,flags(p,actions),len(p.encode()))
-    candidates=final.get("candidates",[])
-    if not isinstance(candidates,list):candidates=[]
-    for ci,c in enumerate(candidates[:20],1):
-        if not isinstance(c,dict):
-            lines.append(f"G21_FULL_R{ri}_C{ci}=NON_OBJECT");continue
-        title=get(c,("title","name","release","release_name","filename","torrent_name"))
-        title=title if isinstance(title,str) else ""
-        combined=json.dumps(c,ensure_ascii=True)
-        res=next((r.upper() for r in ("2160p","1080p","720p","480p","576p","360p") if re.search(r"\b"+r+r"\b",combined,re.I)),"UNKNOWN")
-        match=bool(re.search(r"big[ ._-]+buck[ ._-]+bunny",title,re.I))
-        year=get(c,("year","release_year"))
-        if year is None:
-            m=re.search(r"\b(19\d{2}|20\d{2})\b",title);year=m[1] if m else None
-        year=num(year)
-        year=str(int(year)) if year is not None and 1900<=year<=2100 else "UNKNOWN"
-        seed=num(get(c,("seeds","seeders","seed","seed_count","reported_seeds","reported_seeders")))
-        seed=str(int(seed)) if seed is not None and 0<=seed<=100000000 else "UNKNOWN"
-        mb=size_mb(get(c,("size","reported_size","file_size","total_size","size_text")))
-        if mb is None:
-            b=num(get(c,("size_bytes","total_bytes","bytes")))
-            if b is not None:mb=round(b/1000000)
-        fmt=flags(combined,[("H264",r"h[ ._-]?264|x264|avc"),("H265",r"h[ ._-]?265|x265|hevc"),("AV1",r"\bav1\b"),("VP9",r"\bvp9\b"),("MKV",r"\bmkv\b"),("MP4",r"\bmp4\b"),("WEB_DL",r"web[ ._-]?dl"),("BLURAY",r"blu[ ._-]?ray|bdrip")])
-        lines.append(f"G21_FULL_R{ri}_C{ci}=TITLE_MATCH:{int(match)},YEAR:{year},RES:{res},SIZE_MB:{mb if mb is not None else 'UNKNOWN'},SEEDS:{seed},FORMAT:{fmt}")
-    reports.append({"run":ri,"status":safe_status(report.get("status")),"final_status":safe_status(final.get("status")),"recipe":rec,"actions":eventrows})
-(run/"BRAIN_FULL_REPORT.json").write_text(json.dumps(reports,indent=2),encoding="utf-8")
-nonce=sys.argv[4]
-assert re.fullmatch("[a-f0-9]{32}",nonce)
-dest=spool/"Receipts"/("g21-full-report-"+nonce+".json")
-dest.write_text(json.dumps({"schema":"G21_TRAINING_FULL_REPORT_V1","nonce":nonce,"lines":lines},ensure_ascii=True),encoding="utf-8")
-print("G21_FULL_REPORT_READY")
+        if not isinstance(q,dict):continue
+        if q.get('event')=='result' and isinstance(q.get('result'),dict):
+            rr=q['result'];v=rr.get('structured_output')
+            if not isinstance(v,dict):
+                try:v=json.loads(rr.get('response',''))
+                except (ValueError,TypeError):v={}
+            if isinstance(v,dict) and v.get('status') in ('DOWNLOAD_INITIATED','NO_PLAUSIBLE_CANDIDATE','ACCESS_BLOCKED','AUTH_REQUIRED','DOWNLOAD_FAILED','TOOL_UNAVAILABLE','UNKNOWN'):final=v['status']
+        st=q.get('step_update',{})
+        if not isinstance(st,dict) or st.get('tool_name')!='call_mcp_tool':continue
+        info=st.get('tool_info',{});par=info.get('parameters',{})
+        name=tools.get(par.get('ToolName'))
+        if not name:continue
+        if 'output' not in info and 'error' not in info:
+            pending.setdefault(name,[]).append((i,flags(json.dumps(par,ensure_ascii=True))))
+            continue
+        output=json.dumps(info.get('output',''),ensure_ascii=True)
+        call,action=pending.get(name,[]).pop(0) if pending.get(name) else (None,flags(json.dumps(par,ensure_ascii=True)))
+        key=(name,hashlib.sha256(output.encode()).hexdigest())
+        duplicate=key in seen and name in ('EVAL','LIST','SNAP')
+        seen.add(key)
+        steps.append(dict(n=len(steps)+1,tool=name,action=action,signals=flags(output),bytes=len(output.encode()),error=int(bool(info.get('error'))),duplicate=int(duplicate),observed_ms=stamp[i] if stamp else -1,call_ms=stamp[call] if stamp and call is not None else -1))
+    assert len(steps)==36
+    ts={k:int(timing.get(k,-1)) for k in ('pre_cli_ms','cli_ms','parse_ms','artifact_observation_ms','total_observed_ms')}
+    counters=Counter(x['tool'] for x in steps)
+    first=steps[0]['observed_ms'];last=steps[-1]['observed_ms']
+    emit('SUMMARY','VERIFIED:1,TOOLS:36,CUES:'+str(asset.cues)+',ROWS:'+str(gate['english_rows_observed'])+',DETAILS:'+str(gate['detail_candidates'])+',DUP:'+str(sum(x['duplicate'] for x in steps))+',ERRORS:'+str(sum(x['error'] for x in steps))+',MODEL:'+final)
+    emit('TIMING',','.join(k.upper()+':'+str(v if v>=0 else 'UNKNOWN') for k,v in ts.items())+',FIRST:'+str(first if first>=0 else 'UNKNOWN')+',LAST:'+str(last if last>=0 else 'UNKNOWN'))
+    for x in steps:
+        emit('A'+str(x['n']),x['tool']+',ACTION:'+x['action']+',SIGNALS:'+x['signals']+',BYTES:'+str(x['bytes'])+',DUP:'+str(x['duplicate'])+',ERROR:'+str(x['error'])+',OBS_MS:'+str(x['observed_ms'] if x['observed_ms']>=0 else 'UNKNOWN')+',CALL_MS:'+str(x['call_ms'] if x['call_ms']>=0 else 'UNKNOWN'))
+    # One independent Neon Low training turn; no browser, tools or replay.
+    decisions=['KEEP','MERGE','OMIT_IF_UNCHANGED','CONDITIONAL','UNKNOWN']
+    improvements=['COALESCE_SEARCH','COALESCE_RESULT_READ','COALESCE_DETAIL_READ','REUSE_PAGE_ID','REMOVE_REPEAT_READ','AVOID_EXTRA_NAV','WAIT_FOR_STATE_CHANGE','SHORT_FINAL','PRESERVE_VERIFIER','NO_CHANGE','INSUFFICIENT_EVIDENCE']
+    recipe_codes=['LIST_TASK_TAB','SEARCH_TITLE_YEAR','VERIFY_ENGLISH_FILTER','READ_COMPACT_ROWS','RANK_COMPATIBLE','READ_DETAIL','CHECK_ORDINARY_DOWNLOAD','DOWNLOAD_ONCE','STOP_AFTER_CLICK','HOST_VERIFY_FILE','STOP_ON_DENIAL','CONDITIONAL_RECHECK']
+    schema={'type':'object','properties':{'actions':{'type':'array','items':{'type':'object','properties':{'n':{'type':'integer'},'decision':{'type':'string','enum':decisions}},'required':['n','decision'],'additionalProperties':False}},'improvements':{'type':'array','items':{'type':'string','enum':improvements}},'recipe_codes':{'type':'array','items':{'type':'string','enum':recipe_codes}},'target_tools':{'type':'integer'},'target_seconds':{'type':'integer'},'report':{'type':'string'},'skill_body':{'type':'string'}},'required':['actions','improvements','recipe_codes','target_tools','target_seconds','report','skill_body'],'additionalProperties':False}
+    evidence={'timing_ms':ts,'observed_timing_available':bool(stamp),'steps':steps,'counts':dict(counters),'verified_download':True,'english_rows':gate['english_rows_observed'],'detail_candidates':gate['detail_candidates'],'cues':asset.cues,'original_final':final}
+    prompt=('You are Neon Low doing self-training from your successful G1 English-subtitle search. Analyze every numbered actual tool outcome, distinguish observed timestamps from measured per-tool duration, classify each action KEEP/MERGE/OMIT_IF_UNCHANGED/CONDITIONAL/UNKNOWN, propose shorter reusable route and realistic target, and write a Vietnamese full report and a concise reusable SKILL body in English. Only data in evidence. No browser, tools, file access, downloads, retries, execution, login, bypass, new provider, remembered IDs or URLs. No private data or invented evidence. Preserve dynamic title/year/cut/timing, verified English result and detail, ordinary download checkbox, exactly one click and independent host verifier. Do not claim a speedup measured; proposal only. No new subsystem. Use all 36 action ordinals exactly once. skill_body must contain instructions only, not executable shell or JS, no URLs except ordinary provider home. Existing recipe (reference): '+RECIPE+' Evidence: '+json.dumps(evidence,separators=(',',':')))
+    workspace=root.parent/'NativeBrowserTest'/'G1SubtitleSkillTraining'/nonce
+    workspace.mkdir(parents=True,exist_ok=False)
+    (workspace/'evidence.json').write_text(json.dumps(evidence,indent=2),encoding='utf-8')
+    cli=preflight_antigravity()
+    env=dict(os.environ)
+    for k in ('GEMINI_API_KEY','GOOGLE_API_KEY','GOOGLE_GEMINI_BASE_URL','AGY_ADC_AUTH','GOOGLE_CLOUD_PROJECT','GOOGLE_CLOUD_QUOTA_PROJECT'):env.pop(k,None)
+    msg=json.dumps({'event':'user','message':{'content':prompt}})+'\n'
+    proc=subprocess.run([cli,'--input-format','stream-json','--output-format','stream-json','--json-schema',json.dumps(schema,separators=(',',':')),'--model',MODEL,'--print-timeout','90s','--sandbox'],input=msg,encoding='utf-8',capture_output=True,cwd=workspace,env=env,timeout=110,check=False)
+    (workspace/'training-stdout.jsonl').write_text(proc.stdout,encoding='utf-8')
+    results=[];used_tools=False
+    for line in proc.stdout.splitlines():
+        try:q=json.loads(line)
+        except ValueError:continue
+        if not isinstance(q,dict):continue
+        if isinstance(q.get('step_update'),dict) and q['step_update'].get('tool_name'):used_tools=True
+        if q.get('event')=='result' and isinstance(q.get('result'),dict):
+            rr=q['result'];v=rr.get('structured_output')
+            if not isinstance(v,dict):
+                try:v=json.loads(rr.get('response',''))
+                except (ValueError,TypeError):v={}
+            if rr.get('status')=='SUCCESS' and isinstance(v,dict):results.append(v)
+    if proc.returncode or used_tools or len(results)!=1:
+        reason='G1_NEON_REPORT_UNVERIFIED';return
+    v=results[0]
+    assert sorted(a['n'] for a in v['actions'])==list(range(1,37))
+    assert all(a['decision'] in decisions for a in v['actions'])
+    assert v['improvements'] and set(v['improvements'])<=set(improvements)
+    assert v['recipe_codes'] and set(v['recipe_codes'])<=set(recipe_codes)
+    assert {'VERIFY_ENGLISH_FILTER','RANK_COMPATIBLE','READ_DETAIL','DOWNLOAD_ONCE','HOST_VERIFY_FILE','STOP_ON_DENIAL'}<=set(v['recipe_codes'])
+    assert type(v['target_tools']) is int and 1<=v['target_tools']<=36
+    assert type(v['target_seconds']) is int and 1<=v['target_seconds']<=420
+    assert isinstance(v['report'],str) and 0<len(v['report'])<=30000
+    assert isinstance(v['skill_body'],str) and 0<len(v['skill_body'])<=12000
+    (workspace/'BRAIN_FULL_REPORT.json').write_text(json.dumps(v,indent=2,ensure_ascii=False),encoding='utf-8')
+    (workspace/'REPORT.md').write_text(v['report'],encoding='utf-8')
+    skill=workspace/'.agents'/'skills'/'ttv-en-subtitle-workflow'/'SKILL.md'
+    skill.parent.mkdir(parents=True)
+    skill.write_text('---\nname: ttv-en-subtitle-workflow\ndescription: Draft Neon Low English subtitle search training from verified G1 R2 evidence; not active production.\n---\n\n'+v['skill_body'],encoding='utf-8')
+    emit('RECIPE','+'.join(v['recipe_codes']))
+    lines.append('G21_FULL_R2_SUMMARY=NEON_LOW:SUCCESS,SKILL:DRAFT,TARGET_TOOLS:'+str(v['target_tools'])+',TARGET_SECONDS:'+str(v['target_seconds']))
+    lines.append('G21_FULL_R2_RECIPE='+'+'.join(v['improvements']))
+    for a in v['actions']:lines.append('G21_FULL_R2_A'+str(a['n'])+'='+a['decision'])
+    reason='G1_NEON_SELF_TRAINING_DRAFT_SAVED'
+try:run()
+except subprocess.TimeoutExpired:reason='G1_NEON_TRAINING_TIMEOUT'
+except Exception as exc:
+    reason='G1_TRAINING_'+type(exc).__name__.upper()
+    if not re.fullmatch(r'[A-Z0-9_]{3,90}',reason):reason='G1_TRAINING_ERROR'
+out=spool/'Receipts'/('g21-full-report-'+nonce+'.json')
+out.write_text(json.dumps({'schema':'G21_TRAINING_FULL_REPORT_V1','nonce':nonce,'lines':lines},ensure_ascii=True),encoding='utf-8')
+print(reason)
 '@
-$f=Join-Path $run 'readout.py'
-[IO.File]::WriteAllText($f,$py,[Text.UTF8Encoding]::new($false))
-$out=@(& py -3 -I -B $f $root $spool $run $rq.nonce 2> (Join-Path $run 'python-stderr.txt'))
-$code=if($LASTEXITCODE -eq 0 -and $out.Count -eq 1 -and [string]$out[0] -cmatch '^[A-Z0-9_]{3,90}$'){[string]$out[0]}else{'G21_READOUT_LOCAL_ERROR'}
-$doc=@{schema='TTV-ODYSSEY-STAGE-V1';nonce=$rq.nonce;reason=$code}
+$out=@(& py -3 -I -B -c $py $owner $spool $rq.nonce 2>$null)
+$reason=if($LASTEXITCODE -eq 0 -and $out.Count -eq 1 -and [string]$out[0] -cmatch '^[A-Z0-9_]{3,90}$'){[string]$out[0]}else{'G1_TRAINING_LOCAL_ERROR'}
+$doc=@{schema='TTV-ODYSSEY-STAGE-V1';nonce=$rq.nonce;reason=$reason}
 [IO.File]::WriteAllText((Join-Path $spool ('Receipts\odyssey-stage-'+$rq.nonce+'.json')),($doc|ConvertTo-Json -Compress),[Text.UTF8Encoding]::new($false))
-Write-Output $code
+Write-Output $reason
