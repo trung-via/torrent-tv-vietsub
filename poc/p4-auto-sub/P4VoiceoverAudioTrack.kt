@@ -26,6 +26,10 @@ internal class P4VoiceoverAudioTrack {
     ) {
         private var running = false
         private var appliedSpeed = 1.0f
+        private var startedAtMs = 0L
+        internal fun staleOnResume(positionMs: Long): Boolean =
+            P4VoiceoverTimeline.staleOnResume(offer.startMs, offer.endMs,
+                startedAtMs, positionMs)
         private var phraseDeadline: Long? = null
         internal fun complete(): Boolean = player.playbackHeadPosition >= frames
         internal fun play() {
@@ -53,6 +57,7 @@ internal class P4VoiceoverAudioTrack {
 
         /** Reuse the active AudioTrack; never cut/requeue the waveform. */
         internal fun start(speed: Float, positionMs: Long, deadlineMs: Long?) {
+            startedAtMs = positionMs
             val first = if (deadlineMs == null) speed else
                 P4VoiceoverTimeline.firstPhraseRate(offer.durationMs,
                     positionMs, deadlineMs, quiet)
@@ -153,6 +158,7 @@ internal class P4VoiceoverAudioTrack {
         compareBy<Pair<Long, Int>> { it.first }.thenBy { it.second })
     private var active: Prepared? = null
     private var previousEndMs: Long? = null
+    private var wasPlaying = false
     private val queuedKeys = mutableSetOf<String>()
     internal val isSpeaking: Boolean get() = active != null
     internal val hasAudio: Boolean get() = active != null || pending.isNotEmpty()
@@ -176,11 +182,14 @@ internal class P4VoiceoverAudioTrack {
 
     /** Called on the OMP Activity clock, not the TTS/network worker clock. */
     internal fun tick(positionMs: Long, playing: Boolean, buffering: Boolean): Boolean {
+        val nowPlaying = playing && !buffering
+        val resuming = nowPlaying && !wasPlaying
+        wasPlaying = nowPlaying
         val current = active
         if (current != null) {
             // The controller resets on seek/film switch. Never truncate an
             // active WAV at the display deadline; preserve its chosen rate.
-            if (current.complete()) {
+            if (current.complete() || (resuming && current.staleOnResume(positionMs))) {
                 current.close()
                 active = null
             } else {
@@ -199,6 +208,11 @@ internal class P4VoiceoverAudioTrack {
         while (pending.isNotEmpty()) {
             val first = pending.firstEntry()
             val cue = first.value.offer
+            if (!P4VoiceoverTimeline.canStart(cue.startMs, cue.endMs, positionMs)) {
+                pending.pollFirstEntry().value.close()
+                queuedKeys.remove(cue.ttsKey)
+                continue
+            }
             val adaptive = cue.voiceId == P4VoiceoverTimeline.ADAPTIVE_VOICE_ID
             val window = if (adaptive) P4VoiceoverTimeline.adaptiveWindow(
                 cue.startMs, cue.endMs, cue.durationMs, previousEndMs,
@@ -233,6 +247,7 @@ internal class P4VoiceoverAudioTrack {
         active?.close()
         active = null
         previousEndMs = null
+        wasPlaying = false
         pending.values.forEach { it.close() }
         pending.clear()
         queuedKeys.clear()

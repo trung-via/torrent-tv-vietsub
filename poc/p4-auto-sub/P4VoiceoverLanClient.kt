@@ -24,6 +24,7 @@ internal object P4VoiceoverLanClient {
     private fun fetch(
         host: String, port: Int, sid: String, secret: ByteArray, pin: String,
         scope: String, path: String, accept: String, cap: Int, cursor: Int? = null,
+        atMs: Long? = null,
     ): Pair<Int, ByteArray> {
         if (Looper.myLooper() == Looper.getMainLooper())
             throw IllegalStateException("P4_VOICE_MAIN_THREAD_FORBIDDEN")
@@ -49,6 +50,7 @@ internal object P4VoiceoverLanClient {
             conn.setRequestProperty("Accept", accept)
             if (cursor != null)
                 conn.setRequestProperty("X-P4-After-Cue", cursor.toString())
+            if (atMs != null) conn.setRequestProperty("X-P4-At-Ms", atMs.toString())
             val code = conn.responseCode
             if (code == 204) return 204 to ByteArray(0)
             if (code == 401 || code == 403) throw P4LanAuthorizationRejected()
@@ -76,12 +78,13 @@ internal object P4VoiceoverLanClient {
 
     internal fun listCues(
         host: String, port: Int, sid: String, secret: ByteArray,
-        pin: String, afterCue: Int,
+        pin: String, afterCue: Int, atMs: Long,
     ): Page {
         if (afterCue !in 0..100_000) throw IllegalArgumentException("P4_VOICE_CURSOR_INVALID")
+        require(atMs in 0L..999_999_999_999L) { "P4_VOICE_POSITION_INVALID" }
         val (code, body) = fetch(
-            host, port, sid, secret, pin, "manifest:$afterCue",
-            "/voice/$sid", "application/json", MAX_JSON, afterCue)
+            host, port, sid, secret, pin, "manifest:$afterCue:$atMs",
+            "/voice/$sid", "application/json", MAX_JSON, afterCue, atMs)
         if (code == 204) return Page(emptyList(), false)
         val root = JSONObject(String(body, Charsets.UTF_8))
         if (root.keys().asSequence().toSet() != setOf(

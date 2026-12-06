@@ -32,7 +32,6 @@ CANCEL_BODY = """                handler.removeCallbacks(p3ActivationTick)
 
 VOICE_FIELDS = """    private var p4VoiceController: P4VoiceoverController? = null
     private var p4VoiceMode = "SUBS"
-    private var p4VoiceSpeaking = false
     private var p4ReadySession: String? = null
     private var p4ReadyCount = 0
     private var p4ReadyTotal = 0
@@ -49,7 +48,6 @@ VOICE_FIELDS = """    private var p4VoiceController: P4VoiceoverController? = nu
         handler.removeCallbacks(p4VoiceTick)
         p4VoiceController?.close()
         p4VoiceController = null
-        p4VoiceSpeaking = false
         p4ReadySession = null
         p4ReadyCount = 0
         p4ReadyTotal = 0
@@ -67,20 +65,18 @@ VOICE_FIELDS = """    private var p4VoiceController: P4VoiceoverController? = nu
                 stopP4Voice()
                 return
             }
-            val speaking = p4VoiceController?.tick(scope.sessionId, media,
+            p4VoiceController?.tick(scope.sessionId, media,
                 engine.positionMs, engine.playWhenReady && session.firstFrame,
-                engine.isBuffering) == true
-            p4VoiceSpeaking = speaking
+                engine.isBuffering)
             handler.postDelayed(this, 150L)
         }
     }
 
-    private fun p4ResetVoiceOnSeek() {
+    private fun p4ResetVoiceOnSeek(targetMs: Long) {
         val scope = p4LanScope ?: return
         val r = if (::session.isInitialized) session.request else null
         val media = if (r == null) null else P1ProductionSubtitles.mediaKey(r, index())
-        if (media != null) p4VoiceController?.seeked(scope.sessionId, media)
-        p4VoiceSpeaking = false
+        if (media != null) p4VoiceController?.seeked(scope.sessionId, media, targetMs)
     }
 
     private fun setP4VoiceMode(next: String) {
@@ -91,7 +87,6 @@ VOICE_FIELDS = """    private var p4VoiceController: P4VoiceoverController? = nu
         val controller = p4VoiceController ?: return
         p4VoiceMode = next
         controller.setMode(next)
-        if (next == "SUBS") p4VoiceSpeaking = false
     }
 
     private fun cancelP3ViewerAndP4(current: PlayRequest?) {
@@ -142,16 +137,16 @@ def patch_activity(text: str) -> str:
                 'p4ReadyLabel() else "Bật Vietsub AI", "AD01.10")')
     text = once(text, '        add(if (p4BackgroundEnabled()) "Nền mờ phụ đề: Bật"',
                 MENU + '        add(if (p4BackgroundEnabled()) "Nền mờ phụ đề: Bật"')
-    # Suppress only current AI overlay while the cue is actually speaking.
+    # VOICE is a presentation choice, including pauses and missing WAVs.
     # No native track changes, no lost G1 cursor or persistent OFF on VOICE.
     text = once(text, 'val text = if (nativeSelected || session.error != null) "" else',
                 'val text = if (nativeSelected || session.error != null ||\n' +
-                '                (p4VoiceMode == "VOICE" && p4VoiceSpeaking)) "" else')
+                '                (p4VoiceMode == "VOICE")) "" else')
     if text.count("engine.seekTo(t)") != 2:
         raise ValueError("P4_VOICE_SEEK_ANCHOR_DRIFT")
-    text = text.replace("engine.seekTo(t)", "p4ResetVoiceOnSeek(); engine.seekTo(t)")
+    text = text.replace("engine.seekTo(t)", "p4ResetVoiceOnSeek(t); engine.seekTo(t)")
     text = once(text, "seeker.take()?.let { engine.seekTo(it) }",
-                "seeker.take()?.let { p4ResetVoiceOnSeek(); engine.seekTo(it) }")
+                "seeker.take()?.let { p4ResetVoiceOnSeek(it); engine.seekTo(it) }")
     return text
 
 def patch_vlc(text: str) -> str:

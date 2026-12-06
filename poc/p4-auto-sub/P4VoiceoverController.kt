@@ -31,7 +31,8 @@ internal class P4VoiceoverController(
     private var inflight = false
     private var lastFetchAt = 0L
     private var lastPosition: Long? = null
-    private var epochStartMs: Long? = null
+    private var seekTargetMs: Long? = null
+    private var seekRequestedAt = 0L
     private var failures = 0
     private var failedCue = -1
     private var failedCueAttempts = 0
@@ -49,7 +50,7 @@ internal class P4VoiceoverController(
             player.reset()
             receiver.resetForSeek(sid, mediaKey)
             cursor = 0
-            epochStartMs = null
+            seekTargetMs = null
         }
         failures = 0
         failedCue = -1
@@ -71,6 +72,14 @@ internal class P4VoiceoverController(
             close() // Never leak A's prepared voiceover into B.
             return false
         }
+        // Explicit seek invalidates old audio immediately; the next engine
+        // tick may still expose the pre-seek position. Do not fetch it again.
+        val target = seekTargetMs
+        if (target != null) {
+            if (!P4VoiceoverTimeline.seekSettled(target, positionMs,
+                    SystemClock.uptimeMillis() - seekRequestedAt)) return false
+            seekTargetMs = null
+        }
         if (P4VoiceoverTimeline.discontinuity(lastPosition, positionMs)) {
             seeked(activeSession, activeMedia)
         }
@@ -79,13 +88,12 @@ internal class P4VoiceoverController(
             player.reset()
             return false
         }
-        if (epochStartMs == null && playing && !buffering) epochStartMs = positionMs
         val speaking = player.tick(positionMs, playing, buffering)
         val now = SystemClock.uptimeMillis()
         val fetchIntervalMs = if (failures > 0) 5_000L else 1_800L
         val elapsedMs = now - lastFetchAt
-        if (!playing || buffering || inflight || !player.hasCapacity ||
-            elapsedMs < fetchIntervalMs) {
+        // Preparation is safe while paused/buffering; only AudioTrack.tick plays.
+        if (inflight || !player.hasCapacity || elapsedMs < fetchIntervalMs) {
             return speaking
         }
         lastFetchAt = now
@@ -94,7 +102,8 @@ internal class P4VoiceoverController(
         val after = cursor
         Thread {
             val page = try {
-                P4VoiceoverLanClient.listCues(host, port, sid, secret, certPin, after)
+                P4VoiceoverLanClient.listCues(host, port, sid, secret, certPin, after,
+                    positionMs.coerceAtLeast(0L))
             } catch (exc: Exception) {
                 main.post {
                     if (closed || generation != token) return@post
@@ -131,10 +140,9 @@ internal class P4VoiceoverController(
                 }
                 receiver.verify(offer, sid, mediaKey)
                 previous = offer.cueNumber
-                // Only exclude history predating this enable/seek epoch.
-                // A queued or late-produced cue within the epoch must finish.
-                val epoch = epochStartMs ?: sampledPosition
-                if (P4VoiceoverTimeline.beforeEpoch(offer.endMs, epoch)) {
+                // Relevance is evaluated against the current VLC clock, not
+                // the frozen seek/enable epoch. Never begin expired dialogue.
+                if (!P4VoiceoverTimeline.canStart(offer.startMs, offer.endMs, sampledPosition)) {
                     cursor = offer.cueNumber
                     continue
                 }
@@ -155,7 +163,14 @@ internal class P4VoiceoverController(
                             return@post
                         }
                         try {
-                            if (prepared != null) {
+                            if (!P4VoiceoverTimeline.canStart(selected.startMs,
+                                    selected.endMs, lastPosition ?: sampledPosition)) {
+                                prepared?.close()
+                                cursor = selected.cueNumber
+                                failedCue = -1
+                                failedCueAttempts = 0
+                                lastFetchAt = 0L
+                            } else if (prepared != null) {
                                 val outcome = receiver.receive(
                                     selected, sid, mediaKey, mode, "VLC") {
                                     player.enqueue(prepared)
@@ -199,10 +214,12 @@ internal class P4VoiceoverController(
         } catch (_: Exception) {
             // No trust is granted to a malformed list; subtitles keep going.
         }
+        // A page containing only expired offers need not wait another poll.
+        if (page.more && cursor > 0 && cursor == previous) lastFetchAt = 0L
         inflight = false
     }
 
-    internal fun seeked(activeSession: String, activeMedia: String) {
+    internal fun seeked(activeSession: String, activeMedia: String, targetMs: Long? = null) {
         if (closed || activeSession != sid || activeMedia != mediaKey) return
         generation++
         inflight = false
@@ -210,7 +227,8 @@ internal class P4VoiceoverController(
         player.reset()
         receiver.resetForSeek(sid, mediaKey)
         lastPosition = null
-        epochStartMs = null
+        seekTargetMs = if (mode == "SUBS") null else targetMs
+        seekRequestedAt = SystemClock.uptimeMillis()
         failures = 0
         failedCue = -1
         failedCueAttempts = 0

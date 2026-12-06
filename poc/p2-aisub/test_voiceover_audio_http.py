@@ -192,6 +192,46 @@ class PairedAudioLaneTests(unittest.TestCase):
         self.assertEqual(code, 200)
         self.assertEqual(hashlib.sha256(wav).hexdigest(), full[0].wav_sha256)
 
+    def test_timestamp_manifest_seek_forward_backward_and_auth(self):
+        # 96 cues > three legacy pages. Seek near cue 90 directly, no
+        # historical offers or provider/model operation.
+        rows = tuple(Cue(n, (n - 1) * 2000, n * 2000 - 100, "Xin chào.")
+                     for n in range(1, 97))
+        rev = Revision(MEDIA, self.source_sha)
+        rev.translated_count = rev.total_count = len(rows)
+        rev.last_end_ms = rows[-1].end_ms
+        rev.payload = render(rows, "srt")
+        rev.sha256 = hashlib.sha256(rev.payload).hexdigest()
+        lane = VoiceoverAudioLane(store=self.store)
+        for cue in plan_voiceover(rev, voice_id=DEFAULT_VOICE_CACHE_ID).new_cues:
+            receipt, _ = self.store.synthesize(cue, [[0.1] * 480])
+            lane.on_audio_ready(rev, cue, receipt)
+        url = "/p4/voice/" + self.sid
+        def at(ms, nonce, after=0):
+            return self._get(url, self._auth(f"manifest:{after}:{ms}", nonce)
+                | {"X-P4-At-Ms": str(ms), "X-P4-After-Cue": str(after)}, lane=lane)
+        code, _, body = at(178000, "9" * 32)
+        self.assertEqual(code, 200)
+        offers = json.loads(body)["offers"]
+        self.assertEqual([x["cue_number"] for x in offers], list(range(90, 97)))
+        self.assertFalse(json.loads(body)["more"])
+        code, _, body = at(178000, "a" * 32, 90)
+        self.assertEqual(code, 200)
+        self.assertEqual(json.loads(body)["offers"][0]["cue_number"], 91)
+        code, _, body = at(4000, "b" * 32)
+        self.assertEqual(code, 200)
+        self.assertEqual(json.loads(body)["offers"][0]["cue_number"], 3)
+        self.assertTrue(json.loads(body)["more"])
+        self.assertEqual(at(192000, "c" * 32)[0], 204)
+        self.assertEqual(self._get(url, self._auth("manifest:0:178000", "d" * 32)
+            | {"X-P4-At-Ms": "4000"}, lane=lane)[0], 401)
+        self.assertEqual(self._get(url, self._auth("manifest:0", "e" * 32)
+            | {"X-P4-At-Ms": "4000"}, lane=lane)[0], 401)
+        self.assertEqual(self._get(url, {"X-P4-At-Ms": "004000"}, lane=lane)[0], 400)
+        code, _, body = self._get(url, self._auth("manifest:0", "f" * 32), lane=lane)
+        self.assertEqual(code, 200)
+        self.assertEqual(json.loads(body)["offers"][0]["cue_number"], 1)
+
     def test_replay_and_cross_endpoint_auth_rejected(self):
         url = "/p4/voice/" + self.sid
         hdr = self._auth("manifest:0", "3" * 32)

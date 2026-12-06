@@ -48,5 +48,19 @@ jobs:
           # Compile the actual Android consumer against the hosted SDK, no APK/device.
           android_jar="$(find "${ANDROID_HOME:?}/platforms" -maxdepth 2 -name android.jar | sort -V | tail -n 1)"
           test -f "$android_jar"
-          kotlinc -classpath "$android_jar" poc/p4-auto-sub/P4VoiceoverTimeline.kt poc/p4-auto-sub/P4VoiceoverReceiver.kt poc/p4-auto-sub/P4VoiceoverAudioTrack.kt -d "$RUNNER_TEMP/p4-voice-native.jar"
+          # Use the same pinned P4 dependencies as the actual OMP build.
+          p4_base=a6bd7882054b2d942809502c34c25c5b9c682cd1
+          p4_root="$RUNNER_TEMP/p4-voice-baseline"
+          git init -q "$p4_root"
+          git -C "$p4_root" fetch --quiet --depth 1 --no-tags https://github.com/trung-via/torrent-tv-vietsub.git "$p4_base"
+          test "$(git -C "$p4_root" rev-parse FETCH_HEAD)" = "$p4_base"
+          git -C "$p4_root" checkout --quiet "$p4_base" -- poc/p4-auto-sub poc/p2-aisub
+          python3 poc/p2-source/p4_applied_cursor.py --baseline-root "$p4_root"
+          kotlinc -classpath "$android_jar" \
+            "$p4_root/poc/p4-auto-sub/P4LanClient.kt" \
+            "$p4_root/poc/p4-auto-sub/P4PinnedTls.kt" \
+            "$p4_root/poc/p4-auto-sub/P4SignedReceiver.kt" \
+            poc/p4-auto-sub/P4VoiceoverTimeline.kt poc/p4-auto-sub/P4VoiceoverReceiver.kt \
+            poc/p4-auto-sub/P4VoiceoverAudioTrack.kt poc/p4-auto-sub/P4VoiceoverLanClient.kt \
+            poc/p4-auto-sub/P4VoiceoverController.kt -d "$RUNNER_TEMP/p4-voice-native.jar"
           echo P4_VOICE_NATIVE_COMPILE_PASS_NOT_DEVICE_AUDIO
