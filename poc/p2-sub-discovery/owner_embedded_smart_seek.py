@@ -591,6 +591,160 @@ def capture(reader, *, prior=None, max_new=120):
                            state, len(found) - before)
 
 
+
+@dataclass(frozen=True)
+class EmbeddedSegment:
+    number: int
+    ordinals: tuple[int, ...]
+    handoff: object
+    job: str
+
+
+@dataclass(frozen=True)
+class EmbeddedAggregate:
+    source_fingerprint: str
+    index_sha256: str
+    track: int
+    ordinals: tuple[int, ...]
+    indexed_count: int
+    sha256: str
+    payload: bytes
+
+    @property
+    def index_complete(self):
+        # Matroska Cues coverage is NOT proof of full-film subtitle coverage.
+        return len(self.ordinals) == self.indexed_count
+
+
+def _segment_handoff(index, found, ordinals):
+    from assumed_source_handoff import AssumedEnglishSubtitle
+    from automatic_lean120_worker import _json_bytes
+    from cue_pipeline import Cue, render
+    # A segment's identity includes exact track/index and ordinal membership,
+    # not its position in the growing aggregate or a mutable SRT filename.
+    key = hashlib.sha256(_json_bytes({
+        "schema": "TTV-EMBEDDED-SEGMENT-V1",
+        "source": index.source_fingerprint, "track": index.track,
+        "index": index.sha256, "ordinals": ordinals,
+    })).hexdigest()
+    data = render(tuple(Cue(i, *found[o])
+                        for i, o in enumerate(ordinals, 1)), "srt")
+    return AssumedEnglishSubtitle.from_supplied(
+        media_key="media." + key, fmt="srt", source_bytes=data)
+
+
+def _segment_record(segment):
+    return {"schema": "TTV-EMBEDDED-SEGMENT-V1",
+            "number": segment.number, "ordinals": list(segment.ordinals),
+            "source_sha256": segment.handoff.source_sha256,
+            "media_key": segment.handoff.media_key, "job": segment.job}
+
+
+def _segment_from_capture(saved, found, worker, number, ordinals):
+    if (type(number) is not int or number < 1
+            or not isinstance(ordinals, tuple)
+            or not 0 < len(ordinals) <= (20 if number == 1 else 120)
+            or any(type(o) is not int or o not in found for o in ordinals)
+            or tuple(sorted(set(ordinals))) != ordinals):
+        raise SmartSeekUnavailable("SMART_SEEK_SEGMENT_ORDINAL_INVALID")
+    handoff = _segment_handoff(saved.index, found, ordinals)
+    return EmbeddedSegment(number, ordinals, handoff,
+                           worker.job_fingerprint(handoff))
+
+
+def read_segments(root, saved, worker):
+    """Read-only replay of immutable EN membership and pinned LEAN120 job IDs."""
+    found = _validate_capture(saved, saved.index.source_fingerprint,
+                              saved.index.file_size)
+    folder = _checkpoint_dir(root, saved.index.source_fingerprint)
+    used = set()
+    result = []
+    for n, path in enumerate(sorted(folder.glob("segment-*.json")), 1):
+        try:
+            if (path.name != "segment-%05d.json" % n
+                    or path.is_symlink() or not path.is_file()
+                    or not 0 < path.stat().st_size <= 8192):
+                raise ValueError()
+            row = json.loads(path.read_bytes())
+            if not isinstance(row, dict) or not isinstance(row.get("ordinals"), list):
+                raise ValueError()
+            seg = _segment_from_capture(saved, found, worker, n,
+                                        tuple(row["ordinals"]))
+            # Refuse profile/job drift rather than creating another paid job.
+            if row != _segment_record(seg) or used.intersection(seg.ordinals):
+                raise ValueError()
+            used.update(seg.ordinals)
+            result.append(seg)
+        except (OSError, ValueError, TypeError, KeyError, RecursionError):
+            raise SmartSeekUnavailable("SMART_SEEK_SEGMENT_CHECKPOINT_INVALID") from None
+    return tuple(result)
+
+
+def prepare_segments(root, saved, worker):
+    """Freeze new ordinal groups BEFORE any translation; no provider here.
+
+    Caller is the existing single Owner for this media. EN snapshots must be
+    durable first. Leave small tails pending until the index is captured.
+    """
+    from automatic_lean120_worker import _commit_new, _json_bytes
+    durable = load_capture(root, saved.index.source_fingerprint,
+                           saved.index.file_size)
+    if durable is None or durable.index != saved.index or durable.cues != saved.cues:
+        raise SmartSeekUnavailable("SMART_SEEK_SEGMENT_CAPTURE_NOT_COMMITTED")
+    found = _validate_capture(saved, saved.index.source_fingerprint,
+                              saved.index.file_size)
+    result = list(read_segments(root, saved, worker))
+    used = {o for seg in result for o in seg.ordinals}
+    pending = sorted(set(found) - used)
+    folder = _checkpoint_dir(root, saved.index.source_fingerprint)
+    while pending:
+        limit = 20 if not result else 120
+        if len(pending) < limit and len(found) != len(saved.index.points):
+            break
+        seg = _segment_from_capture(saved, found, worker, len(result) + 1,
+                                    tuple(pending[:limit]))
+        _commit_new(folder / ("segment-%05d.json" % seg.number),
+                    _json_bytes(_segment_record(seg)))
+        result.append(seg)
+        del pending[:limit]
+    return tuple(result)
+
+
+def aggregate_segments(root, saved, worker):
+    """Restore VI only from existing durable LEAN120 commits, no model call.
+
+    The aggregate is independent of the ordinary prefix feed. Ordinal
+    membership survives insertion before/between/after previous cues.
+    """
+    from owner_r2_progressive_registry import R2OwnerProgressiveRegistry
+    from cue_pipeline import Cue, parse_cues, render
+    found = _validate_capture(saved, saved.index.source_fingerprint,
+                              saved.index.file_size)
+    translated = {}
+    for seg in read_segments(root, saved, worker):
+        revision = R2OwnerProgressiveRegistry._committed_revision(worker, seg.handoff)
+        if revision is None:
+            continue
+        cues = parse_cues(revision.payload, "srt")
+        if len(cues) != revision.translated_count or len(cues) > len(seg.ordinals):
+            raise SmartSeekUnavailable("SMART_SEEK_SEGMENT_VI_INVALID")
+        for ordinal, cue in zip(seg.ordinals, cues):
+            start, end, _ = found[ordinal]
+            if (cue.start_ms, cue.end_ms) != (start, end) or ordinal in translated:
+                raise SmartSeekUnavailable("SMART_SEEK_SEGMENT_VI_INVALID")
+            translated[ordinal] = cue
+    if not translated:
+        return None
+    ordinals = tuple(sorted(translated))
+    payload = render(tuple(Cue(i, translated[o].start_ms,
+                               translated[o].end_ms, translated[o].text)
+                           for i, o in enumerate(ordinals, 1)), "srt")
+    parse_cues(payload, "srt")
+    return EmbeddedAggregate(saved.index.source_fingerprint, saved.index.sha256,
+                             saved.index.track, ordinals, len(saved.index.points),
+                             hashlib.sha256(payload).hexdigest(), payload)
+
+
 def selected_capture(config, media, selected, *, private_root=None, prior=None):
     """Entry seam for Owner: caller already authenticated the selected film.
     No global state, no title enumeration, no /ffp or FFmpeg.

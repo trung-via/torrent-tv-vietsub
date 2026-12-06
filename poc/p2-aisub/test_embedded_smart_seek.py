@@ -118,3 +118,58 @@ class EmbeddedSmartSeekTests(unittest.TestCase):
         with self.assertRaisesRegex(SmartSeekUnavailable,"CHECKPOINT_IDENTITY"):
             capture(other,prior=final)
 
+    def test_segment_membership_survives_earlier_insert_and_provider_resume(self):
+        from owner_embedded_smart_seek import (
+            EmbeddedIndex, prepare_segments, read_segments, aggregate_segments,
+        )
+        from automatic_lean120_worker import AutomaticLean120Worker
+        from test_automatic_lean120_worker import FakeAntigravity, PROFILE
+        from cue_pipeline import parse_cues
+        from unittest.mock import patch
+        points = tuple((i * 2000, i * 10, 0) for i in range(145))
+        index = EmbeddedIndex("b"*64, 10000, 7, 1000000, 0, 10000,
+                              "c"*64, points)
+        def captured(ids):
+            return EmbeddedCapture(index, tuple((i, i*2000, i*2000+1000,
+                "Synthetic EN %d" % i) for i in sorted(ids)), "SMART_SEEK_PARTIAL", len(ids))
+        first = captured(range(100,120))
+        final = captured(range(145))
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            provider = FakeAntigravity()
+            worker = AutomaticLean120Worker(state_root=root/"p2", profile=PROFILE,
+                glossary={}, runner=provider, first_window_cues=20)
+            with self.assertRaisesRegex(SmartSeekUnavailable, "CAPTURE_NOT_COMMITTED"):
+                prepare_segments(root, first, worker)
+            save_capture(root, first)
+            seg, = prepare_segments(root, first, worker)
+            self.assertEqual(seg.ordinals, tuple(range(100,120)))
+            self.assertIsNone(aggregate_segments(root, first, worker))
+            worker.run(seg.handoff)
+            early = aggregate_segments(root, first, worker)
+            self.assertEqual(early.ordinals, seg.ordinals)
+            self.assertFalse(early.index_complete)
+            save_capture(root, final)
+            plans = prepare_segments(root, final, worker)
+            self.assertEqual([len(p.ordinals) for p in plans], [20,120,5])
+            self.assertEqual(plans[0], seg)
+            self.assertEqual(plans, read_segments(root, final, worker))
+            self.assertEqual(plans, prepare_segments(root, final, worker))
+            for p in plans:
+                worker.run(p.handoff)
+            self.assertEqual(sum(map(len, provider.calls)), 145)
+            calls = list(provider.calls)
+            with patch.object(worker, "run", side_effect=AssertionError("no provider")):
+                latest = aggregate_segments(root, final, worker)
+                self.assertEqual(latest.ordinals, tuple(range(145)))
+                self.assertTrue(latest.index_complete)
+                cues = parse_cues(latest.payload, "srt")
+                self.assertEqual([c.start_ms for c in cues], [i*2000 for i in range(145)])
+                self.assertEqual(cues[100].text, parse_cues(early.payload, "srt")[0].text)
+            self.assertEqual(provider.calls, calls)
+            # Profile/glossary changes must not silently create new job IDs.
+            changed = AutomaticLean120Worker(state_root=root/"p2", profile=PROFILE,
+                glossary={"Synthetic":"Khác"}, runner=provider, first_window_cues=20)
+            with self.assertRaisesRegex(SmartSeekUnavailable, "SEGMENT_CHECKPOINT_INVALID"):
+                read_segments(root, final, changed)
+
