@@ -143,7 +143,7 @@ internal class P4VoiceoverAudioTrack {
                         track.state != AudioTrack.STATE_INITIALIZED) {
                         throw IllegalStateException("P4_VOICE_AUDIO_TRACK_NOT_READY")
                     }
-                    val quiet = if (offer.voiceId == P4VoiceoverTimeline.ADAPTIVE_VOICE_ID)
+                    val quiet = if (P4VoiceoverTimeline.isAdaptiveVoice(offer.voiceId))
                         P4VoiceoverTimeline.quietWindow(wav) else null
                     return Prepared(offer, track, pcmLength / 2, quiet)
                 } catch (exc: Exception) {
@@ -213,7 +213,7 @@ internal class P4VoiceoverAudioTrack {
                 queuedKeys.remove(cue.ttsKey)
                 continue
             }
-            val adaptive = cue.voiceId == P4VoiceoverTimeline.ADAPTIVE_VOICE_ID
+            val adaptive = P4VoiceoverTimeline.isAdaptiveVoice(cue.voiceId)
             val window = if (adaptive) P4VoiceoverTimeline.adaptiveWindow(
                 cue.startMs, cue.endMs, cue.durationMs, previousEndMs,
                 pending.higherEntry(first.key)?.value?.offer?.startMs) else null
