@@ -10,8 +10,18 @@ internal object P4VoiceoverTimeline {
         previousMs != null &&
         (currentMs + 500L < previousMs || currentMs - previousMs > 2_500L)
 
-    /** Ignore history only at enable/seek, never because queued speech runs late. */
-    fun beforeEpoch(endMs: Long, epochStartMs: Long): Boolean = endMs <= epochStartMs
+    // Start only relevant, not-yet-spoken cues. A long active sentence can
+    // still finish during ordinary uninterrupted playback.
+    fun canStart(startMs: Long, endMs: Long, positionMs: Long): Boolean =
+        endMs > positionMs && positionMs - startMs <= 1_000L
+
+    fun staleOnResume(startMs: Long, endMs: Long, startedAtMs: Long,
+                      positionMs: Long): Boolean =
+        endMs <= positionMs &&
+            (startedAtMs - startMs > 500L || positionMs - endMs > 1_500L)
+
+    fun seekSettled(targetMs: Long, positionMs: Long, elapsedMs: Long): Boolean =
+        kotlin.math.abs(positionMs - targetMs) <= 1_000L || elapsedMs >= 2_000L
 
     const val ADAPTIVE_VOICE_ID = "mai_anh_v3turbo_385_int8_cpu8_avd1"
     data class Window(val startMs: Long, val deadlineMs: Long)

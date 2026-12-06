@@ -361,7 +361,7 @@ class PairedActivation:
         if (not isinstance(session_id, str)
                 or not SESSION_RX.fullmatch(session_id)
                 or not isinstance(scope, str)
-                or not re.fullmatch(r"(manifest:[0-9]{1,6}|audio:[0-9a-f]{64})", scope)
+                or not re.fullmatch(r"(manifest:[0-9]{1,6}(?::[0-9]{1,12})?|audio:[0-9a-f]{64})", scope)
                 or not isinstance(nonce, str)
                 or not NONCE_RX.fullmatch(nonce)
                 or not isinstance(signature, str)
@@ -529,7 +529,15 @@ def make_paired_handler(
                         or int(raw_cursor) > 100_000):
                     self.send_error(400); return
                 after_cue = int(raw_cursor)
+                raw_position = self.headers.get("X-P4-At-Ms")
+                at_ms = None
+                if raw_position is not None:
+                    if not re.fullmatch(r"(0|[1-9][0-9]{0,11})", raw_position):
+                        self.send_error(400); return
+                    at_ms = int(raw_position)
                 scope = "manifest:" + raw_cursor
+                if at_ms is not None:
+                    scope += ":" + raw_position
             else:
                 tts_key = parts[3]
                 if not re.fullmatch(r"[0-9a-f]{64}", tts_key):
@@ -545,7 +553,8 @@ def make_paired_handler(
             try:
                 if is_manifest:
                     payload = voiceover_lane.manifest(
-                        feed, signer=controller.sign_voiceover, after_cue=after_cue)
+                        feed, signer=controller.sign_voiceover, after_cue=after_cue,
+                        at_ms=at_ms)
                     has_offers = bool(json.loads(payload)["offers"])
                     if not has_offers:
                         self.send_response(204)
