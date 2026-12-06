@@ -11,7 +11,7 @@ from pathlib import Path
 NATIVE = (
     "P4VoiceoverReceiver.kt", "P4VoiceoverLanClient.kt",
     "P4VoiceoverAudioTrack.kt", "P4VoiceoverTimeline.kt",
-    "P4VoiceoverController.kt",
+    "P4VoiceoverController.kt", "P4SubtitleCapsuleView.kt",
 )
 
 CANCEL_BODY = """                handler.removeCallbacks(p3ActivationTick)
@@ -175,9 +175,79 @@ def once(text: str, old: str, new: str) -> str:
         raise ValueError("P4_VOICE_CURRENT_ANCHOR_DRIFT " + old.strip()[:80])
     return text.replace(old, new, 1)
 
+# Exact historical P4 block used by the existing pinned composition.
+CAPSULE_OLD_STYLE = """    /** One rounded translucent patch per *visual* subtitle line.
+     * TextView's normal background spans the longest line and obscures video. */
+    private fun styledP4Text(text: String): CharSequence {
+        if (!p4BackgroundEnabled() || text.isEmpty()) return text
+        val density = resources.displayMetrics.density
+        val padded = android.text.SpannableString(text)
+        padded.setSpan(object : android.text.style.LineBackgroundSpan {
+            override fun drawBackground(
+                canvas: android.graphics.Canvas, paint: android.graphics.Paint,
+                left: Int, right: Int, top: Int, baseline: Int, bottom: Int,
+                value: CharSequence, start: Int, end: Int, lineNumber: Int,
+            ) {
+                // The callback is per rendered line, including automatic wrapping.
+                // Trim a trailing newline/whitespace so it does not extend the patch.
+                var last = end
+                while (last > start && value[last - 1].isWhitespace()) last--
+                if (last <= start) return
+                val lineWidth = paint.measureText(value, start, last)
+                val padX = 12f * density
+                val padY = 3f * density
+                val center = (left + right) / 2f
+                val bg = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
+                    color = android.graphics.Color.argb(155, 0, 0, 0)
+                }
+                canvas.drawRoundRect(center - lineWidth / 2f - padX,
+                    top.toFloat() - padY, center + lineWidth / 2f + padX,
+                    bottom.toFloat() + padY, 8f * density, 8f * density, bg)
+            }
+        }, 0, padded.length, android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+        return padded
+    }
+
+    private fun applyP4Background(view: android.widget.TextView) {
+        // No view-wide rectangle. Rebuild the per-line span without reloading media.
+        val raw = view.text.toString()
+        view.background = null
+        view.text = styledP4Text(raw)
+    }
+
+"""
+CAPSULE_NEW_STYLE = """    private fun applyP4Background(view: P4SubtitleCapsuleView) {
+        view.setCapsuleEnabled(p4BackgroundEnabled())
+        // Keep the existing text width and bottom baseline when toggled.
+        val density = resources.displayMetrics.density
+        val margin = (32 * density).toInt()
+        view.maxWidth = resources.displayMetrics.widthPixels - 2 * margin +
+            view.paddingLeft + view.paddingRight
+        val params = view.layoutParams as? android.widget.FrameLayout.LayoutParams
+        if (params != null) {
+            params.bottomMargin = (54 * density).toInt() - view.paddingBottom
+            view.layoutParams = params
+        }
+    }
+
+"""
+
+def patch_capsule(text: str) -> str:
+    """Replace only the AI cue appearance; retain menu/prefs/clock/lifecycle."""
+    text = once(text, CAPSULE_OLD_STYLE, CAPSULE_NEW_STYLE)
+    text = once(text, "private var p4OverlayView: android.widget.TextView?",
+                "private var p4OverlayView: P4SubtitleCapsuleView?")
+    text = once(text, "private fun ensureP4OverlayView(): android.widget.TextView",
+                "private fun ensureP4OverlayView(): P4SubtitleCapsuleView")
+    text = once(text, "val view = android.widget.TextView(this).apply {",
+                "val view = P4SubtitleCapsuleView(this).apply {")
+    text = once(text, "view.text = styledP4Text(text)", "view.text = text")
+    return text
+
 def patch_activity(text: str) -> str:
     if "p4VoiceController:" in text:
         raise ValueError("P4_VOICE_ALREADY_APPLIED")
+    text = patch_capsule(text)
     text = once(text, "    private var p4ActivationInFlight = false",
                 VOICE_FIELDS + "    private var p4ActivationInFlight = false")
     text = once(text, START.splitlines()[0], START)

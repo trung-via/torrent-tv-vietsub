@@ -8,6 +8,7 @@ on:
       - 'poc/p2-sub-discovery/**'
       - 'poc/p3-vietsub-trigger/**'
       - 'poc/p4-auto-sub/P4Voiceover*.kt'
+      - 'poc/p4-auto-sub/P4SubtitleCapsuleView.kt'
       - '.github/workflows/tv-p2-aisub-ci.yml'
 
 permissions:
@@ -62,5 +63,9 @@ jobs:
             "$p4_root/poc/p4-auto-sub/P4SignedReceiver.kt" \
             poc/p4-auto-sub/P4VoiceoverTimeline.kt poc/p4-auto-sub/P4VoiceoverReceiver.kt \
             poc/p4-auto-sub/P4VoiceoverAudioTrack.kt poc/p4-auto-sub/P4VoiceoverLanClient.kt \
-            poc/p4-auto-sub/P4VoiceoverController.kt -d "$RUNNER_TEMP/p4-voice-native.jar"
+            poc/p4-auto-sub/P4VoiceoverController.kt poc/p4-auto-sub/P4SubtitleCapsuleView.kt \
+            -d "$RUNNER_TEMP/p4-voice-native.jar"
+          # Validate the exact old style and cue seam, not only a synthetic fixture.
+          PYTHONPATH=poc/p2-source python3 -c 'import runpy, sys; from p4_voiceover_overlay import patch_capsule; old=runpy.run_path(sys.argv[1])["ACTIVITY_BRIDGE"]; new=patch_capsule(old); assert "P4SubtitleCapsuleView(this)" in new and "LineBackgroundSpan" not in new' "$p4_root/poc/p4-auto-sub/activity_patch.py"
+          echo P4_CONNECTED_CAPSULE_SOURCE_COMPILE_PASS_NOT_DEVICE_VISUAL
           echo P4_VOICE_NATIVE_COMPILE_PASS_NOT_DEVICE_AUDIO
