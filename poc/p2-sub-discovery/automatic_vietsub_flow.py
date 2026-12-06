@@ -317,7 +317,7 @@ class AutomaticVietsubFlow:
                 return AutoResult("REVIEW_REQUIRED", embedded_state="WAIT_CACHE",
                                   embedded_reason=reason)
         else:
-            reason = saved.state
+            reason = saved.range_reason or saved.state
             self.emit("AUTO_EMBEDDED_CAPTURE_REASON=" + reason)
 
         def deliver(aggregate):

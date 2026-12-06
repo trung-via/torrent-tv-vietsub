@@ -311,6 +311,7 @@ class EmbeddedCapture:
     cues: tuple[tuple[int, int, int, str], ...]
     state: str
     new_cues: int
+    range_reason: str | None = None  # per-step diagnostic; not a checkpoint field
 
 
 def _end(q, n, limit):
@@ -654,6 +655,7 @@ def capture(reader, *, prior=None, max_new=120):
         ready.sort(key=lambda i: (abs((index.segment + index.points[i][1]) // p - rp), i))
     clusters = {}
     state = "SMART_SEEK_WAIT_CACHE"
+    range_reason = None
     for ordinal in ready:
         if len(found) - before >= max_new:
             break
@@ -667,6 +669,8 @@ def capture(reader, *, prior=None, max_new=120):
                 # Earlier/later verified ordinals keep their immutable identity.
                 # The failed window is retried only by the next normal step.
                 state = exc.code
+                if range_reason is None:
+                    range_reason = exc.code
                 if reader.direct_ranges:
                     continue
                 break
@@ -680,7 +684,7 @@ def capture(reader, *, prior=None, max_new=120):
     elif len(found) > before and state == "SMART_SEEK_WAIT_CACHE":
         state = "SMART_SEEK_PARTIAL"
     return EmbeddedCapture(index, tuple((i, *found[i]) for i in sorted(found)),
-                           state, len(found) - before)
+                           state, len(found) - before, range_reason)
 
 
 

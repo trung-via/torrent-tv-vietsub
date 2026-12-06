@@ -114,6 +114,13 @@ class EmbeddedSmartSeekTests(unittest.TestCase):
             result=capture(rd())
         self.assertEqual(tuple(x[0] for x in result.cues),(0,2))
         self.assertEqual(result.state,"SMART_SEEK_RANGE_TIMEOUT")
+        self.assertEqual(result.range_reason,"SMART_SEEK_RANGE_TIMEOUT")
+        with patch("owner_embedded_smart_seek._cue",side_effect=[
+                SmartSeekUnavailable("SMART_SEEK_RANGE_TIMEOUT"),
+                SmartSeekUnavailable("SMART_SEEK_TIME_BUDGET")]):
+            bounded=capture(rd())
+        self.assertEqual(bounded.state,"SMART_SEEK_TIME_BUDGET")
+        self.assertEqual(bounded.range_reason,"SMART_SEEK_RANGE_TIMEOUT")
         with tempfile.TemporaryDirectory() as tmp:
             root=Path(tmp)
             save_capture(root,result)
