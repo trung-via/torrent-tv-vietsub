@@ -1054,6 +1054,14 @@ for ($i=0; $i -lt $waitSeconds; $i++) {
             }
         }
     }
+    if ($receipt.operation -ceq 'owner-avd07-reference-readout' -and $receipt.result -ceq 'SUCCESS') {
+        $v=Get-Content -LiteralPath (Join-Path $outbox ('avd07-readout-'+$nonce+'.json')) -Raw|ConvertFrom-Json
+        if($v.nonce -cne $nonce -or $v.prior -cnotmatch '^[a-f0-9]{32}$' -or $v.type -cnotmatch '^[A-Za-z_][A-Za-z0-9_]{0,80}$' -or $v.reason -cnotmatch '^[A-Z_]{2,64}$' -or [int]$v.line -lt 0 -or [int]$v.line -gt 200){throw 'AVD07_READOUT_INVALID'}
+        Write-Output ('AVD07_EXCEPTION='+$v.type)
+        Write-Output ('AVD07_SOURCE_LINE='+$v.line)
+        Write-Output ('AVD07_REASON='+$v.reason)
+        Write-Output ('AVD07_ARTIFACTS_REF_PROFILE_DEMO='+[int][bool]$v.reference+[int][bool]$v.profile+[int][bool]$v.demo)
+    }
     if ($receipt.operation -ceq 'owner-avd07-reference-demo' -and $receipt.result -ceq 'SUCCESS') {
         $v=Get-Content -LiteralPath (Join-Path $outbox ('avd07-reference-'+$nonce+'.json')) -Raw|ConvertFrom-Json
         if($v.nonce -cne $nonce -or $v.status -cnotin @('PASS','FAILED','MISSING') -or $v.error -cnotmatch '^(NONE|AVD07_[A-Z_]+)$'){throw 'AVD07_RECEIPT_INVALID'}

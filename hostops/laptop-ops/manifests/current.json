@@ -1,9 +1,9 @@
 {
   "schema": "TTV-LAPTOP-HOSTOPS-OPERATION-V1",
-  "operation": "owner-avd07-reference-demo",
-  "category": "development",
+  "operation": "owner-avd07-reference-readout",
+  "category": "diagnostics",
   "risk": "ROUTINE",
-  "script_path": "hostops/laptop-ops/operations/owner-avd07-reference-demo.ps1",
-  "script_sha256": "2f3f59340a79d54ec702538285627d01fbf1cf55fb370fd8e1ca2ec600ece659",
+  "script_path": "hostops/laptop-ops/operations/owner-avd07-reference-readout.ps1",
+  "script_sha256": "3d8b0689648463be561d970cbd1bb05eabf2d1b87ee07e61909ec15639dc98c8",
   "arguments": []
 }
