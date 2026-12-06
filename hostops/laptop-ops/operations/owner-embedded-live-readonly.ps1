@@ -1,4 +1,4 @@
-# EF-R05C one-shot read-only observation; never call /play, /ffp, AGY or worker.
+# EF-R05D read-only observation of resumed existing event; no provider or media range call.
 Set-StrictMode -Version Latest
 $ErrorActionPreference='Stop'
 if($env:GITHUB_ACTIONS -eq 'true' -or -not [Environment]::UserInteractive){throw 'OWNER_CONTEXT_REQUIRED'}
@@ -12,7 +12,7 @@ class NoRedirect(HTTPRedirectHandler):
     def redirect_request(self,*args): return None
 root=pathlib.Path(os.environ["LOCALAPPDATA"])/"TorrentTVVietsub"
 owner=root/"OwnerBridge"
-out=dict(scope="UNVERIFIED",event="NONE",retry="NONE",mode="NONE",p4="NONE",layout="UNVERIFIED",cache="UNVERIFIED",header="UNKNOWN",tail="UNKNOWN",en=-1,index=-1,segments=-1,vi_committed=-1,pieces=-1,complete=-1,claims=0,dispatches=0,search_markers=0)
+out=dict(scope="UNVERIFIED",event="NONE",retry="NONE",mode="NONE",p4="NONE",layout="UNVERIFIED",cache="UNVERIFIED",header="UNKNOWN",tail="UNKNOWN",en=-1,index=-1,segments=-1,vi_committed=-1,pieces=-1,complete=-1,claims=0,dispatches=0,search_markers=0,reason="NONE")
 def read(p,cap):
     if p.is_symlink() or not p.is_file() or not 0<p.stat().st_size<=cap:raise ValueError("READ")
     return json.loads(p.read_bytes())
@@ -38,22 +38,27 @@ def main():
     start,epoch=starts[-1];ls=ls[start+1:]
     dispatch=[i for i,l in enumerate(ls) if "OWNER_FULL_TRACE 'P3_SELECTION_ACCEPTED'" in l and "'status': 'DISPATCH'" in l]
     out["dispatches"]=len(dispatch)
-    if not dispatch:return
-    last=ls[dispatch[-1]]
-    out["mode"]="EMBEDDED" if "'reason': 'EMBEDDED_EN_DIRECT'" in last else "AUTO_OR_OTHER"
-    if out["mode"]!="EMBEDDED":return
-    # The last signed DISPATCH has no event ID; require a unique recent manual event, not filename guessing.
+    # Bind to an exact claim in the current Owner PID log, not event creation
+    # time or a new TV tap. The installation preserved the existing event.
+    claimed=set()
+    for line in ls:
+        if not line.startswith("OWNER_FULL_TRACE 'P2_EVENT_CLAIMED' "):continue
+        try:
+            ctx=ast.literal_eval(line.split(" ",2)[2])
+            eid=ctx.get("event_id","")
+            if re.fullmatch("[a-f0-9]{32}",eid):claimed.add(eid)
+        except Exception:continue
+    if not claimed:return
+    # A PID-local claim is required for each candidate, including resumed events.
     hits=[]
     inbox=owner/"inbox"
     for p in inbox.glob("event-*"):
         if p.suffix not in (".json",".review",".blocked",".done"):continue
         try:
-            st=p.stat()
-            if getattr(st,"st_birthtime",st.st_ctime)<epoch-2:continue
             e=read(p,8192);a=e.get("authorized_selection",{})
             if a.get("source_mode")!="embedded":continue
             eid=e.get("event_id","");fp=e.get("source_fingerprint","")
-            if not re.fullmatch("[a-f0-9]{32}",eid) or p.stem!="event-"+eid or not re.fullmatch("[a-f0-9]{64}",fp):continue
+            if eid not in claimed or e.get("schema")!="TTV-OWNER-VIDEO-EVENT-V4" or not re.fullmatch("[a-f0-9]{32}",eid) or p.stem!="event-"+eid or not re.fullmatch("[a-f0-9]{64}",fp):continue
             if not re.fullmatch("[a-f0-9]{40}|[a-f0-9]{64}",a.get("torrent_hash","")) or type(a.get("file_index")) is not int or not isinstance(a.get("server_id"),str):continue
             if hashlib.sha256("\0".join((a["server_id"],a["torrent_hash"],str(a["file_index"]))).encode()).hexdigest()!=fp:continue
             hits.append((p,e,a))
@@ -62,22 +67,26 @@ def main():
         out["scope"]="NO_UNIQUE_MANUAL_EVENT" if not hits else "MULTIPLE_MANUAL_EVENTS"
         return
     p,e,a=hits[0];eid=e["event_id"];fp=e["source_fingerprint"];th=a["torrent_hash"];idx=a["file_index"]
-    out["scope"]="UNIQUE_RECENT_MANUAL"
+    out["scope"]="UNIQUE_RECENT_MANUAL";out["mode"]="EMBEDDED"
     out["event"]={".json":"PENDING",".review":"REVIEW",".blocked":"BLOCKED",".done":"DONE"}[p.suffix]
     out["claims"]=sum("P2_EVENT_CLAIMED" in l and eid in l for l in ls)
     retry=inbox/("preprovider-retry-"+eid+".json")
-    if retry.is_file():
+    if (inbox/("claim-"+eid)).is_file() and p.suffix==".json":out["retry"]="CLAIMED"
+    elif retry.is_file():
         rr=read(retry,256)
         schema=rr.get("schema","")
         out["retry"]="EMBEDDED" if "EMBEDDED" in schema else "PREPROVIDER"
     elif (inbox/("claim-"+eid)).is_file():out["retry"]="CLAIMED"
     allowed={"P4_ASSUMED_SOURCE_MISSING","P3_READY_NO_CURRENT_ACCEPTED_SOURCE","P4_PROGRESSIVE_FEED_BIND_FAILED","P4_ROLLING_CURRENT_TV_UNAVAILABLE","P4_ROLLING_TV_SESSION_CHANGED","P3_READY_CURRENT_MEDIA_OR_CONSENT_CHANGED","UNCLASSIFIED"}
-    for l in ls[dispatch[-1]:]:
+    # P4/diagnostic log markers are attributable only if this is the sole claimed event in this PID log.
+    relevant=ls if claimed=={eid} else []
+    for l in relevant:
         for m in re.finditer(r"P4_ACTIVATE_REJECTED_([A-Z0-9_]{1,100})",l):
             out["p4"]=m.group(1) if m.group(1) in allowed else "OTHER"
         if "P4_ACTIVATE_HTTP_200" in l:out["p4"]="ACTIVATE_OK"
+        if re.fullmatch(r"AUTO_EMBEDDED_CAPTURE_REASON=SMART_SEEK_[A-Z0-9_]{1,80}",l):out["reason"]=l.split("=",1)[1]
     # Session-tail count only, not proof of absence of every provider call.
-    out["search_markers"]=sum("AUTO_EN_SOURCE=AGY_" in l or "AUTO_PROVIDER_DOWNLOAD=ATTEMPTED_ONCE" in l for l in ls[dispatch[-1]:])
+    out["search_markers"]=sum("AUTO_EN_SOURCE=AGY_" in l or "AUTO_PROVIDER_DOWNLOAD=ATTEMPTED_ONCE" in l for l in relevant)
     folder=root/"subtitle-trials"/".embedded-en"/fp
     out["en"]=out["index"]=out["segments"]=out["vi_committed"]=0
     if folder.is_dir() and not folder.is_symlink():
