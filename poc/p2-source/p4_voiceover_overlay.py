@@ -412,6 +412,164 @@ def patch_embedded_activity(text: str) -> str:
     return text
 
 
+
+# EF-R05C: source intent belongs to the existing P3 session and G1 per-media
+# preferences. No second transport or worker; old auto preference defaults
+# to "auto", and old cached files remain usable in their original mode.
+def patch_manual_publisher(text: str) -> str:
+    text = once(text, '"PLAYBACK_CLOSED", "VIEWER_VIETSUB_REQUESTED",',
+                '"PLAYBACK_CLOSED", "VIEWER_VIETSUB_REQUESTED", "VIEWER_EMBEDDED_REQUESTED",')
+    text = once(text, '        val kind: String,\n    ) {',
+                '        val kind: String,\n        val manualEmbedded: Boolean = false,\n    ) {')
+    text = once(text, 'val selected = Current(randomHex(), hash, fileIndex, mediaKey, kind)',
+                '''val selected = Current(randomHex(), hash, fileIndex, mediaKey, kind,
+            P1ProductionSubtitles.automaticSourceMode(ctx, request, itemIndex) == "embedded")''')
+    text = once(text, 'nativeVlc: Boolean, onDelivery: (Boolean) -> Unit,',
+                'nativeVlc: Boolean, manualEmbedded: Boolean = false, onDelivery: (Boolean) -> Unit,')
+    text = once(text, 'previous.fileIndex == index && previous.mediaKey == mediaKey) previous',
+                'previous.fileIndex == index && previous.mediaKey == mediaKey &&\n            previous.manualEmbedded == manualEmbedded) previous')
+    text = once(text, 'else Current(randomHex(), hash, index, mediaKey, "PLAY_REQUEST_ACCEPTED")',
+                'else Current(randomHex(), hash, index, mediaKey, "PLAY_REQUEST_ACCEPTED", manualEmbedded)')
+    text = once(text, '        if (previous !== current) {',
+                '''        if (current.requestedByViewer) return true
+        if (!P1ProductionSubtitles.selectAutomaticSource(
+                ctx, request, selectedIndex, if (manualEmbedded) "embedded" else "auto")) return false
+        if (previous !== current) {''')
+    text = once(text, '        if (current.requestedByViewer) return true\n        current.requestedByViewer = true',
+                '        current.requestedByViewer = true')
+    old = 'enqueue(ctx.applicationContext, current, "VIEWER_VIETSUB_REQUESTED", onDelivery)'
+    if text.count(old) != 2:
+        raise ValueError("P3_MANUAL_VIEWER_ANCHOR_DRIFT")
+    text = text.replace(old, 'enqueue(ctx.applicationContext, current, viewerKind(current), onDelivery)')
+    text = once(text, '    /** A current user\'s OFF/OTHER/manual choice revokes any pending request. */',
+                '''    private fun viewerKind(current: Current) =
+        if (current.manualEmbedded) "VIEWER_EMBEDDED_REQUESTED" else "VIEWER_VIETSUB_REQUESTED"
+
+    private fun isViewerKind(kind: String) =
+        kind == "VIEWER_VIETSUB_REQUESTED" || kind == "VIEWER_EMBEDDED_REQUESTED"
+
+    /** A current user's OFF/OTHER/manual choice revokes any pending request. */''')
+    text = once(text, 'enqueueStatus(ctx.applicationContext, current, isSame, choice)',
+                '''val signedChoice = if (isSame && current.manualEmbedded &&
+            choice in setOf("ON", "REQUESTED")) "EMBEDDED_$choice" else choice
+        enqueueStatus(ctx.applicationContext, current, isSame, signedChoice)''')
+    text = text.replace('actualChoice == "REQUESTED"', 'actualChoice in setOf("REQUESTED", "EMBEDDED_REQUESTED")')
+    # Only replace the existing enqueue checks, not the new isViewerKind helper.
+    start = text.index('    private fun enqueue(\n')
+    end = text.index('    private fun postOnce(', start)
+    part = text[start:end]
+    if part.count('kind == "VIEWER_VIETSUB_REQUESTED"') != 4:
+        raise ValueError("P3_MANUAL_ENQUEUE_ANCHOR_DRIFT")
+    part = part.replace('kind == "VIEWER_VIETSUB_REQUESTED"', 'isViewerKind(kind)')
+    part = once(part, 'postStatusOnce(paired, selected, true, "REQUESTED",',
+                'postStatusOnce(paired, selected, true,\n                            if (selected.manualEmbedded) "EMBEDDED_REQUESTED" else "REQUESTED",')
+    text = text[:start] + part + text[end:]
+    return once(text, 'choice !in setOf("ON", "REQUESTED", "OFF", "OTHER")',
+                'choice !in setOf("ON", "REQUESTED", "OFF", "OTHER", "EMBEDDED_ON", "EMBEDDED_REQUESTED")')
+
+
+def patch_manual_cache(text: str) -> str:
+    text = once(text, '    fun hasSaved(ctx: Context, r: PlayRequest?, i: Int): Boolean {',
+                '''    internal fun automaticSourceMode(ctx: Context, r: PlayRequest?, i: Int): String {
+        val k = mediaKey(r, i) ?: return "auto"
+        return if (prefs(ctx).getString("sourceMode.$k", "auto") == "embedded") "embedded" else "auto"
+    }
+
+    @Synchronized internal fun selectAutomaticSource(
+        ctx: Context, r: PlayRequest?, i: Int, mode: String,
+    ): Boolean {
+        val k = mediaKey(r, i) ?: return false
+        if (mode !in setOf("auto", "embedded")) return false
+        // A new source tap is REQUESTED, not ON, until P4 activation.
+        return prefs(ctx).edit().putString("sourceMode.$k", mode)
+            .remove("ai.$k").putString("selection.$k", "off").commit()
+    }
+
+    private fun sourceMatches(p: android.content.SharedPreferences, k: String): Boolean =
+        p.getString("savedMode.$k", "auto") == p.getString("sourceMode.$k", "auto")
+
+    fun hasSaved(ctx: Context, r: PlayRequest?, i: Int): Boolean {''')
+    text = once(text, '        val choice = p.getString("selection.$k", null)\n        if (choice != "on")',
+                '''        val choice = p.getString("selection.$k", null)
+        if (p.getBoolean("ai.$k", false) && !sourceMatches(p, k))
+            return ItemTransition(listOf(TrackPick(off = true)))
+        if (choice != "on")''')
+    text = once(text, '        var currentTrusted = false\n        var warning: String? = null',
+                '        var currentTrusted = false\n        var currentSourceMismatch = false\n        var warning: String? = null')
+    text = once(text, '            val stored = p.getString("sha.$k", null) ?: continue',
+                '''            if (p.getBoolean("ai.$k", false) && !sourceMatches(p, k)) {
+                if (i == r.index) currentSourceMismatch = true
+                continue
+            }
+            val stored = p.getString("sha.$k", null) ?: continue''')
+    text = once(text, '        if (!modified && warning == null && !currentTrusted) return Prepared(r)',
+                '''        if (currentSourceMismatch) return Prepared(
+            r.copy(queue = queue, subPick = listOf(TrackPick(off = true)), subtitlesOn = false))
+        if (!modified && warning == null && !currentTrusted) return Prepared(r)''')
+    text = once(text, '        if (p.getString("selection.$k", null) != "on") return null\n        val digest',
+                '        if (p.getString("selection.$k", null) != "on" || !sourceMatches(p, k)) return null\n        val digest')
+    text = once(text, '        val oldEmbeddedSource: String? = null,\n    )',
+                '        val oldEmbeddedSource: String? = null,\n        val oldSavedMode: String? = null,\n    )')
+    text = once(text, 'return AutomaticBefore(key, oldSha, oldExt, oldBytes, oldSource)',
+                'return AutomaticBefore(key, oldSha, oldExt, oldBytes, oldSource, p.getString("savedMode.$key", null))')
+    text = once(text, '        else edit.putString("embedded.\u0024{before.mediaKey}", before.oldEmbeddedSource)\n        return edit.commit()',
+                '''        else edit.putString("embedded.\u0024{before.mediaKey}", before.oldEmbeddedSource)
+        if (before.oldSavedMode == null || before.oldSha == null)
+            edit.remove("savedMode.\u0024{before.mediaKey}")
+        else edit.putString("savedMode.\u0024{before.mediaKey}", before.oldSavedMode)
+        return edit.commit()''')
+    text = once(text, '        } else edit.remove("embedded.$k")\n        if (!edit.commit()) {',
+                '''        } else edit.remove("embedded.$k")
+        if (automatic) edit.putString("savedMode.$k", automaticSourceMode(ctx, r, i))
+        else edit.remove("savedMode.$k")
+        if (!edit.commit()) {''')
+    text = once(text, '.remove("selection.$k").remove("embedded.$k").commit()',
+                '.remove("selection.$k").remove("embedded.$k").remove("savedMode.$k").remove("sourceMode.$k").commit()')
+    return text
+
+
+def patch_manual_activity(text: str) -> str:
+    text = once(text, 'private fun requestVietsubForCurrent(current: PlayRequest?) {',
+                '''private fun requestVietsubForCurrent(current: PlayRequest?, manualEmbedded: Boolean = false) {
+        if (p4ImportInFlight || g2Recovery != null) {
+            showMessage("Đang cập nhật phụ đề, hãy thử lại.", true)
+            return
+        }
+        if (manualEmbedded && current == null) return
+        if (manualEmbedded) {
+            // Reuse the existing OFF path before switching sources, not a
+            // second P4 session or a second job for the same media.
+            cancelP3ViewerAndP4(current)
+        }
+        clearP4Overlay()
+        engine.selectSubtitle(null)''')
+    text = once(text, 'applicationContext, current, selectedIndex, engine is VlcEngine\n        ) { acknowledged ->',
+                'applicationContext, current, selectedIndex, engine is VlcEngine, manualEmbedded\n        ) { acknowledged ->')
+    text = once(text, 'showMessage("Đang gửi yêu cầu tìm Vietsub cho phim này đến PC...", false)',
+                '''showMessage(if (manualEmbedded) "Đang đọc phụ đề EN trong phim..."
+                else "Đang gửi yêu cầu tìm Vietsub cho phim này đến PC...", false)''')
+    text = once(text, '                beginP4Activation(expectedEmbeddedSource = restored)',
+                '''                // Before a source-specific tap's P3 receipt, the PC
+                // could still report the preceding source for the same film.
+                if (!explicit || p3LastDelivery == true)
+                    beginP4Activation(expectedEmbeddedSource = restored)''')
+    text = once(text, '        add(if (p4BackgroundEnabled()) "Nền mờ phụ đề: Bật"',
+                '''        add("Dịch phụ đề EN trong phim", "AD01.26") {
+            val current = if (::session.isInitialized) session.request else null
+            requestVietsubForCurrent(current, manualEmbedded = true)
+        }
+        add(if (p4BackgroundEnabled()) "Nền mờ phụ đề: Bật"''')
+    text = once(text, '        val receiver = p4SignedReceiver ?: return "P4_NOT_PAIRED"',
+                '''        if (P1ProductionSubtitles.automaticSourceMode(applicationContext, r, idx) == "embedded" &&
+            offer.coverage != "embedded_index") return "P4_SOURCE_MODE_MISMATCH"
+        val receiver = p4SignedReceiver ?: return "P4_NOT_PAIRED"''')
+    text = once(text, 'showMessage("Vietsub AI chưa sẵn sàng. Có thể bật lại.", true)',
+                '''showMessage(if (P1ProductionSubtitles.automaticSourceMode(applicationContext, playing, index()) == "embedded")
+                    "Chưa có EN nhúng phù hợp hoặc dữ liệu phim chưa đủ. Có thể thử lại."
+                    else "Vietsub AI chưa sẵn sàng. Có thể bật lại.", true)''')
+    return text
+
+
 def patch_vlc(text: str) -> str:
     # The upstream VLC engine remains untouched by narration.
     return text
@@ -421,8 +579,10 @@ def apply(root: Path) -> None:
     activity, vlc = package / "PlayerActivity.kt", package / "VlcEngine.kt"
     # Prepare all changes before writing any composed source.
     g1 = package / "P1ProductionSubtitles.kt"
-    patched = [(activity, patch_embedded_activity(patch_activity(activity.read_text(encoding="utf-8")))),
-               (g1, patch_embedded_cache(g1.read_text(encoding="utf-8"))),
+    publisher = package / "P3SelectedMediaPublisher.kt"
+    patched = [(activity, patch_manual_activity(patch_embedded_activity(patch_activity(activity.read_text(encoding="utf-8"))))),
+               (g1, patch_manual_cache(patch_embedded_cache(g1.read_text(encoding="utf-8")))),
+               (publisher, patch_manual_publisher(publisher.read_text(encoding="utf-8"))),
                (vlc, patch_vlc(vlc.read_text(encoding="utf-8")))]
     native = Path(__file__).resolve().parents[1] / "p4-auto-sub"
     for name in NATIVE:

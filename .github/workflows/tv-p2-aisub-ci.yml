@@ -86,6 +86,19 @@ jobs:
           bridge = bridge.replace(voice.START.splitlines()[0], voice.START).replace('                                android.util.Log.i("TorrentTV-Vietsub", "P4_TV_OVERLAY_INSTALLED")', '                                if (firstReady) showMessage(\n                                    "Vietsub AI đã sẵn sàng", false)\n                                android.util.Log.i("TorrentTV-Vietsub", "P4_TV_OVERLAY_INSTALLED")')
           composed = voice.patch_embedded_activity(bridge + p3["P3_RETRY"] + menu + voice.VOICE_FIELDS)
           assert "beginP4Activation(expectedEmbeddedSource = restored)" in composed and "result.sourceSha256 == expectedEmbeddedSource" in composed
+          manual_cache = voice.patch_manual_cache(cache)
+          assert 'savedMode.$k' in manual_cache and 'sourceMode.$k' in manual_cache
+          publisher = voice.patch_manual_publisher((p4 / "P3SelectedMediaPublisher.kt").read_text())
+          assert "VIEWER_EMBEDDED_REQUESTED" in publisher and "EMBEDDED_REQUESTED" in publisher
+          import json
+          recipe = json.loads(Path("poc/p2-source/flow3_dual_tv.json").read_text())
+          helper = recipe["rules"]["android/app/src/main/java/com/spacesarmat/omp/player/PlayerActivity.kt"][1][1]
+          # Compose the same Flow3 request helper and menu anchor used by the final overlay.
+          helper = helper.removesuffix("    private val p3ActivationTick = object : Runnable {")
+          manual = voice.patch_manual_activity(composed + helper + '\n        add(if (p4BackgroundEnabled()) "Nền mờ phụ đề: Bật"')
+          assert "Dịch phụ đề EN trong phim" in manual and "manualEmbedded = true" in manual
+          assert "if (!explicit || p3LastDelivery == true)" in manual
+
           PY
           echo P4_CONNECTED_CAPSULE_SOURCE_COMPILE_PASS_NOT_DEVICE_VISUAL
           echo P4_VOICE_NATIVE_COMPILE_PASS_NOT_DEVICE_AUDIO
