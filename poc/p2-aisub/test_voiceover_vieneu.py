@@ -27,7 +27,7 @@ class VieNeuAdapterTests(unittest.TestCase):
         from voiceover_revision import plan_voiceover
         self.assertEqual(DEFAULT_VOICE_PRESET, "Mai Anh")
         self.assertEqual(DEFAULT_VOICE_CACHE_ID,
-                         "mai_anh_v3turbo_385_int8_cpu8_r1")
+                         "mai_anh_v3turbo_385_int8_cpu8_avd1")
         session = VieNeuOnnxSession(factory=FakeEngine)
         self.assertEqual(session.voice, "Mai Anh")
         self.assertIsNone(session._engine)

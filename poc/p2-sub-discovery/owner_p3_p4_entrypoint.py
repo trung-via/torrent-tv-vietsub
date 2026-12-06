@@ -141,7 +141,7 @@ def build_optional_vieneu_lane(*, owner_root: Path, cache_root: Path):
     os.environ["HF_HOME"] = str(benchmark_cache)
     os.environ["HF_HUB_CACHE"] = str(benchmark_cache / "hub")
     os.environ["HF_HUB_OFFLINE"] = "1"
-    store = VoiceoverWavStore(cache_root / "vieneu-ngoc-linh-wav")
+    store = VoiceoverWavStore(cache_root / "vieneu-mai-anh-wav")
     lane = VoiceoverAudioLane(store=store, voice_id=DEFAULT_VOICE_CACHE_ID)
     tts = VieNeuOnnxSession(benchmark_root=benchmark_cache.parent)
     status = lambda code: owner_full_trace("VOICEOVER_STATUS", code=code)

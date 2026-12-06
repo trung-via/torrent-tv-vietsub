@@ -255,7 +255,9 @@ class VieNeuBatchConsumer:
                     self.on_audio_ready(revision, cue, present)
                 except Exception:
                     self._note("VOICEOVER_AUDIO_REGISTRATION_FAILED")
-        if len(receipts) != full.translated_count:
+        # A grouped WAV may cover two source cues. A deferred open tail is
+        # expected until the next committed cumulative revision.
+        if len(receipts) != len(full.new_cues):
             self._note("VOICEOVER_COVERAGE_PARTIAL")
         return tuple(receipts), False
 
