@@ -7,6 +7,8 @@ on:
       - 'poc/p2-aisub/**'
       - 'poc/p2-sub-discovery/**'
       - 'poc/p3-vietsub-trigger/**'
+      - 'poc/p4-auto-sub/P4Voiceover*.kt'
+      - 'poc/p4-auto-sub/P4SubtitleCapsuleView.kt'
       - '.github/workflows/tv-p2-aisub-ci.yml'
 
 permissions:
@@ -37,3 +39,33 @@ jobs:
         run: |
           set -euo pipefail
           python3 -m unittest -v test_agy_opensubtitles_acquisition test_agy_v13_browser_evidence test_agy_v13_native_producer test_owner_r2_progressive test_owner_session_bridge test_voiceover_owner_wiring
+
+      - name: Verify native voice timeline and phrase policy offline
+        shell: bash
+        run: |
+          set -euo pipefail
+          kotlinc poc/p4-auto-sub/P4VoiceoverTimeline.kt poc/p4-auto-sub/P4VoiceoverTimelineSmoke.kt -include-runtime -d "$RUNNER_TEMP/p4-voice-timing.jar"
+          java -jar "$RUNNER_TEMP/p4-voice-timing.jar"
+          # Compile the actual Android consumer against the hosted SDK, no APK/device.
+          android_jar="$(find "${ANDROID_HOME:?}/platforms" -maxdepth 2 -name android.jar | sort -V | tail -n 1)"
+          test -f "$android_jar"
+          # Use the same pinned P4 dependencies as the actual OMP build.
+          p4_base=a6bd7882054b2d942809502c34c25c5b9c682cd1
+          p4_root="$RUNNER_TEMP/p4-voice-baseline"
+          git init -q "$p4_root"
+          git -C "$p4_root" fetch --quiet --depth 1 --no-tags https://github.com/trung-via/torrent-tv-vietsub.git "$p4_base"
+          test "$(git -C "$p4_root" rev-parse FETCH_HEAD)" = "$p4_base"
+          git -C "$p4_root" checkout --quiet "$p4_base" -- poc/p4-auto-sub poc/p2-aisub
+          python3 poc/p2-source/p4_applied_cursor.py --baseline-root "$p4_root"
+          kotlinc -classpath "$android_jar" \
+            "$p4_root/poc/p4-auto-sub/P4LanClient.kt" \
+            "$p4_root/poc/p4-auto-sub/P4PinnedTls.kt" \
+            "$p4_root/poc/p4-auto-sub/P4SignedReceiver.kt" \
+            poc/p4-auto-sub/P4VoiceoverTimeline.kt poc/p4-auto-sub/P4VoiceoverReceiver.kt \
+            poc/p4-auto-sub/P4VoiceoverAudioTrack.kt poc/p4-auto-sub/P4VoiceoverLanClient.kt \
+            poc/p4-auto-sub/P4VoiceoverController.kt poc/p4-auto-sub/P4SubtitleCapsuleView.kt \
+            -d "$RUNNER_TEMP/p4-voice-native.jar"
+          # Validate the exact old style and cue seam, not only a synthetic fixture.
+          PYTHONPATH=poc/p2-source python3 -c 'import runpy, sys; from p4_voiceover_overlay import patch_capsule; old=runpy.run_path(sys.argv[1])["ACTIVITY_BRIDGE"]; new=patch_capsule(old); assert "P4SubtitleCapsuleView(this)" in new and "LineBackgroundSpan" not in new' "$p4_root/poc/p4-auto-sub/activity_patch.py"
+          echo P4_CONNECTED_CAPSULE_SOURCE_COMPILE_PASS_NOT_DEVICE_VISUAL
+          echo P4_VOICE_NATIVE_COMPILE_PASS_NOT_DEVICE_AUDIO

@@ -665,6 +665,45 @@ def run_windows(request, run, profile, duration, fps):
         override.unlink(missing_ok=True)
 
 
+
+def _completed_download_failure_idle(profile, run):
+    """A completed failed invocation can be retried on a new Owner request.
+
+    Do not require a live CDP session or inspect unrelated Downloads files.
+    The existing browser lock and terminal receipt exclude a running CLI;
+    preserve active downloads or completed provider downloads for review.
+    """
+    try:
+        terminal = _json(run / "terminal.json", 4096)
+        if (terminal.get("status") != "RESULT_UNKNOWN_REVIEW_REQUIRED"
+                or terminal.get("reason") != "AGY_EN_NATIVE_DOWNLOAD_UNVERIFIED"
+                or any((run / name).exists() or (run / name).is_symlink()
+                       for name in ("download.bin", "evidence.json", "verified.json"))):
+            return False
+        timing = _json(run / "cli-timing.json", 4096)
+        wall = _json(run / "provider.started.json", 4096).get("started")
+        if (timing.get("schema") != "TTV-CLI-PHASE-TIMING-V1"
+                or type(timing.get("cli_ms")) is not int or timing["cli_ms"] < 0
+                or type(wall) not in (int, float) or not 0 < wall <= time.time()):
+            return False
+        cutoff = int((wall + 11644473600) * 1000000)
+        history = profile / "Default/History"
+        if not history.is_file() or history.is_symlink():
+            return False
+        with closing(sqlite3.connect(history.resolve().as_uri() + "?mode=ro", uri=True, timeout=3)) as con:
+            rows = con.execute("select id,state from downloads where start_time>=?", (cutoff,))
+            for download_id, state in rows:
+                if state not in (1, 2, 3):
+                    return False
+                if state == 1 and _download_refs(row[0] for row in con.execute(
+                        "select url from downloads_url_chains where id=? order by chain_index",
+                        (download_id,))):
+                    return False
+        return True
+    except (OSError, ValueError, TypeError, AttributeError, sqlite3.Error, AgyEnglishUnavailable):
+        return False
+
+
 class NativeBrowserProducer:
     """Existing Owner callback. Durable unknown-effect marker blocks replay.
 
@@ -712,6 +751,18 @@ class NativeBrowserProducer:
             if pending.is_file() and not pending.is_symlink() and pending.read_text("utf-8") == run.name:
                 pending.unlink()
             return proof
+        # A NEW Owner request may recover a completed no-artifact failure.
+        # The existing single Owner/browser lock serializes this reconciliation.
+        # Never replay an old event, discard a late download, or clear a live claim.
+        if self.execute is run_windows and pending.is_file() and not pending.is_symlink():
+            prior_key = pending.read_text("utf-8").strip()
+            if re.fullmatch(r"[0-9a-f]{64}", prior_key):
+                prior = parent / prior_key
+                if (prior.is_dir() and not prior.is_symlink()
+                        and _completed_download_failure_idle(self.profile, prior)):
+                    if pending.read_text("utf-8").strip() == prior_key:
+                        prior.rename(parent / (prior_key + ".download-failed-" + uuid.uuid4().hex))
+                        pending.unlink()
         # Recover only a known no-call attempt and preserve its audit.
         recover = False
         if run.exists():

@@ -5,7 +5,7 @@ from dataclasses import dataclass, replace
 import unittest
 
 from cue_pipeline import Cue, render
-from voiceover_revision import plan_voiceover, assess_voice_fit
+from voiceover_revision import plan_voiceover, assess_voice_fit, ADAPTIVE_VOICE_ID
 
 
 @dataclass(frozen=True)
@@ -82,6 +82,70 @@ class VoiceoverRevisionTests(unittest.TestCase):
             plan_voiceover(replace(base, translated_count=3), voice_id="voice")
         with self.assertRaisesRegex(ValueError, "AHEAD"):
             plan_voiceover(base, voice_id="voice", completed_keys=("0"*64,)*3)
+
+    def test_adaptive_group_stable_at_partial_revision_boundary(self):
+        import hashlib
+        rows = (Cue(1, 0, 1000, "Xin chào."),
+                Cue(2, 1100, 2400, "Nếu có thể,"),
+                Cue(3, 2450, 4000, "hãy chờ tôi."))
+        def make(n):
+            payload = render(rows[:n], "srt")
+            return replace(revision(n), version=n, total_count=3,
+                           last_end_ms=rows[n-1].end_ms, payload=payload,
+                           sha256=hashlib.sha256(payload).hexdigest())
+        first = plan_voiceover(make(2), voice_id=ADAPTIVE_VOICE_ID)
+        self.assertEqual([c.number for c in first.new_cues], [1])
+        full = plan_voiceover(make(3), voice_id=ADAPTIVE_VOICE_ID,
+                              completed_keys=(first.new_cues[0].tts_key,))
+        self.assertEqual(full.completed_count, 1)
+        group, = full.new_cues
+        self.assertEqual((group.number, group.last_number, group.covered_count),
+                         (2, 3, 2))
+        self.assertEqual((group.start_ms, group.end_ms), (1100, 4000))
+        self.assertEqual(group.text, "Nếu có thể, hãy chờ tôi.")
+        self.assertTrue(plan_voiceover(make(3), voice_id=ADAPTIVE_VOICE_ID,
+            completed_keys=(first.new_cues[0].tts_key, group.tts_key)).is_caught_up)
+        # Legacy cache identity and behavior remain independent.
+        self.assertEqual(len(plan_voiceover(make(3), voice_id="legacy").new_cues), 3)
+
+    def test_ha_my_reuses_adaptive_grouping_but_not_mai_anh_cache(self):
+        from voiceover_revision import HA_MY_VOICE_ID
+        import hashlib
+        rows = (Cue(1, 0, 1000, "Nghe này,"), Cue(2, 1100, 2300, "chúng ta đi thôi."))
+        payload = render(rows, "srt")
+        rev = SubtitleRevision(1, "e"*64, A, "srt", 2, 2, 2300,
+                               hashlib.sha256(payload).hexdigest(), payload)
+        a = plan_voiceover(rev, voice_id=ADAPTIVE_VOICE_ID).new_cues
+        b = plan_voiceover(rev, voice_id=HA_MY_VOICE_ID).new_cues
+        self.assertEqual(len(a), 1)
+        self.assertEqual(len(b), 1)
+        self.assertEqual((a[0].number, a[0].last_number, a[0].start_ms, a[0].end_ms, a[0].text),
+                         (b[0].number, b[0].last_number, b[0].start_ms, b[0].end_ms, b[0].text))
+        self.assertNotEqual(a[0].tts_key, b[0].tts_key)
+
+    def test_adaptive_does_not_join_explicit_turns_or_large_gap(self):
+        import hashlib
+        for text, start in (("- hãy chờ tôi.", 1050),
+                            ("Hãy chờ tôi.", 1050),
+                            ("hãy chờ tôi.", 1500),
+                            ("hãy chờ tôi.\n- Đi thôi!", 1050)):
+            with self.subTest(text=text, start=start):
+                rows = (Cue(1, 0, 1000, "Nếu có thể,"),
+                        Cue(2, start, 3000, text))
+                payload = render(rows, "srt")
+                rev = replace(revision(2), total_count=2, last_end_ms=3000,
+                              payload=payload,
+                              sha256=hashlib.sha256(payload).hexdigest())
+                self.assertEqual(len(plan_voiceover(
+                    rev, voice_id=ADAPTIVE_VOICE_ID).new_cues), 2)
+
+    def test_adaptive_final_open_tail_not_lost(self):
+        import hashlib
+        payload = render((Cue(1, 0, 1000, "Nếu có thể,"),), "srt")
+        rev = replace(revision(1), total_count=1, last_end_ms=1000,
+                      payload=payload, sha256=hashlib.sha256(payload).hexdigest())
+        self.assertEqual(len(plan_voiceover(
+            rev, voice_id=ADAPTIVE_VOICE_ID).new_cues), 1)
 
     def test_audio_fit_fallback_not_clipped(self):
         self.assertEqual(assess_voice_fit(cue_duration_ms=2000,

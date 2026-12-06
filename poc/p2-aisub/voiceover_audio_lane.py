@@ -24,7 +24,8 @@ _MAX_WAV_BYTES = 3_000_000
 
 class VoiceoverAudioLane:
     def __init__(self, *, store: VoiceoverWavStore,
-                 voice_id: str = DEFAULT_VOICE_CACHE_ID) -> None:
+                 voice_id: str = DEFAULT_VOICE_CACHE_ID,
+                 voice_ids: tuple[str, ...] | None = None) -> None:
         if not isinstance(store, VoiceoverWavStore):
             raise ValueError("P4_VOICE_STORE_REQUIRED")
         # Validate the local voice/cache identity before any model is loaded.
@@ -33,6 +34,9 @@ class VoiceoverAudioLane:
             raise ValueError("P4_VOICE_ID_INVALID")
         self.store = store
         self.voice_id = voice_id
+        self.voice_ids = voice_ids or (voice_id,)
+        if voice_id not in self.voice_ids or any(not re.fullmatch(r"[A-Za-z0-9_-]{1,64}", v) for v in self.voice_ids):
+            raise ValueError("P4_VOICE_ID_INVALID")
         self._lock = Lock()
         # Native P4 media key and P2 worker media key differ in the R2 flow.
         # Bind only an already-verified film/source mapping, never by SHA alone.
@@ -40,7 +44,7 @@ class VoiceoverAudioLane:
         self._preferred: tuple[str, str] | None = None
         # TV session is deliberately NOT part of cache identity. Revisit A
         # reuses its WAV, but a stale session can never obtain its bytes.
-        self._entries: dict[tuple[str, str, int],
+        self._entries: dict[tuple[str, str, str, int],
                             tuple[TranslationRevision, NarrationCue, AudioReceipt]] = {}
 
     def bind_verified_media(self, *, worker_media_key: str,
@@ -69,16 +73,20 @@ class VoiceoverAudioLane:
                 del self._aliases[victim]
 
     def on_audio_ready(self, revision: TranslationRevision,
-                       cue: NarrationCue, receipt: AudioReceipt) -> None:
+                       cue: NarrationCue, receipt: AudioReceipt, *,
+                       voice_id: str | None = None) -> None:
         """Owner-only callback after TTS WAV has committed; no network I/O."""
         if not isinstance(cue, NarrationCue) or not isinstance(receipt, AudioReceipt):
             raise ValueError("P4_VOICE_RECEIPT_INVALID")
-        plan = plan_voiceover(revision, voice_id=self.voice_id)
+        selected = self.voice_id if voice_id is None else voice_id
+        if selected not in self.voice_ids:
+            raise ValueError("P4_VOICE_ID_INVALID")
+        plan = plan_voiceover(revision, voice_id=selected)
         if cue not in plan.new_cues or receipt.tts_key != cue.tts_key:
             raise ValueError("P4_VOICE_REVISION_CUE_MISMATCH")
         if self.store.read(cue) != receipt:
             raise ValueError("P4_VOICE_UNVERIFIED_RECEIPT")
-        key = (revision.media_key, revision.source_sha256, cue.number)
+        key = (revision.media_key, revision.source_sha256, selected, cue.number)
         with self._lock:
             previous = self._entries.get(key)
             if previous is not None:
@@ -94,28 +102,37 @@ class VoiceoverAudioLane:
                 victim = next((k for k in self._entries
                                if k[:2] != self._preferred), None)
                 if victim is None:
+                    victim = next((k for k in self._entries if k[2] != selected), None)
+                if victim is None:
                     raise ValueError("P4_VOICE_CATALOG_FULL_CURRENT_FILM")
                 del self._entries[victim]
             self._entries[key] = (revision, cue, receipt)
 
     def manifest(self, feed: SessionRevisionFeed, *, signer,
-                 after_cue: int = 0) -> bytes:
+                 after_cue: int = 0, at_ms: int | None = None,
+                 voice_id: str | None = None) -> bytes:
+        selected = self.voice_id if voice_id is None else voice_id
+        if selected not in self.voice_ids:
+            raise ValueError("P4_VOICE_ID_INVALID")
         if not isinstance(feed, SessionRevisionFeed) or not callable(signer) \
-                or type(after_cue) is not int or not 0 <= after_cue <= 100_000:
+                or type(after_cue) is not int or not 0 <= after_cue <= 100_000 \
+                or (at_ms is not None and (type(at_ms) is not int
+                    or not 0 <= at_ms <= 999_999_999_999)):
             raise ValueError("P4_VOICE_MANIFEST_REQUEST_INVALID")
         with self._lock:
             worker_key = self._aliases.get(
                 (feed.media_key, feed.source_sha256), feed.media_key)
             rows = sorted(
                 (number, entry)
-                for (media, source, number), entry in self._entries.items()
+                for (media, source, voice, number), entry in self._entries.items()
                 if media == worker_key and source == feed.source_sha256
-                and number > after_cue
+                and voice == selected and number > after_cue
+                and (at_ms is None or entry[1].end_ms > at_ms)
             )
             page = rows[:_PAGE]
         # Signed per-cue envelopes use exactly the EXISTING paired secret.
         offers = [
-            vars(signer(feed, rev, receipt, self.voice_id))
+            vars(signer(feed, rev, receipt, selected))
             for _number, (rev, _cue, receipt) in page
         ]
         document = {
@@ -144,7 +161,7 @@ class VoiceoverAudioLane:
             worker_key = self._aliases.get(
                 (feed.media_key, feed.source_sha256), feed.media_key)
             selected = next(
-                (entry for (media, source, _n), entry in self._entries.items()
+                (entry for (media, source, _voice, _n), entry in self._entries.items()
                  if media == worker_key and source == feed.source_sha256
                  and entry[1].tts_key == tts_key),
                 None

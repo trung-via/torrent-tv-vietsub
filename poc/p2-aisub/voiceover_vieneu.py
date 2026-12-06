@@ -6,17 +6,22 @@ is NOT the TV audio renderer or LAN publisher.
 from __future__ import annotations
 
 from importlib.metadata import version
+import hashlib
+from io import BytesIO
 from pathlib import Path
 import sys
 from typing import Callable, Iterable
 
-from voiceover_revision import NarrationCue
+from voiceover_revision import NarrationCue, ADAPTIVE_VOICE_ID, HA_MY_VOICE_ID
 
-# Owner-selected preset, verified in upstream v3 Turbo's curated voices list.
+# Human selected Mai Anh V04 (2026-12-06, standalone FP32 demo).
+# Production SDK 3.8.5 INT8 voice quality remains to be verified.
 # The ASCII identity is for deterministic WAV receipts; the SDK must receive
 # the accented upstream preset name, not this identity.
-DEFAULT_VOICE_PRESET = "Ngọc Linh"
-DEFAULT_VOICE_CACHE_ID = "ngoc_linh_v3turbo_385_int8_cpu8_r1"
+DEFAULT_VOICE_PRESET = "Mai Anh"
+DEFAULT_VOICE_CACHE_ID = ADAPTIVE_VOICE_ID
+HA_MY_PROFILE_SHA256 = "ba9a7cb73da8482cb6470aaafaf1d41a2d5fa61a3b1b918ce37a6ec646700c73"
+HA_MY_PROFILE_FILENAME = "duyen-ha-my-profile.npz"
 DEFAULT_SDK_VERSION = "3.8.5"
 MODEL_REPO = "pnnbao-ump/VieNeu-TTS-v3-Turbo"
 MODEL_REVISION = "61b85e3d937fbbacb387714180e8182823512523"
@@ -108,6 +113,34 @@ class VieNeuOnnxSession:
         self._factory = factory
         self._benchmark_root = benchmark_root
         self._engine: object | None = None
+        self._ha_my: dict | None = None
+
+    def available_voice_ids(self) -> tuple[str, ...]:
+        path = (self._benchmark_root / "profiles" / HA_MY_PROFILE_FILENAME
+                if self._benchmark_root is not None else None)
+        try:
+            if path is not None and path.is_file() and hashlib.sha256(path.read_bytes()).hexdigest() == HA_MY_PROFILE_SHA256:
+                return DEFAULT_VOICE_CACHE_ID, HA_MY_VOICE_ID
+        except OSError:
+            pass  # Missing/unreadable optional voice must never disable Mai Anh.
+        return (DEFAULT_VOICE_CACHE_ID,)
+
+    def _ha_my_voice(self) -> dict:
+        if self._ha_my is None:
+            if self._benchmark_root is None:
+                raise ValueError("VIENEU_HA_MY_PROFILE_MISSING")
+            raw = (self._benchmark_root / "profiles" / HA_MY_PROFILE_FILENAME).read_bytes()
+            if hashlib.sha256(raw).hexdigest() != HA_MY_PROFILE_SHA256:
+                raise ValueError("VIENEU_HA_MY_PROFILE_MISMATCH")
+            import numpy as np
+            with np.load(BytesIO(raw), allow_pickle=False) as data:
+                emb, codes = data["speaker_emb"], data["codes"]
+                if not (emb.size and codes.size and np.isfinite(emb).all()
+                        and np.isfinite(codes).all() and np.linalg.norm(emb) > 0
+                        and codes.dtype.kind in "iu"):
+                    raise ValueError("VIENEU_HA_MY_PROFILE_INVALID")
+                self._ha_my = {"speaker_emb": emb, "codes": codes}
+        return self._ha_my
 
     def _open(self) -> object:
         if self._engine is None:
@@ -131,14 +164,17 @@ class VieNeuOnnxSession:
     def prepare(self) -> None:
         self._open()
 
-    def stream(self, cue: NarrationCue) -> Iterable[object]:
+    def stream(self, cue: NarrationCue, *, voice_id: str = DEFAULT_VOICE_CACHE_ID) -> Iterable[object]:
         """Yield float32 PCM-like chunks per SDK; caller owns WAV encoding."""
         if (not isinstance(cue, NarrationCue) or not cue.text.strip()
                 or cue.start_ms < 0 or cue.end_ms <= cue.start_ms):
             raise ValueError("VIENEU_TIMED_VI_CUE_REQUIRED")
         backend = self._open()
+        if voice_id not in (DEFAULT_VOICE_CACHE_ID, HA_MY_VOICE_ID):
+            raise ValueError("VIENEU_VOICE_ID_UNKNOWN")
+        voice = self.voice if voice_id == DEFAULT_VOICE_CACHE_ID else self._ha_my_voice()
         produced = False
-        for chunk in backend.infer_stream(cue.text, voice=self.voice):
+        for chunk in backend.infer_stream(cue.text, voice=voice):
             if chunk is None:
                 raise ValueError("VIENEU_EMPTY_AUDIO_CHUNK")
             produced = True

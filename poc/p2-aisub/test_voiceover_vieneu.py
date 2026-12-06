@@ -22,19 +22,39 @@ class FakeEngine:
 
 
 class VieNeuAdapterTests(unittest.TestCase):
-    def test_owner_selected_ngoc_linh_is_default_and_lazy(self):
+    def test_owner_selected_mai_anh_is_default_and_lazy(self):
         from voiceover_vieneu import DEFAULT_VOICE_CACHE_ID, DEFAULT_VOICE_PRESET
         from voiceover_revision import plan_voiceover
-        self.assertEqual(DEFAULT_VOICE_PRESET, "Ngọc Linh")
+        self.assertEqual(DEFAULT_VOICE_PRESET, "Mai Anh")
         self.assertEqual(DEFAULT_VOICE_CACHE_ID,
-                         "ngoc_linh_v3turbo_385_int8_cpu8_r1")
+                         "mai_anh_v3turbo_385_int8_cpu8_avd1")
         session = VieNeuOnnxSession(factory=FakeEngine)
-        self.assertEqual(session.voice, "Ngọc Linh")
+        self.assertEqual(session.voice, "Mai Anh")
         self.assertIsNone(session._engine)
         cue = NarrationCue(1, 0, 1500, "Thuyết minh phim", "a" * 64)
         self.assertEqual(len(list(session.stream(cue))), 2)
         self.assertEqual(session._engine.calls,
-                         [("Thuyết minh phim", "Ngọc Linh")])
+                         [("Thuyết minh phim", "Mai Anh")])
+        session.close()
+
+    def test_selected_reference_voice_reuses_engine_and_never_falls_back(self):
+        from voiceover_revision import HA_MY_VOICE_ID
+        from voiceover_vieneu import DEFAULT_VOICE_CACHE_ID
+        engine = FakeEngine()
+        factory = Mock(return_value=engine)
+        session = VieNeuOnnxSession(factory=factory)
+        cue = NarrationCue(1, 0, 1500, "Xin chào", "a"*64)
+        profile = {"speaker_emb": [0.2], "codes": [1]}
+        with patch.object(session, "_ha_my_voice", return_value=profile):
+            list(session.stream(cue))
+            list(session.stream(cue, voice_id=HA_MY_VOICE_ID))
+            list(session.stream(cue, voice_id=DEFAULT_VOICE_CACHE_ID))
+        self.assertEqual(factory.call_count, 1)
+        self.assertEqual([v for _, v in engine.calls], ["Mai Anh", profile, "Mai Anh"])
+        with self.assertRaisesRegex(ValueError, "PROFILE_MISSING"):
+            list(session.stream(cue, voice_id=HA_MY_VOICE_ID))
+        self.assertEqual(len(engine.calls), 3)
+        self.assertEqual(session.available_voice_ids(), (DEFAULT_VOICE_CACHE_ID,))
         session.close()
 
     def test_default_factory_uses_verified_int8_cpu_profile(self):

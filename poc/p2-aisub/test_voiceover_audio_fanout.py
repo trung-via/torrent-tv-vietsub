@@ -264,6 +264,54 @@ class FanoutTests(unittest.TestCase):
             self.assertEqual(len(sink(original)), 2)
             self.assertEqual(len(tts.calls), before)
 
+    def test_same_film_switch_preempts_and_reuses_exact_voice_wavs(self):
+        from voiceover_revision import plan_voiceover, HA_MY_VOICE_ID
+        from voiceover_vieneu import DEFAULT_VOICE_CACHE_ID
+        started, release, ha_done = Event(), Event(), Event()
+        calls, ready = [], []
+        rev = mkrev(cues=4)
+        mai = [c.tts_key for c in plan_voiceover(rev, voice_id=DEFAULT_VOICE_CACHE_ID).new_cues]
+        ha = [c.tts_key for c in plan_voiceover(rev, voice_id=HA_MY_VOICE_ID).new_cues]
+
+        class Tts:
+            def stream(self, cue, *, voice_id=DEFAULT_VOICE_CACHE_ID):
+                calls.append((voice_id, cue.tts_key))
+                if len(calls) == 1:
+                    started.set()
+                    release.wait(3)
+                yield [0.0, 0.25]
+
+        def registered(revision, cue, receipt, *, voice_id=DEFAULT_VOICE_CACHE_ID):
+            ready.append((voice_id, cue.tts_key))
+            if sum(v == HA_MY_VOICE_ID for v, _ in ready) == 4:
+                ha_done.set()
+
+        with tempfile.TemporaryDirectory() as root:
+            sink = VieNeuBatchConsumer(wav_store=VoiceoverWavStore(Path(root)), tts=Tts(),
+                voice_ids=(DEFAULT_VOICE_CACHE_ID, HA_MY_VOICE_ID), on_audio_ready=registered)
+            flow = DualSubtitleVoiceConsumer(subtitle_sink=lambda *_: None, voice_sink=sink, require_request=True)
+            try:
+                flow.request_media(KEY, SRC)
+                flow.offer(rev)
+                self.assertTrue(started.wait(2))
+                executor = flow._executor
+                flow.request_media(KEY, SRC, voice_id=HA_MY_VOICE_ID, at_ms=4000)
+                flow.offer(rev)
+                release.set()
+                self.assertTrue(ha_done.wait(3))
+                flow.request_media(KEY, SRC, voice_id=DEFAULT_VOICE_CACHE_ID, at_ms=0)
+                flow.offer(rev)
+                self.assertIs(flow._executor, executor)
+            finally:
+                release.set()
+                flow.close()
+            self.assertEqual(calls, [(DEFAULT_VOICE_CACHE_ID, mai[0])] +
+                [(HA_MY_VOICE_ID, k) for k in ha[2:]+ha[:2]] +
+                [(DEFAULT_VOICE_CACHE_ID, k) for k in mai[1:]])
+            self.assertTrue(all(sink.wav_store.read(c) is not None
+                for voice in (DEFAULT_VOICE_CACHE_ID, HA_MY_VOICE_ID)
+                for c in plan_voiceover(rev, voice_id=voice).new_cues))
+
     def test_current_film_preempts_at_cue_boundary_and_old_film_resumes(self):
         started, release = Event(), Event()
         events = []

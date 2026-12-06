@@ -662,6 +662,8 @@ class R2OwnerProgressiveRegistry(P3OwnerReadyRegistry):
 
         bound_feed = None
         voice_requested = False
+        requested_voice = None
+        requested_at = None
 
         def subscribe(feed: SessionRevisionFeed) -> None:
             nonlocal bound_feed
@@ -696,17 +698,25 @@ class R2OwnerProgressiveRegistry(P3OwnerReadyRegistry):
                 if live is not receipt or bound_feed is None or bound_feed not in live.feeds:
                     raise P3ReadyRejected("P4_ROLLING_SUBSCRIBER_CHANGED")
 
-        def validate_voice() -> None:
-            nonlocal voice_requested
+        def validate_voice(*, voice_id: str | None = None, at_ms: int | None = None) -> None:
+            nonlocal voice_requested, requested_voice, requested_at
             validate_current()
             # Only the authenticated audio/manifest GET invokes this callback.
             # The normal activation and subtitle poll never opt in to speech.
-            if not voice_requested and self._voiceover_consumer is not None:
+            changed = voice_id is not None and (voice_id != requested_voice or
+                (at_ms is not None and requested_at is not None and abs(at_ms - requested_at) > 20_000))
+            if (not voice_requested or changed) and self._voiceover_consumer is not None:
                 request = getattr(self._voiceover_consumer, "request_media", None)
                 if callable(request):
-                    request(receipt.worker_media_key, receipt.source_sha256)
+                    if voice_id is None:
+                        request(receipt.worker_media_key, receipt.source_sha256)
+                    else:
+                        request(receipt.worker_media_key, receipt.source_sha256, voice_id=voice_id, at_ms=at_ms)
                     self._restore_current_checkpoint(media_key, restore_voice=True)
                 voice_requested = True
+                requested_voice = voice_id
+            if voice_id is not None:
+                requested_at = at_ms
             validate_current()
 
         def refresh() -> None:
