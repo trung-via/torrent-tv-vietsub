@@ -33,6 +33,8 @@ internal class P4VoiceoverController(
     private var lastFetchAt = 0L
     private var lastPosition: Long? = null // raw VLC clock, including seek settle
     private var delayMs = 0L
+    private var epochMs: Long? = null
+    private var wasAdvancing = false
 
     internal fun setDelayMs(next: Long) {
         val bounded = P4VoiceoverTimeline.clampDelay(next)
@@ -66,6 +68,8 @@ internal class P4VoiceoverController(
             player.reset()
             receiver.resetForSeek(sid, mediaKey)
             cursor = 0
+            epochMs = null
+            wasAdvancing = false
             if (next == "SUBS") seekTargetMs = null
         }
         failures = 0
@@ -105,7 +109,12 @@ internal class P4VoiceoverController(
             return false
         }
         val cueClock = cuePosition(positionMs)
-        val speaking = player.tick(cueClock, playing, buffering)
+        val advancing = playing && !buffering
+        if (epochMs == null || (advancing && !wasAdvancing)) epochMs = cueClock
+        wasAdvancing = advancing
+        val epoch = checkNotNull(epochMs)
+        val speaking = player.tick(cueClock, playing, buffering, epoch)
+        val manifestAt = P4VoiceoverTimeline.manifestPosition(cueClock, epoch)
         val now = SystemClock.uptimeMillis()
         val fetchIntervalMs = if (failures > 0) 5_000L else 1_800L
         val elapsedMs = now - lastFetchAt
@@ -121,7 +130,7 @@ internal class P4VoiceoverController(
         Thread {
             val page = try {
                 P4VoiceoverLanClient.listCues(host, port, sid, secret, certPin, after,
-                    cueClock.coerceAtLeast(0L), requestedVoice)
+                    manifestAt, requestedVoice)
             } catch (exc: Exception) {
                 main.post {
                     if (closed || generation != token) return@post
@@ -159,9 +168,9 @@ internal class P4VoiceoverController(
                 receiver.verify(offer, sid, mediaKey)
                 require(offer.voiceId == voiceId) { "P4_VOICE_SELECTION_MISMATCH" }
                 previous = offer.cueNumber
-                // Relevance is evaluated against the current VLC clock, not
-                // the frozen seek/enable epoch. Never begin expired dialogue.
-                if (!P4VoiceoverTimeline.canStart(offer.startMs, offer.endMs, sampledPosition)) {
+                // Keep eligible continuous speech, never pre-epoch history.
+                if (!P4VoiceoverTimeline.canContinue(offer.startMs, offer.endMs,
+                        sampledPosition, epochMs ?: sampledPosition)) {
                     cursor = offer.cueNumber
                     continue
                 }
@@ -182,8 +191,9 @@ internal class P4VoiceoverController(
                             return@post
                         }
                         try {
-                            if (!P4VoiceoverTimeline.canStart(selected.startMs,
-                                    selected.endMs, lastPosition?.let { cuePosition(it) } ?: sampledPosition)) {
+                            val current = lastPosition?.let { cuePosition(it) } ?: sampledPosition
+                            if (!P4VoiceoverTimeline.canContinue(selected.startMs,
+                                    selected.endMs, current, epochMs ?: current)) {
                                 prepared?.close()
                                 cursor = selected.cueNumber
                                 failedCue = -1
@@ -252,6 +262,8 @@ internal class P4VoiceoverController(
         player.reset()
         receiver.resetForSeek(sid, mediaKey)
         lastPosition = null
+        epochMs = null
+        wasAdvancing = false
         failures = 0
         failedCue = -1
         failedCueAttempts = 0

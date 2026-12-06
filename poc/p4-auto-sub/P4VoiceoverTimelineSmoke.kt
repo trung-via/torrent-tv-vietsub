@@ -42,6 +42,23 @@ fun main() {
         check(c.adaptiveRate(1200, clock, 3000) == 1.2f)
     }
     println("P4_VOICEOVER_SHARED_DELAY_CLOCK_PASS_NOT_TV_AUDIO")
+    // Same expired cue is retained during continuous playback but excluded
+    // immediately after seek/resume; bounded history reaches existing manifest.
+    check(!c.canStart(2000, 3000, 3400))
+    check(c.canContinue(2000, 3000, 3400, 1000))
+    check(!c.canContinue(2000, 3000, 3400, 3400))
+    check(!c.canContinue(2000, 3000, 8001, 1000))
+    check(c.manifestPosition(3400, 1000) == 1000L)
+    check(c.manifestPosition(9000, 1000) == 3000L)
+    check(c.manifestPosition(9000, 9000) == 9000L)
+    val head = P4VoiceoverTimeline.SpeechSpan(1000, 3000, 2000)
+    val denseNext = P4VoiceoverTimeline.SpeechSpan(3000, 4000, 2500)
+    check(c.continuousRate(head, 1000, 3000, emptyList()) == 1.0f)
+    check(c.continuousRate(head, 1000, 3000, listOf(denseNext)) > 1.25f)
+    check(c.continuousRate(head, 1000, 3000,
+        listOf(P4VoiceoverTimeline.SpeechSpan(5000, 6000, 5000))) == 1.0f)
+    check(c.continuousRate(head, 3400, 3000, emptyList()) == 1.5f)
+    println("P4_VOICEOVER_CONTINUITY_DENSE_PASS_NOT_TV_AUDIO")
     // Fitting speech stays at native speed, no premature lead.
     val fit = c.adaptiveWindow(1000, 3000, 1500, null, null)
     check(fit.startMs == 1000L && c.adaptiveRate(1500, 1000, fit.deadlineMs) == 1.0f)
