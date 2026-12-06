@@ -76,7 +76,8 @@ class OwnerSessionBridgeTests(unittest.TestCase):
             def selected_media(self, name, **kwargs):
                 self.calls.append(kwargs)
                 if len(self.calls) == 1:
-                    return AutoResult("REVIEW_REQUIRED", embedded_state="WAIT_CACHE")
+                    return AutoResult("REVIEW_REQUIRED", embedded_state="WAIT_CACHE",
+                                      embedded_reason="SMART_SEEK_RANGE_TIMEOUT")
                 if len(self.calls) == 2:
                     raise PreProviderTransient("V3_SERVER_READER_UNAVAILABLE")
                 raise ValueError("AUTO_LEAN120_WINDOW_PLAN_UNCERTAIN")
@@ -88,7 +89,11 @@ class OwnerSessionBridgeTests(unittest.TestCase):
             with mock.patch("owner_session_bridge.time.time", return_value=now):
                 return poll_private_events(owner_root=self.root,
                     processor=processor, emit=self.lines.append)
-        self.assertEqual(poll(100), 1)
+        with mock.patch("owner_session_bridge.owner_full_trace") as trace:
+            self.assertEqual(poll(100), 1)
+        trace.assert_any_call("P2_EMBEDDED_CAPTURE", event_id=event_id,
+                              source_fingerprint="a"*64, tv_session_id="b"*32,
+                              reason="SMART_SEEK_RANGE_TIMEOUT", en=0, vi=0)
         self.assertEqual(json.loads(retry.read_text())["schema"],
                          "TTV-OWNER-EMBEDDED-RESUME-V1")
         self.assertFalse(claim.exists())

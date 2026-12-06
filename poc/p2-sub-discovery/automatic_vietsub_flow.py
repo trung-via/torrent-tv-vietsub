@@ -45,6 +45,7 @@ class AutoResult:
     get_requests: int = 0
     download_posts: int = 0
     embedded_state: str | None = None
+    embedded_reason: str | None = None
 
 
 class AutomaticVietsubFlow:
@@ -293,7 +294,8 @@ class AutomaticVietsubFlow:
         The caller owns the existing event claim. P4 delivery is a consumer
         of durable VI; failure does not invalidate or replay a paid job.
         """
-        from owner_embedded_smart_seek import SmartSeekUnavailable, translate_segments
+        from owner_embedded_smart_seek import (SmartSeekUnavailable, translate_segments,
+                                               is_range_transient)
         from automatic_lean120_worker import Lean120PreflightUnavailable
         catalog = DualSubtitleCatalog(self.cache_root, native=True)
         saved = catalog.read_embedded(media, fingerprint, selected,
@@ -306,14 +308,17 @@ class AutomaticVietsubFlow:
             # Retain the existing retry/consumer state, but expose the exact
             # typed reason (no media identity, subtitle text or URL in logs).
             self.emit("AUTO_EMBEDDED_CAPTURE_REASON=" + exc.code)
-            if exc.code not in ("SMART_SEEK_WAIT_CACHE", "SMART_SEEK_TIME_BUDGET",
-                                "SMART_SEEK_READ_BUDGET", "SMART_SEEK_METADATA_UNAVAILABLE",
-                                "SMART_SEEK_RANGE_UNAVAILABLE", "SMART_SEEK_RANGE_SHORT"):
+            reason = exc.code
+            if (not is_range_transient(reason) and reason not in (
+                    "SMART_SEEK_WAIT_CACHE", "SMART_SEEK_TIME_BUDGET",
+                    "SMART_SEEK_READ_BUDGET", "SMART_SEEK_METADATA_UNAVAILABLE")):
                 raise
             if saved is None:
-                return AutoResult("REVIEW_REQUIRED", embedded_state="WAIT_CACHE")
+                return AutoResult("REVIEW_REQUIRED", embedded_state="WAIT_CACHE",
+                                  embedded_reason=reason)
         else:
-            self.emit("AUTO_EMBEDDED_CAPTURE_REASON=" + saved.state)
+            reason = saved.range_reason or saved.state
+            self.emit("AUTO_EMBEDDED_CAPTURE_REASON=" + reason)
 
         def deliver(aggregate):
             if aggregate is not None:
@@ -329,13 +334,13 @@ class AutomaticVietsubFlow:
             # AGY discovery already had an effect. Do not route into the
             # old pre-provider retry exception, which releases the claim.
             return AutoResult("REVIEW_REQUIRED", cue_count=len(saved.cues),
-                              embedded_state="P2_PREFLIGHT_PENDING")
+                              embedded_state="P2_PREFLIGHT_PENDING", embedded_reason=reason)
         deliver(aggregate)
         count = len(aggregate.ordinals) if aggregate is not None else 0
         state = ("INDEX_TRANSLATED" if aggregate is not None and aggregate.index_complete
                  else "PARTIAL" if count else "WAIT_CACHE")
         return AutoResult("REVIEW_REQUIRED", cue_count=len(saved.cues),
-                          translated_cues=count, embedded_state=state)
+                          translated_cues=count, embedded_state=state, embedded_reason=reason)
 
     def _selected_media_dual(self, media: Media, fingerprint: str,
                              local: object | None, *, selected=None,

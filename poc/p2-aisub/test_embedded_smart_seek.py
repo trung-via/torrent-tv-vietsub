@@ -53,6 +53,98 @@ def fixture():
 
 
 class EmbeddedSmartSeekTests(unittest.TestCase):
+    def test_regular_en_beats_named_sdh_even_if_sdh_default(self):
+        from owner_embedded_smart_seek import _track
+        def track(n, name, default=1, hearing=0, lang=b"eng"):
+            return elem(0xAE, integer(0xD7,n) + integer(0x83,17)
+                        + elem(0x86,b"S_TEXT/UTF8") + elem(0x22B59C,lang)
+                        + elem(0x536E,name) + integer(0x88,default)
+                        + integer(0x55AB,hearing))
+        self.assertEqual(_track(track(7,b"English (SDH)") +
+                                track(8,b"English",0) + track(9,b"French",lang=b"fra")),8)
+        self.assertEqual(_track(track(7,b"English",hearing=1)+track(8,b"English",0)),8)
+        self.assertEqual(_track(track(7,b"English SDH")),7)
+        with self.assertRaisesRegex(SmartSeekUnavailable,"EN_TRACK_AMBIGUOUS"):
+            _track(track(7,b"English")+track(8,b"English"))
+
+    def test_range_transport_classification(self):
+        from unittest.mock import patch
+        from urllib.error import HTTPError, URLError
+        from owner_embedded_smart_seek import _range, is_range_transient
+        for exc, code in [
+            (TimeoutError(), "SMART_SEEK_RANGE_TIMEOUT"),
+            (URLError(TimeoutError()), "SMART_SEEK_RANGE_TIMEOUT"),
+            (URLError(ConnectionRefusedError()), "SMART_SEEK_RANGE_CONNECT"),
+            (HTTPError("http://localhost",503,"",{},None), "SMART_SEEK_RANGE_HTTP_503"),
+            (OSError(), "SMART_SEEK_RANGE_IO")]:
+            with patch("owner_embedded_smart_seek._opener") as opener:
+                opener.return_value.open.side_effect=exc
+                with self.assertRaisesRegex(SmartSeekUnavailable,code):
+                    _range("http://localhost",H,1,65536,0,65535)
+            self.assertTrue(is_range_transient(code))
+        self.assertFalse(is_range_transient("SMART_SEEK_RANGE_MISMATCH"))
+
+    def test_direct_transient_window_is_attempted_once_per_step(self):
+        calls=[]
+        p=65536
+        cache={"Hash":H,"PiecesLength":p,"PiecesCount":2,"Pieces":{}}
+        def fetch(lo,hi):
+            calls.append(lo)
+            if lo==0:raise SmartSeekUnavailable("SMART_SEEK_RANGE_TIMEOUT")
+            return b"x"*(hi-lo+1)
+        rd=WarmRangeReader(size=2*p,torrent_hash=H,source_fingerprint="b"*64,
+            cache_fetch=lambda:cache,range_fetch=fetch,direct_ranges=True)
+        for at in (0,10):
+            with self.assertRaisesRegex(SmartSeekUnavailable,"RANGE_TIMEOUT"):
+                rd.get(at,1)
+        self.assertEqual(rd.get(p,1),b"x")
+        self.assertEqual(calls,[0,p])
+        self.assertEqual((rd.requests,rd.bytes),(2,2*p))
+
+    def test_direct_skips_failed_cue_and_resumes_immutable_gap(self):
+        from unittest.mock import patch
+        blob=fixture()
+        cache={"Hash":H,"PiecesLength":65536,"PiecesCount":1,"Pieces":{}}
+        def rd():
+            return WarmRangeReader(size=len(blob),torrent_hash=H,source_fingerprint="b"*64,
+                cache_fetch=lambda:cache,range_fetch=lambda lo,hi:blob[lo:hi+1],direct_ranges=True)
+        with patch("owner_embedded_smart_seek._cue",side_effect=[
+                (0,1000,"Synthetic EN 0"), SmartSeekUnavailable("SMART_SEEK_RANGE_TIMEOUT"),
+                (4000,5000,"Synthetic EN 2")]):
+            result=capture(rd())
+        self.assertEqual(tuple(x[0] for x in result.cues),(0,2))
+        self.assertEqual(result.state,"SMART_SEEK_RANGE_TIMEOUT")
+        self.assertEqual(result.range_reason,"SMART_SEEK_RANGE_TIMEOUT")
+        with patch("owner_embedded_smart_seek._cue",side_effect=[
+                SmartSeekUnavailable("SMART_SEEK_RANGE_TIMEOUT"),
+                SmartSeekUnavailable("SMART_SEEK_TIME_BUDGET")]):
+            bounded=capture(rd())
+        self.assertEqual(bounded.state,"SMART_SEEK_TIME_BUDGET")
+        self.assertEqual(bounded.range_reason,"SMART_SEEK_RANGE_TIMEOUT")
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp)
+            save_capture(root,result)
+            final=capture(rd(),prior=load_capture(root,"b"*64,len(blob)))
+            self.assertEqual(final.new_cues,1)
+            self.assertEqual(tuple(x[0] for x in final.cues),(0,1,2))
+            self.assertEqual(final.state,"SMART_SEEK_INDEX_CAPTURED")
+
+    def test_direct_prefers_available_cues_without_resetting_index(self):
+        from unittest.mock import patch
+        from owner_embedded_smart_seek import EmbeddedIndex
+        p=65536
+        cache={"Hash":H,"PiecesLength":p,"PiecesCount":4,
+               "Pieces":{"2":{"Id":2,"Completed":True},"3":{"Id":3,"Completed":True}}}
+        index=EmbeddedIndex("b"*64,4*p,7,1000000,0,4*p,"c"*64,
+                            ((0,0,0),(2000,2*p,0)))
+        prior=EmbeddedCapture(index,(),"SMART_SEEK_RESTORED",0)
+        rd=WarmRangeReader(size=4*p,torrent_hash=H,source_fingerprint="b"*64,
+            cache_fetch=lambda:cache,range_fetch=lambda lo,hi:b"x"*(hi-lo+1),direct_ranges=True)
+        with patch("owner_embedded_smart_seek._cue",return_value=(2000,3000,"EN")) as cue:
+            result=capture(rd,prior=prior,max_new=1)
+        self.assertEqual(result.cues[0][0],1)
+        self.assertEqual(cue.call_args.args[2],index.points[1])
+
     def test_no_range_until_fresh_cache_proves_ready(self):
         size = 2 * 65536
         calls = []
