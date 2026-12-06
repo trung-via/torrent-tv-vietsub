@@ -664,6 +664,13 @@ def capture(reader, *, prior=None, max_new=120):
         except SmartSeekUnavailable as exc:
             if exc.code == "SMART_SEEK_WAIT_CACHE":
                 continue
+            if reader.direct_ranges and exc.code == "INVALID_VINT":
+                # A malformed cue-local EBML VINT cannot invalidate other
+                # verified points. Do not admit this cue or mark it complete.
+                state = "SMART_SEEK_CUE_INVALID_VINT"
+                if range_reason is None:
+                    range_reason = state
+                continue
             if is_range_transient(exc.code):
                 # A local range failure is not a global stop in manual mode.
                 # Earlier/later verified ordinals keep their immutable identity.

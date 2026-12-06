@@ -145,7 +145,7 @@ def build_optional_vieneu_lane(*, owner_root: Path, cache_root: Path):
     tts = VieNeuOnnxSession(benchmark_root=benchmark_cache.parent)
     voice_ids = tts.available_voice_ids()
     lane = VoiceoverAudioLane(store=store, voice_id=DEFAULT_VOICE_CACHE_ID, voice_ids=voice_ids)
-    status = lambda code: owner_full_trace("VOICEOVER_STATUS", code=code)
+    status = lambda code, **context: owner_full_trace("VOICEOVER_STATUS", code=code, **context)
     batch = VieNeuBatchConsumer(wav_store=store, tts=tts,
         voice_id=DEFAULT_VOICE_CACHE_ID, voice_ids=voice_ids, on_audio_ready=lane.on_audio_ready,
         status=status)

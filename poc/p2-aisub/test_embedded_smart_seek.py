@@ -129,6 +129,32 @@ class EmbeddedSmartSeekTests(unittest.TestCase):
             self.assertEqual(tuple(x[0] for x in final.cues),(0,1,2))
             self.assertEqual(final.state,"SMART_SEEK_INDEX_CAPTURED")
 
+    def test_invalid_vint_is_cue_local_only_for_manual_capture(self):
+        blob = fixture()
+        old = b"\x87\x00\x00\x00Synthetic EN 1"
+        self.assertEqual(blob.count(old), 1)
+        bad = blob.replace(old, b"\x00" + old[1:], 1)
+        cache={"Hash":H,"PiecesLength":65536,"PiecesCount":1,
+               "Pieces":{"0":{"Id":0,"Completed":True}}}
+        def rd(data, direct):
+            return WarmRangeReader(size=len(data),torrent_hash=H,source_fingerprint="b"*64,
+                cache_fetch=lambda:cache,range_fetch=lambda lo,hi:data[lo:hi+1],
+                direct_ranges=direct)
+        with self.assertRaisesRegex(SmartSeekUnavailable,"INVALID_VINT"):
+            capture(rd(bad,False))
+        partial=capture(rd(bad,True))
+        self.assertEqual(tuple(x[0] for x in partial.cues),(0,2))
+        self.assertEqual(partial.range_reason,"SMART_SEEK_CUE_INVALID_VINT")
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp)
+            save_capture(root,partial)
+            unchanged=capture(rd(bad,True),prior=load_capture(root,"b"*64,len(blob)))
+            self.assertEqual(unchanged.new_cues,0)
+            self.assertEqual(unchanged.cues,partial.cues)
+            final=capture(rd(blob,True),prior=load_capture(root,"b"*64,len(blob)))
+            self.assertEqual(tuple(x[0] for x in final.cues),(0,1,2))
+            self.assertEqual(final.state,"SMART_SEEK_INDEX_CAPTURED")
+
     def test_direct_prefers_available_cues_without_resetting_index(self):
         from unittest.mock import patch
         from owner_embedded_smart_seek import EmbeddedIndex

@@ -8,6 +8,7 @@ from __future__ import annotations
 
 from concurrent.futures import ThreadPoolExecutor
 from threading import Lock
+from time import monotonic
 from typing import Callable
 
 from voiceover_revision import TranslationRevision, plan_voiceover
@@ -39,7 +40,8 @@ class DualSubtitleVoiceConsumer:
         self.status = status
         self._lock = Lock()
         self._pending: dict[tuple[str, str], TranslationRevision] = {}
-        self._seen: dict[tuple[str, str], tuple[int, str]] = {}
+        # Completed voice is volatile dedupe, never a WAV checkpoint.
+        self._seen: dict[tuple[str, str], tuple[int, str, str | None]] = {}
         self._require_request = require_request
         self._requested: dict[tuple[str, str], tuple[str, int | None]] = {}
         self._active_request: tuple[str, int | None] | None = None
@@ -106,6 +108,10 @@ class DualSubtitleVoiceConsumer:
             if selected != self.voice_id and (not isinstance(self.voice_sink, VieNeuBatchConsumer)
                     or selected not in self.voice_sink.voice_ids):
                 raise ValueError("VOICEOVER_VOICE_NOT_AVAILABLE")
+            prior = self._seen.get(key)
+            if prior is not None and (self._preferred != key or
+                                      self._selection(key)[0] != selected):
+                self._seen[key] = (*prior[:2], None)
             self._requested.pop(key, None)
             self._requested[key] = (selected, at_ms)
             self._preferred = key
@@ -134,7 +140,7 @@ class DualSubtitleVoiceConsumer:
                 return
             prior = self._seen.get(key)
             if prior is not None:
-                version, digest = prior
+                version, digest, settled_voice = prior
                 if revision.version < version:
                     self._note("VOICEOVER_STALE_REVISION_NOOP")
                     return
@@ -142,9 +148,11 @@ class DualSubtitleVoiceConsumer:
                     if revision.sha256 != digest:
                         self._note("VOICEOVER_REVISION_COLLISION_HOLD")
                         return
-                    # Reoffering an unchanged revision after an earlier TTS
-                    # failure must be possible. The WAV receipt/inflight
-                    # check (not _seen) decides whether a provider call is safe.
+                    # A complete registration does not need another scan on
+                    # a moving priority anchor. Partial revisions may resume.
+                    if (isinstance(self.voice_sink, VieNeuBatchConsumer)
+                            and settled_voice == self._selection(key)[0]):
+                        return
                     if key in self._pending or (key == self._active_key
                             and self._active_request == self._selection(key)):
                         return
@@ -157,7 +165,7 @@ class DualSubtitleVoiceConsumer:
                 del self._pending[next(iter(self._pending))]
                 self._note("VOICEOVER_BACKGROUND_DEFERRED")
             self._seen.pop(key, None)
-            self._seen[key] = (revision.version, revision.sha256)
+            self._seen[key] = (revision.version, revision.sha256, None)
             self._pending[key] = revision
             self._trim_history()
             if self._running:
@@ -184,15 +192,28 @@ class DualSubtitleVoiceConsumer:
                 self._active_request = selection
             try:
                 if isinstance(self.voice_sink, VieNeuBatchConsumer):
-                    _, interrupted = self.voice_sink.consume(
+                    receipts, interrupted = self.voice_sink.consume(
                         revision, voice_id=selection[0], at_ms=selection[1],
-                        should_yield=lambda: self._should_yield(key, selection))
+                        should_yield=lambda: self._should_yield(key, selection),
+                        retry_missing=True)
                     if interrupted:
                         with self._lock:
                             if (self._selection(key) == selection and key not in self._pending
                                     and len(self._pending) < self.max_waiting_films):
                                 self._pending[key] = revision
                         self._note("VOICEOVER_YIELD_TO_CURRENT_FILM")
+                    elif len(receipts) == len(plan_voiceover(
+                            revision, voice_id=selection[0]).new_cues):
+                        with self._lock:
+                            prior = self._seen.get(key)
+                            if (prior is not None and prior[:2] ==
+                                    (revision.version, revision.sha256)
+                                    and self._selection(key)[0] == selection[0]):
+                                self._seen[key] = (*prior[:2], selection[0])
+                                queued = self._pending.get(key)
+                                if (queued is not None and (queued.version, queued.sha256)
+                                        == prior[:2]):
+                                    self._pending.pop(key)
                 elif self.voice_sink is not None:
                     self.voice_sink(revision)
             except Exception:
@@ -215,7 +236,7 @@ class VieNeuBatchConsumer:
                  voice_ids: tuple[str, ...] | None = None,
                  on_audio_ready: Callable[[TranslationRevision, object, object],
                                           object] | None = None,
-                 status: Callable[[str], object] | None = None):
+                 status: Callable[..., object] | None = None):
         if on_audio_ready is not None and not callable(on_audio_ready):
             raise ValueError("VOICEOVER_AUDIO_SINK_INVALID")
         self.wav_store = wav_store
@@ -235,6 +256,7 @@ class VieNeuBatchConsumer:
     def consume(self, revision: TranslationRevision, *,
                 should_yield: Callable[[], bool] = lambda: False,
                 voice_id: str | None = None, at_ms: int | None = None,
+                retry_missing: bool = False,
                 ) -> tuple[tuple[object, ...], bool]:
         selected = self.voice_id if voice_id is None else voice_id
         if selected not in self.voice_ids:
@@ -249,52 +271,76 @@ class VieNeuBatchConsumer:
             self._failures.pop(next(iter(self._failures)))
         receipts = []
         cues = full.new_cues
-        if at_ms is not None:
-            # Current clock first, then backfill earlier audio in the same slot.
-            cues = tuple(c for c in cues if c.end_ms > at_ms) + tuple(c for c in cues if c.end_ms <= at_ms)
-        for cue in cues:
-            if should_yield():
-                return tuple(receipts), True
-            try:
-                present = self.wav_store.recover_local_attempt(cue)
-                if present is None:
-                    if failures.get(cue.tts_key, 0) >= 2:
+        if at_ms is None:
+            groups = (cues,)
+        else:
+            # Fill the next 60s, then the next 60s on Owner disk, before
+            # distant future and backfill. No extra AudioTracks on TV.
+            groups = (
+                tuple(c for c in cues if c.end_ms > at_ms and c.start_ms < at_ms + 60_000),
+                tuple(c for c in cues if c.end_ms > at_ms and
+                      at_ms + 60_000 <= c.start_ms < at_ms + 120_000),
+                tuple(c for c in cues if c.end_ms > at_ms and c.start_ms >= at_ms + 120_000),
+                tuple(c for c in cues if c.end_ms <= at_ms),
+            )
+        for group in groups:
+            pending = group
+            # Existing single drain can continue missing units once in this
+            # group without a new VI revision or replaying verified WAVs.
+            for _ in range(2 if retry_missing else 1):
+                missing = []
+                for cue in pending:
+                    if should_yield():
+                        return tuple(receipts), True
+                    try:
+                        present = self.wav_store.recover_local_attempt(cue)
+                        if present is None:
+                            if failures.get(cue.tts_key, 0) >= 2:
+                                continue
+                            began = monotonic()
+                            prepare = getattr(self.tts, "prepare", None)
+                            if callable(prepare):
+                                prepare()
+                            stream = (self.tts.stream(cue) if selected == self.voice_id
+                                      else self.tts.stream(cue, voice_id=selected))
+                            present, created = self.wav_store.synthesize(cue, stream)
+                            if created:
+                                self._note("VOICEOVER_WAV_COMMITTED",
+                                    media_key=revision.media_key,
+                                    source_sha256=revision.source_sha256,
+                                    voice_id=selected, cue_number=cue.number,
+                                    start_ms=cue.start_ms, end_ms=cue.end_ms,
+                                    duration_ms=present.duration_ms,
+                                    build_ms=round((monotonic()-began)*1000),
+                                    at_ms=at_ms)
+                        failures.pop(cue.tts_key, None)
+                    except Exception as exc:
+                        failures[cue.tts_key] = failures.get(cue.tts_key, 0) + 1
+                        self._note("VOICEOVER_CUE_FAILED_" + type(exc).__name__.upper())
+                        if failures[cue.tts_key] < 2:
+                            missing.append(cue)
                         continue
-                    # SDK/cache initialization is not a WAV attempt. In particular
-                    # a missing optional SDK must not leave an inflight WAV marker.
-                    prepare = getattr(self.tts, "prepare", None)
-                    if callable(prepare):
-                        prepare()
-                    stream = (self.tts.stream(cue) if selected == self.voice_id
-                              else self.tts.stream(cue, voice_id=selected))
-                    present, _ = self.wav_store.synthesize(cue, stream)
-                failures.pop(cue.tts_key, None)
-            except Exception as exc:
-                failures[cue.tts_key] = failures.get(cue.tts_key, 0) + 1
-                self._note("VOICEOVER_CUE_FAILED_" + type(exc).__name__.upper())
-                continue
-            receipts.append(present)
-            # Release each verified cue as soon as its WAV is committed,
-            # without waiting for the complete 50/120-cue batch.
-            # Sink failures never discard successful audio or rerun AGY.
-            # Subtitle display duration is not a voice playback budget.
-            if self.on_audio_ready is not None:
-                try:
-                    if selected == self.voice_id:
-                        self.on_audio_ready(revision, cue, present)
-                    else:
-                        self.on_audio_ready(revision, cue, present, voice_id=selected)
-                except Exception:
-                    self._note("VOICEOVER_AUDIO_REGISTRATION_FAILED")
-        # A grouped WAV may cover two source cues. A deferred open tail is
-        # expected until the next committed cumulative revision.
+                    if self.on_audio_ready is not None:
+                        try:
+                            if selected == self.voice_id:
+                                self.on_audio_ready(revision, cue, present)
+                            else:
+                                self.on_audio_ready(revision, cue, present, voice_id=selected)
+                        except Exception:
+                            self._note("VOICEOVER_AUDIO_REGISTRATION_FAILED")
+                            missing.append(cue)
+                            continue
+                    receipts.append(present)
+                if not missing:
+                    break
+                pending = tuple(missing)
         if len(receipts) != len(full.new_cues):
             self._note("VOICEOVER_COVERAGE_PARTIAL")
         return tuple(receipts), False
 
-    def _note(self, code: str) -> None:
+    def _note(self, code: str, **context: object) -> None:
         if self.status is not None:
             try:
-                self.status(code)
+                self.status(code, **context)
             except Exception:
                 pass
