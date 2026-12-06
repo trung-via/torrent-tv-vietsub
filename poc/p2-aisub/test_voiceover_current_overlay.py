@@ -31,6 +31,7 @@ class VoiceCurrentOverlayTests(unittest.TestCase):
             '"Tắt Vietsub AI" else "Bật Vietsub AI", "AD01.10")',
             '        add(if (p4BackgroundEnabled()) "Nền mờ phụ đề: Bật"',
             'val text = if (nativeSelected || session.error != null) "" else',
+            "    state.timeline.textAt(engine.positionMs)",
             "engine.seekTo(t)", "engine.seekTo(t)",
             "seeker.take()?.let { engine.seekTo(it) }",
             "scope.readSecret, scope.certPinSha256, appliedRevision)",
@@ -55,6 +56,22 @@ class VoiceCurrentOverlayTests(unittest.TestCase):
         self.assertEqual(out.count("P3SelectedMediaPublisher.cancelViewer("), 1)
         self.assertEqual(out.count("p4ResetVoiceOnSeek(t); engine.seekTo(t)"), 2)
         self.assertIn("stopP4Voice()", out)
+        self.assertIn('add(p4DelayLabel(), "AD01.25") { openP4Delay() }', out)
+        self.assertIn("state.timeline.textAt(P4VoiceoverTimeline.cuePosition(engine.positionMs, p4CurrentDelay()))", out)
+        self.assertIn("p4VoiceController?.setDelayMs(p4CurrentDelay())", out)
+        self.assertIn("p4VoiceController?.setDelayMs(p4DelayMs)", out)
+        self.assertIn("r !== p4DelayRequest || i != p4DelayIndex", out)
+        native = Path(__file__).resolve().parents[1] / "p4-auto-sub"
+        ctl = (native / "P4VoiceoverController.kt").read_text(encoding="utf-8")
+        self.assertIn("player.tick(cueClock, playing, buffering)", ctl)
+        self.assertIn("cueClock.coerceAtLeast(0L), requestedVoice", ctl)
+        self.assertIn("processPage(page, token, cuePosition(lastPosition ?: positionMs))", ctl)
+        self.assertIn("lastPosition?.let { cuePosition(it) } ?: sampledPosition", ctl)
+        self.assertIn("seekSettled(target, positionMs,", ctl)
+        self.assertIn("discontinuity(lastPosition, positionMs)", ctl)
+        setter = ctl.split("internal fun setDelayMs(next: Long) {", 1)[1].split("private fun cuePosition", 1)[0]
+        self.assertIn("resetSchedule()", setter)
+        self.assertNotIn("seekTargetMs =", setter)
         vlc = "    private fun setAudio(es: Int) {"
         self.assertEqual(vlc, patch_vlc(vlc))
         with self.assertRaises(ValueError):

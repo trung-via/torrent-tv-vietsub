@@ -32,6 +32,61 @@ CANCEL_BODY = """                handler.removeCallbacks(p3ActivationTick)
 
 VOICE_FIELDS = """    private var p4VoiceController: P4VoiceoverController? = null
     private var p4VoiceMode = "SUBS"
+    // One presentation offset for the current PlayRequest/item only.
+    // Keep it across P4 rebinds; never carry it to another film.
+    private var p4DelayRequest: PlayRequest? = null
+    private var p4DelayIndex = -1
+    private var p4DelayMs = 0L
+
+    private fun p4CurrentDelay(): Long {
+        val r = if (::session.isInitialized) session.request else null
+        val i = if (r != null) index() else -1
+        if (r == null || r !== p4DelayRequest || i != p4DelayIndex) {
+            p4DelayRequest = r
+            p4DelayIndex = i
+            p4DelayMs = 0L
+        }
+        return p4DelayMs
+    }
+
+    private fun p4DelayLabel(): String =
+        "Độ lệch Vietsub AI + thuyết minh: " +
+            String.format(java.util.Locale.US, "%+.2f s", p4CurrentDelay() / 1000.0)
+
+    private fun openP4Delay() {
+        val request = if (::session.isInitialized) session.request else null
+        if (request == null || engine !is VlcEngine) return
+        val item = index()
+        p4CurrentDelay()
+        val dialog = android.app.AlertDialog.Builder(this)
+            .setTitle(p4DelayLabel())
+            .setItems(arrayOf("Sớm hơn 0,25 giây (-)", "Muộn hơn 0,25 giây (+)",
+                "Đặt lại 0 giây"), null)
+            .setPositiveButton("Xong", null)
+            .create()
+        dialog.setOnShowListener {
+            // Replace the default dismiss-on-selection listener so the remote
+            // can repeat +/- while keeping the current value visible.
+            dialog.listView?.setOnItemClickListener { _, _, which, _ ->
+                if (!::session.isInitialized || session.request !== request ||
+                    index() != item || engine !is VlcEngine) {
+                    dialog.dismiss()
+                } else {
+                    val old = p4CurrentDelay()
+                    val next = when (which) {
+                        0 -> old - P4VoiceoverTimeline.DELAY_STEP_MS
+                        1 -> old + P4VoiceoverTimeline.DELAY_STEP_MS
+                        else -> 0L
+                    }
+                    p4DelayMs = P4VoiceoverTimeline.clampDelay(next)
+                    p4VoiceController?.setDelayMs(p4DelayMs)
+                    dialog.setTitle(p4DelayLabel())
+                }
+            }
+        }
+        dialog.show()
+    }
+
     private var p4ReadySession: String? = null
     private var p4ReadyCount = 0
     private var p4ReadyTotal = 0
@@ -65,6 +120,7 @@ VOICE_FIELDS = """    private var p4VoiceController: P4VoiceoverController? = nu
                 stopP4Voice()
                 return
             }
+            p4VoiceController?.setDelayMs(p4CurrentDelay())
             p4VoiceController?.tick(scope.sessionId, media,
                 engine.positionMs, engine.playWhenReady && session.firstFrame,
                 engine.isBuffering)
@@ -102,7 +158,10 @@ START = """        p4LanScope = P4LanScope(host, port, sessionId, secret.clone()
         p4VoiceMode = "SUBS"
         handler.post(p4VoiceTick)"""
 
-MENU = """        if (p4LanScope != null) {
+MENU = """        if (p4LanScope != null || p4OverlayState != null) {
+            add(p4DelayLabel(), "AD01.25") { openP4Delay() }
+        }
+        if (p4LanScope != null) {
             add("Chỉ Vietsub AI", "AD01.20") { setP4VoiceMode("SUBS") }
             add("Thuyết minh Mai Anh", "AD01.21") { setP4VoiceMode("VOICE", P4VoiceoverLanClient.MAI_ANH) }
             add("Thuyết minh Duyên Hà My", "AD01.24") { setP4VoiceMode("VOICE", P4VoiceoverLanClient.HA_MY) }
@@ -143,6 +202,8 @@ def patch_activity(text: str) -> str:
     text = once(text, 'val text = if (nativeSelected || session.error != null) "" else',
                 'val text = if (nativeSelected || session.error != null ||\n' +
                 '                (p4VoiceMode == "VOICE")) "" else')
+    text = once(text, "state.timeline.textAt(engine.positionMs)",
+                "state.timeline.textAt(P4VoiceoverTimeline.cuePosition(engine.positionMs, p4CurrentDelay()))")
     if text.count("engine.seekTo(t)") != 2:
         raise ValueError("P4_VOICE_SEEK_ANCHOR_DRIFT")
     text = text.replace("engine.seekTo(t)", "p4ResetVoiceOnSeek(t); engine.seekTo(t)")

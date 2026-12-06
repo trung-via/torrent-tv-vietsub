@@ -31,7 +31,19 @@ internal class P4VoiceoverController(
     private var cursor = 0
     private var inflight = false
     private var lastFetchAt = 0L
-    private var lastPosition: Long? = null
+    private var lastPosition: Long? = null // raw VLC clock, including seek settle
+    private var delayMs = 0L
+
+    internal fun setDelayMs(next: Long) {
+        val bounded = P4VoiceoverTimeline.clampDelay(next)
+        if (closed || delayMs == bounded) return
+        delayMs = bounded
+        // An explicit timing change invalidates old audio/HTTP completions,
+        // but must not cancel an in-progress raw VLC seek settlement.
+        resetSchedule()
+    }
+
+    private fun cuePosition(raw: Long): Long = P4VoiceoverTimeline.cuePosition(raw, delayMs)
     private var seekTargetMs: Long? = null
     private var seekRequestedAt = 0L
     private var failures = 0
@@ -92,7 +104,8 @@ internal class P4VoiceoverController(
             player.reset()
             return false
         }
-        val speaking = player.tick(positionMs, playing, buffering)
+        val cueClock = cuePosition(positionMs)
+        val speaking = player.tick(cueClock, playing, buffering)
         val now = SystemClock.uptimeMillis()
         val fetchIntervalMs = if (failures > 0) 5_000L else 1_800L
         val elapsedMs = now - lastFetchAt
@@ -108,7 +121,7 @@ internal class P4VoiceoverController(
         Thread {
             val page = try {
                 P4VoiceoverLanClient.listCues(host, port, sid, secret, certPin, after,
-                    positionMs.coerceAtLeast(0L), requestedVoice)
+                    cueClock.coerceAtLeast(0L), requestedVoice)
             } catch (exc: Exception) {
                 main.post {
                     if (closed || generation != token) return@post
@@ -125,7 +138,7 @@ internal class P4VoiceoverController(
             main.post {
                 if (closed || generation != token) return@post
                 failures = 0
-                processPage(page, token, lastPosition ?: positionMs)
+                processPage(page, token, cuePosition(lastPosition ?: positionMs))
             }
         }.start()
         return speaking
@@ -170,7 +183,7 @@ internal class P4VoiceoverController(
                         }
                         try {
                             if (!P4VoiceoverTimeline.canStart(selected.startMs,
-                                    selected.endMs, lastPosition ?: sampledPosition)) {
+                                    selected.endMs, lastPosition?.let { cuePosition(it) } ?: sampledPosition)) {
                                 prepared?.close()
                                 cursor = selected.cueNumber
                                 failedCue = -1
@@ -227,14 +240,18 @@ internal class P4VoiceoverController(
 
     internal fun seeked(activeSession: String, activeMedia: String, targetMs: Long? = null) {
         if (closed || activeSession != sid || activeMedia != mediaKey) return
+        resetSchedule()
+        seekTargetMs = if (mode == "SUBS") null else targetMs
+        seekRequestedAt = SystemClock.uptimeMillis()
+    }
+
+    private fun resetSchedule() {
         generation++
         inflight = false
         cursor = 0
         player.reset()
         receiver.resetForSeek(sid, mediaKey)
         lastPosition = null
-        seekTargetMs = if (mode == "SUBS") null else targetMs
-        seekRequestedAt = SystemClock.uptimeMillis()
         failures = 0
         failedCue = -1
         failedCueAttempts = 0
