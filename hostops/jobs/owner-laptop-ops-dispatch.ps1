@@ -1079,7 +1079,7 @@ for ($i=0; $i -lt $waitSeconds; $i++) {
         foreach($k in $enums.Keys){if($v.$k -cnotin $enums[$k]){throw 'EMBEDDED_READ_ENUM'};Write-Output ('EMBEDDED_'+$k.ToUpperInvariant()+'='+$v.$k)}
         if($v.reason -cnotmatch '^(NONE|SMART_SEEK_[A-Z0-9_]{1,80})$'){throw 'EMBEDDED_READ_REASON_INVALID'}
         Write-Output ('EMBEDDED_CAPTURE_REASON='+$v.reason)
-        foreach($k in @('en','index','segments','vi_committed','pieces','complete','claims','dispatches','search_markers','probe_track','probe_ordinal','probe_warm','probe_requests','probe_attempts','probe_success','probe_ms')){
+        foreach($k in @('en','index','segments','vi_committed','pieces','complete','claims','dispatches','search_markers','event_steps','event_en','event_vi','pid_p4_activate','pid_p4_200','pid_p4_204')){
           if($v.$k -isnot [ValueType] -or [long]$v.$k -lt -1 -or [long]$v.$k -gt 10000000){throw 'EMBEDDED_READ_COUNT'}
           Write-Output ('EMBEDDED_'+$k.ToUpperInvariant()+'='+[long]$v.$k)
         }
