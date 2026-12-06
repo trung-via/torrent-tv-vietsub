@@ -4,6 +4,6 @@
   "category": "development",
   "risk": "ROUTINE",
   "script_path": "hostops/laptop-ops/operations/g21-training-full-report.ps1",
-  "script_sha256": "afba68084a06607a470fcec2f923928c81817324870cd1106236d56085a4d00e",
+  "script_sha256": "bdd79c83d61cff8c7996982da427944a7145d618659b1b1af2eafb81306ed6f4",
   "arguments": []
 }
