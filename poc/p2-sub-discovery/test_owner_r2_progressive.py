@@ -311,6 +311,14 @@ class R2RollingTests(unittest.TestCase):
             self.assertEqual(tuple(c.number for c in old_units), tuple(range(3, 23)))
             self.assertTrue(p4.validate_voice_for(sid, voice_id=ADAPTIVE_VOICE_ID, at_ms=5000))
             voice_consumer.offer.assert_called_once()
+            for at in (9000,14000,19000,23000):
+                self.assertTrue(p4.validate_voice_for(sid,voice_id=ADAPTIVE_VOICE_ID,at_ms=at))
+            voice_consumer.offer.assert_called_once()
+            self.assertTrue(p4.validate_voice_for(sid,voice_id=ADAPTIVE_VOICE_ID,at_ms=24000))
+            self.assertEqual(voice_consumer.offer.call_count,2)
+            voice_consumer.request_media.assert_called_with(MEDIA_KEY,old.source_sha256,
+                voice_id=ADAPTIVE_VOICE_ID,at_ms=24000)
+            self.assertIs(voice_consumer.offer.call_args.args[0],first_voice)
             final = captured(range(22))
             outcome = step(final, resume=True)
             self.assertEqual((outcome.embedded_state, outcome.translated_cues), ("INDEX_TRANSLATED", 22))

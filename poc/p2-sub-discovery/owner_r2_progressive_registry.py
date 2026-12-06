@@ -629,6 +629,9 @@ class R2OwnerProgressiveRegistry(P3OwnerReadyRegistry):
                     if latest is not None:
                         raise P3ReadyRejected("P4_EMBEDDED_CHECKPOINT_LOST")
                     return
+                if latest == aggregate:
+                    # Identity and live source were revalidated above.
+                    return
                 if latest is not None:
                     # Existing committed ordinal/text pairs may never vanish
                     # or change. Insertion before/between/after is allowed.
@@ -670,13 +673,14 @@ class R2OwnerProgressiveRegistry(P3OwnerReadyRegistry):
             self._voiceover_lane.bind_verified_media(worker_media_key=media_key,
                 tv_media_key=media_key, source_sha256=source_sha)
             changed = (not voice_requested or voice_id != requested_voice or
-                (at_ms is not None and requested_at is not None and abs(at_ms - requested_at) > 20_000))
+                (at_ms is not None and (requested_at is None or
+                                       abs(at_ms - requested_at) >= 20_000)))
             if changed:
                 self._voiceover_consumer.request_media(media_key, source_sha,
                     voice_id=voice_id, at_ms=at_ms)
                 voice_requested = True
                 requested_voice = voice_id
-            if voice_id is not None:
+                # Anchor to the position actually sent to the worker.
                 requested_at = at_ms
             revision = voice_revision
             if revision is not None and (changed or offered_version != revision.version):
@@ -755,7 +759,8 @@ class R2OwnerProgressiveRegistry(P3OwnerReadyRegistry):
             # Only the authenticated audio/manifest GET invokes this callback.
             # The normal activation and subtitle poll never opt in to speech.
             changed = voice_id is not None and (voice_id != requested_voice or
-                (at_ms is not None and requested_at is not None and abs(at_ms - requested_at) > 20_000))
+                (at_ms is not None and (requested_at is None or
+                                       abs(at_ms - requested_at) >= 20_000)))
             if (not voice_requested or changed) and self._voiceover_consumer is not None:
                 request = getattr(self._voiceover_consumer, "request_media", None)
                 if callable(request):
@@ -766,7 +771,6 @@ class R2OwnerProgressiveRegistry(P3OwnerReadyRegistry):
                     self._restore_current_checkpoint(media_key, restore_voice=True)
                 voice_requested = True
                 requested_voice = voice_id
-            if voice_id is not None:
                 requested_at = at_ms
             validate_current()
 
