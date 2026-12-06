@@ -487,7 +487,8 @@ class NativeProducerTests(unittest.TestCase):
                 base = {"browser":"a","history":"b","files":"c"}
                 changed = {**base, "history":"changed"}
                 browser_calls = []
-                observed = mock.Mock(side_effect=[base, changed] if ambiguous else [base, base, base, base])
+                # A later request may observe again; uncertain history must still HOLD.
+                observed = mock.Mock(side_effect=[base, changed, None, None] if ambiguous else [base, base, base, base])
                 def patch(name, **kwargs):
                     return stack.enter_context(mock.patch.object(native, name, **kwargs))
                 def fake_run(args, **kwargs):
