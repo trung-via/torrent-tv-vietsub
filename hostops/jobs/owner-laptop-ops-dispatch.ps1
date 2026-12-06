@@ -1079,7 +1079,7 @@ for ($i=0; $i -lt $waitSeconds; $i++) {
         foreach($k in $enums.Keys){if($v.$k -cnotin $enums[$k]){throw 'EMBEDDED_READ_ENUM'};Write-Output ('EMBEDDED_'+$k.ToUpperInvariant()+'='+$v.$k)}
         if($v.reason -cnotmatch '^(NONE|SMART_SEEK_[A-Z0-9_]{1,80})$'){throw 'EMBEDDED_READ_REASON_INVALID'}
         Write-Output ('EMBEDDED_CAPTURE_REASON='+$v.reason)
-        if($v.block_reason -cnotmatch '^(NONE|UNCLASSIFIED|(?:SMART_SEEK|AUTO_LEAN120|LEAN120|P4|VOICEOVER|V3|DUAL|AGY|OWNER_BRIDGE|BAD_SUBTITLE|TV_SUBTITLE)_[A-Z0-9_]{1,80})$'){throw 'EMBEDDED_BLOCK_REASON_INVALID'}
+        if($v.block_reason -cnotmatch '^(NONE|UNCLASSIFIED|INVALID_VINT|TRUNCATED_EBML|UNKNOWN_ELEMENT_SIZE|(?:SMART_SEEK|AUTO_LEAN120|LEAN120|P4|VOICEOVER|V3|DUAL|AGY|OWNER_BRIDGE|BAD_SUBTITLE|TV_SUBTITLE)_[A-Z0-9_]{1,80})$'){throw 'EMBEDDED_BLOCK_REASON_INVALID'}
         Write-Output ('EMBEDDED_BLOCK_REASON='+$v.block_reason)
         if($v.key_read -cnotin @('UNVERIFIED','ADB_MISSING','ADB_NOT_RUNNING','DEVICE_UNBOUND','DEVICE_MISMATCH','PREFS_UNAVAILABLE','SOURCE_KEY_NOT_UNIQUE','NATIVE_SOURCE_MATCH')){throw 'EMBEDDED_KEY_READ_INVALID'}
         if($v.block_type -cnotin @('UNKNOWN','SmartSeekUnavailable','ValueError','TypeError','KeyError','OSError','RuntimeError','TimeoutError','FileNotFoundError','PermissionError','P3ReadyRejected','Lean120PreflightUnavailable','JSONDecodeError','HTTPError','URLError','AttributeError','IndexError')){throw 'EMBEDDED_BLOCK_TYPE_INVALID'}
