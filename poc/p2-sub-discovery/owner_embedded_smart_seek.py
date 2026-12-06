@@ -98,6 +98,14 @@ def _post(base, path, body, cap):
         raise SmartSeekUnavailable("SMART_SEEK_METADATA_INVALID") from None
 
 
+def is_range_transient(code):
+    """Transport failures can retry; an invalid identity/range cannot."""
+    return (code in ("SMART_SEEK_RANGE_UNAVAILABLE", "SMART_SEEK_RANGE_SHORT",
+                     "SMART_SEEK_RANGE_TIMEOUT", "SMART_SEEK_RANGE_CONNECT",
+                     "SMART_SEEK_RANGE_IO")
+            or re.fullmatch(r"SMART_SEEK_RANGE_HTTP_[1-5][0-9]{2}", code) is not None)
+
+
 def _range(base, torrent_hash, file_index, size, lo, hi):
     try:
         request = Request(base + "/play/" + torrent_hash + "/" + str(file_index),
@@ -110,8 +118,16 @@ def _range(base, torrent_hash, file_index, size, lo, hi):
                     response.headers.get("Content-Range") != f"bytes {lo}-{hi}/{size}"):
                 raise SmartSeekUnavailable("SMART_SEEK_RANGE_MISMATCH")
             return response.read(hi - lo + 1)
-    except (HTTPError, URLError, OSError, TimeoutError, HTTPException):
-        raise SmartSeekUnavailable("SMART_SEEK_RANGE_UNAVAILABLE") from None
+    except HTTPError as exc:
+        raise SmartSeekUnavailable(f"SMART_SEEK_RANGE_HTTP_{exc.code}") from None
+    except URLError as exc:
+        raise SmartSeekUnavailable(
+            "SMART_SEEK_RANGE_TIMEOUT" if isinstance(exc.reason, TimeoutError)
+            else "SMART_SEEK_RANGE_CONNECT") from None
+    except TimeoutError:
+        raise SmartSeekUnavailable("SMART_SEEK_RANGE_TIMEOUT") from None
+    except (OSError, HTTPException):
+        raise SmartSeekUnavailable("SMART_SEEK_RANGE_IO") from None
 
 
 def selected_file_layout(doc, torrent_hash, file_index, path, size):
@@ -172,6 +188,7 @@ class WarmRangeReader:
         self.deadline = time.monotonic() + 40
         self.requests = self.bytes = 0
         self.windows = {}
+        self.failed_windows = {}  # this capture only; never persisted
         self.cache = None
         self.piece_length = None
         self.piece_count = None
@@ -223,6 +240,8 @@ class WarmRangeReader:
             lo = (at // WINDOW) * WINDOW
             hi = min(lo + WINDOW, self.size) - 1
             raw = self.windows.get(lo)
+            if self.direct_ranges and lo in self.failed_windows:
+                raise SmartSeekUnavailable(self.failed_windows[lo])
             if raw is None:
                 length = hi - lo + 1
                 if self.bytes + length > MAX_PAYLOAD or self.requests >= 300:
@@ -235,9 +254,14 @@ class WarmRangeReader:
                 self.requests += 1
                 # Charge attempted bytes even if the server times out.
                 self.bytes += length
-                raw = self._range_fetch(lo, hi)
-                if not isinstance(raw, bytes) or len(raw) != length:
-                    raise SmartSeekUnavailable("SMART_SEEK_RANGE_SHORT")
+                try:
+                    raw = self._range_fetch(lo, hi)
+                    if not isinstance(raw, bytes) or len(raw) != length:
+                        raise SmartSeekUnavailable("SMART_SEEK_RANGE_SHORT")
+                except SmartSeekUnavailable as exc:
+                    if self.direct_ranges and is_range_transient(exc.code):
+                        self.failed_windows[lo] = exc.code
+                    raise
                 # Warm-only callers still reject observed eviction. Direct
                 # callers admit only the exact, complete HTTP range after
                 # revalidating identity; cache residency is not a prerequisite.
@@ -314,8 +338,12 @@ def _track(raw):
         if (number(f.get(0x55AA, b"\0")) != 0 or number(f.get(0xB9, b"\1")) != 1
                 or 0x6D80 in f or 0x23314F in f or number(f.get(0x56AA, b"\0")) != 0):
             continue
-        rank = (number(f.get(0x55AB, b"\0")) == 1,
-                number(f.get(0x88, b"\1")) != 1)
+        # Older muxers often omit FlagHearingImpaired but name the track SDH.
+        name = f.get(0x536E, b"").decode("utf-8", "replace")
+        sdh = (number(f.get(0x55AB, b"\0")) == 1 or
+               re.search(r"\b(?:sdh|cc|hearing[\s-]+impaired|closed[\s-]+captions?)\b",
+                         name, re.IGNORECASE) is not None)
+        rank = (sdh, number(f.get(0x88, b"\1")) != 1)
         choices.append((rank, n))
     if not choices:
         raise SmartSeekUnavailable("SMART_SEEK_EN_TEXT_TRACK_NOT_FOUND")
@@ -603,19 +631,26 @@ def capture(reader, *, prior=None, max_new=120):
         return reader.warm(lo // WINDOW * WINDOW,
                            min(reader.size - 1, (hi // WINDOW + 1) * WINDOW - 1))
     ready = []
+    warm_ordinals = set()
     for ordinal, (_, co, rel) in enumerate(index.points):
         if ordinal in found:
             continue
-        if reader.direct_ranges:
-            # The cache envelope cannot exclude a selected-file Cues point.
-            # The same bounded reader will fetch only its required windows.
-            ready.append(ordinal)
-            continue
         at = index.segment + co
-        if (aligned_warm(at, min(reader.size - 1, at + WINDOW - 1)) and
+        # Bounds on the relative hint are checked before using it for ranking.
+        # The actual cluster header/BlockGroup are always validated by _cue.
+        if (at + 5 + rel < reader.size and
+                aligned_warm(at, min(reader.size - 1, at + WINDOW - 1)) and
                 aligned_warm(at + 5 + rel, min(reader.size - 1, at + 12 + rel + WINDOW - 1))):
+            warm_ordinals.add(ordinal)
+        if reader.direct_ranges or ordinal in warm_ordinals:
             ready.append(ordinal)
-    if rp is not None:
+    if reader.direct_ranges:
+        # Prefer available windows, then the existing unique Reader hint
+        # (not an attested TV playhead); unknown/multi-file stays chronological.
+        ready.sort(key=lambda i: (i not in warm_ordinals,
+                    abs((index.segment + index.points[i][1]) // p - rp)
+                    if rp is not None else 0, i))
+    elif rp is not None:
         ready.sort(key=lambda i: (abs((index.segment + index.points[i][1]) // p - rp), i))
     clusters = {}
     state = "SMART_SEEK_WAIT_CACHE"
@@ -627,11 +662,16 @@ def capture(reader, *, prior=None, max_new=120):
         except SmartSeekUnavailable as exc:
             if exc.code == "SMART_SEEK_WAIT_CACHE":
                 continue
+            if is_range_transient(exc.code):
+                # A local range failure is not a global stop in manual mode.
+                # Earlier/later verified ordinals keep their immutable identity.
+                # The failed window is retried only by the next normal step.
+                state = exc.code
+                if reader.direct_ranges:
+                    continue
+                break
             if exc.code in ("SMART_SEEK_TIME_BUDGET", "SMART_SEEK_READ_BUDGET",
-                            "SMART_SEEK_RANGE_UNAVAILABLE", "SMART_SEEK_RANGE_SHORT",
                             "SMART_SEEK_METADATA_UNAVAILABLE"):
-                # Retain all earlier verified cues in this capture; resume
-                # from immutable snapshots on the existing Owner event.
                 state = exc.code
                 break
             raise

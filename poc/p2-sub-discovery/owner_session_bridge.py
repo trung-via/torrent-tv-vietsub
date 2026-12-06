@@ -541,6 +541,14 @@ def poll_private_events(
                 if status not in ("VI_READY", "VIETSUB_READY", "REVIEW_REQUIRED"):
                     raise ValueError("OWNER_BRIDGE_INVALID_RESULT")
                 embedded = getattr(result, "embedded_state", None)
+                reason = getattr(result, "embedded_reason", None)
+                if embedded is not None and isinstance(reason, str) and re.fullmatch(
+                        r"SMART_SEEK_[A-Z0-9_]{1,80}", reason):
+                    owner_full_trace("P2_EMBEDDED_CAPTURE", event_id=event.event_id,
+                                     source_fingerprint=event.source_fingerprint,
+                                     tv_session_id=event.tv_session_id, reason=reason,
+                                     en=getattr(result, "cue_count", 0),
+                                     vi=getattr(result, "translated_cues", 0))
                 if embedded in ("WAIT_CACHE", "PARTIAL", "P2_PREFLIGHT_PENDING"):
                     # A normal completed capture/translation step can yield.
                     # Its next invocation is EMBEDDED ONLY, never an AGY replay.
