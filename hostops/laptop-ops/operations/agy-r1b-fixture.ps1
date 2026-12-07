@@ -113,8 +113,8 @@ try:
     pages=[p for p in pages if p.get("type")=="page"]
     if len(pages)!=1 or not pages[0].get("url","").endswith("/r1b-synthetic.html"):raise ValueError("fixture identity")
     status="BENCH_RUNNING"
-    for label,reduced,verbose in (("A",False,True),("D",True,False),("C",False,False),("B",True,True)):
-        work=run/label;work.mkdir()
+    for label,trial,reduced,verbose in (("B",2,True,True),("A",2,False,True),("A",3,False,True),("B",3,True,True)):
+        work=run/(label+str(trial));work.mkdir()
         settings=_session_settings(work,pathlib.Path.home(),browser_port=9556)
         mcp=work/".agents/mcp_config.json";config=json.loads(mcp.read_text(encoding="utf-8-sig"))
         args=config["mcpServers"]["ttv-browser"]["args"]
@@ -126,9 +126,9 @@ try:
         prompt=("Local synthetic fixture experiment. Use ONLY ttv-browser list_pages once then evaluate_script on that exact numeric pageId. Do not navigate, click, select, write, use other tools, access external pages or change anything. Fixture title R1B_SYNTHETIC, local file r1b-synthetic.html. It contains eight sections id g1..g8, each with span.value and span.note. Read these groups in this order, one sequential evaluate_script call per group, wait for the tool result before the next: "+json.dumps([[j+1 for j in g] for g in groups])+". Each call returns a JSON array of records with exactly these fields: "+fields+". id is section id, value is textContent of span.value; note is textContent of span.note when requested. Use compact JSON, no other fields. Do not inspect a section outside the current group. Return only JSON object with fixture R1B_SYNTHETIC and values array of all eight observed value strings in numeric section order. No prose.")
         ev,ts,ms,code=invoke(work,prompt,settings)
         r=blank(ms,code) if ev is None else score(ev,ts,groups,verbose,ms)
-        r["case"]=label;rows.append(r);dump(run/"partial.json",rows);receipt()
+        r["case"]=label;r["trial"]=trial;rows.append(r);dump(run/"partial.json",rows);receipt()
     status="BENCH_COMPLETE"
-    prompt=("You are Gemini 4 Neon Low. Review your four local synthetic fixture measurements. No tools, browser, shell, code changes or file access. A=8 reads verbose, B=4 reads verbose, C=8 reads compact, D=4 reads compact. wait_ms is observed inter-tool gap total, not model-only latency. One run per cell; no statistical conclusion. Prior R1-B was 70198 ms, tool execution 5123 ms. Compare only PASS cells, check actual eval counts and payload bytes, distinguish measurement from inference, recommend a follow-up or no change. Do not extrapolate to production. Reply JSON exactly keys finding, recommendation, limitation, each ASCII string 30-550 characters, no links or private data. Measured rows: "+json.dumps(rows,separators=(",",":")))
+    prompt=("You are Gemini 4 Neon Low. Review four additional local synthetic fixture runs together with the earlier A/B results. No tools, browser, shell, code changes or file access. A=8 reads verbose, B=4 reads verbose. Initial A1 wait_ms=35399, wall_ms=84644, output_bytes=5098; B1 wait_ms=23054, wall_ms=73135, output_bytes=4906. Both PASS. wait_ms is observed inter-tool gap total, not model-only latency. Two counterbalanced pairs in this follow-up; three observations per configuration including the initial result if all pass. Small sample, no production conclusion. Compare medians and paired consistency. Prior R1-B was 70198 ms, tool execution 5123 ms. Compare only PASS cells, check actual eval counts and payload bytes, distinguish measurement from inference, recommend a follow-up or no change. Do not extrapolate to production. Reply JSON exactly keys finding, recommendation, limitation, each ASCII string 30-550 characters, no links or private data. Measured rows: "+json.dumps(rows,separators=(",",":")))
     ev,ts,ms,code=invoke(run/"review",prompt);review_status=code
     if ev is not None:
         v=final_json(ev);has_tools=any(isinstance(e.get("step_update"),dict) and (e["step_update"].get("tool_name") or e["step_update"].get("tool_info")) for e in ev)
