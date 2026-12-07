@@ -1,15 +1,15 @@
-# EF-R05C reviewed source upgrade; reuse existing Flow3 APK preflight and in-place install.
+# F3 reviewed source upgrade; reuse existing Flow3 APK preflight and in-place install.
 $ErrorActionPreference='Stop'
 $PSNativeCommandUseErrorActionPreference=$false
 Set-StrictMode -Version Latest
 if($env:GITHUB_REPOSITORY -cne 'trung-via/torrent-tv-vietsub' -or $env:RUNNER_NAME -cne 'torrent-tv-vietsub-win' -or $env:RUNNER_OS -cne 'Windows'){throw 'G3_RUNNER_MISMATCH'}
 $cache=Join-Path $env:RUNNER_WORKSPACE '_omp-fast-cache'
-$candidate='1cea986bda4104baea07eb574493dbbaba0acc68'
-$sha='871495a60019f778ebc8f7fddee108d98b29c98b9b9ff53ff6d01637f2bfed23'
+$candidate='2b300ea4c98c124f1110e170c1fb988d4a75054d'
+$sha='7ed21371b8a621f4f7827a7355d7515f620fe1bd51e6dd96d63a94bad6285e7f'
 $stage=Join-Path $cache ('omp-upgrade-staged\'+$candidate)
 $apk=Join-Path $stage 'app-armeabi-v7a-sideload-debug.apk'
 $meta=Get-Content -LiteralPath (Join-Path $stage 'stage-receipt.txt')
-foreach($line in @('schema=TTV-FLOW3-DUAL-APK-STAGE-V1',('app_commit='+$candidate),'baseline_commit=a6bd7882054b2d942809502c34c25c5b9c682cd1','omp_commit=92e3122880b9b7c0dd16224e001a03e837996393','submodule_commit=54ad1a13a398edfe324be1d4956424272df90d00','variant=app-armeabi-v7a-sideload-debug.apk',('sha256='+$sha),'run_id=47667634393','device_installed=no')){
+foreach($line in @('schema=TTV-FLOW3-DUAL-APK-STAGE-V1',('app_commit='+$candidate),'baseline_commit=a6bd7882054b2d942809502c34c25c5b9c682cd1','omp_commit=92e3122880b9b7c0dd16224e001a03e837996393','submodule_commit=54ad1a13a398edfe324be1d4956424272df90d00','variant=app-armeabi-v7a-sideload-debug.apk',('sha256='+$sha),'run_id=47858012196','device_installed=no')){
     if($meta -cnotcontains $line){throw 'G3_STAGE_RECEIPT_DRIFT'}
 }
 if((Get-FileHash -LiteralPath $apk -Algorithm SHA256).Hash.ToLowerInvariant() -cne $sha){throw 'G3_STAGED_APK_DRIFT'}
@@ -18,11 +18,11 @@ Write-Output 'G3_STAGED_APK_SHA256_PASS'
 $spool=Join-Path $env:ProgramData 'TorrentTVVietsub\LaptopHostOps'
 $req=Get-Content -LiteralPath (Join-Path $spool 'Requests\request.json') -Raw|ConvertFrom-Json
 $rr=Get-Content -LiteralPath (Join-Path $spool 'Receipts\receipt.json') -Raw|ConvertFrom-Json
-if($req.source_commit -cne 'e24dab91499e03c7962893e6721701f4d6226f76' -or $rr.source_commit -cne 'e24dab91499e03c7962893e6721701f4d6226f76' -or $rr.operation -cne 'owner-g1-rca-install' -or $rr.result -cne 'SUCCESS' -or $rr.nonce -cne $req.nonce){throw 'G3_OWNER_RECEIPT_DRIFT'}
+if($req.source_commit -cne '88df20bef4b5265bf5e5f60354982a08be65b4c8' -or $rr.source_commit -cne '88df20bef4b5265bf5e5f60354982a08be65b4c8' -or $rr.operation -cne 'owner-g1-rca-install' -or $rr.result -cne 'SUCCESS' -or $rr.nonce -cne $req.nonce){throw 'G3_OWNER_RECEIPT_DRIFT'}
 $v=Get-Content -LiteralPath (Join-Path $spool ('Receipts\g1-rca-install-'+$req.nonce+'.json')) -Raw|ConvertFrom-Json
-if($v.schema -cne 'TTV-G1-RCA-OWNER-INSTALL-V1' -or $v.nonce -cne $req.nonce -or $v.source -cne '1cea986bda4104baea07eb574493dbbaba0acc68' -or $v.result -cne 'INSTALLED_OWNER_READY' -or [int]$v.count -ne 12 -or $v.phase -cne 'START' -or [long]$v.new_pid -le 0 -or [long]$v.new_pid -eq [long]$v.old_pid){throw 'G3_OWNER_NOT_READY'}
+if($v.schema -cne 'TTV-G1-RCA-OWNER-INSTALL-V1' -or $v.nonce -cne $req.nonce -or $v.source -cne '2b300ea4c98c124f1110e170c1fb988d4a75054d' -or $v.result -cne 'INSTALLED_OWNER_READY' -or [int]$v.count -ne 17 -or $v.phase -cne 'START' -or [long]$v.new_pid -le 0 -or [long]$v.new_pid -eq [long]$v.old_pid){throw 'G3_OWNER_NOT_READY'}
 if([string](Get-ScheduledTask -TaskName 'TorrentTV-Vietsub-OwnerAgent' -TaskPath '\').State -cne 'Running'){throw 'G3_OWNER_TASK_NOT_RUNNING'}
-Write-Output 'EF_R05C_OWNER_RECEIPT_PASS_MODULES_12_OF_12_PID_CHANGED_NO_REPLAY'
+Write-Output 'F3_OWNER_RECEIPT_PASS_MODULES_17_OF_17_PID_CHANGED_NO_REPLAY'
 $nonce=$req.nonce
         $adb='C:\TOOL\Android-SDK\platform-tools\adb.exe'
         $devices=@(& $adb devices 2>$null)
@@ -45,11 +45,11 @@ $nonce=$req.nonce
         if($currentSha -ceq $sha){Write-Output 'G3_TV_ALREADY_INSTALLED_HASH_PASS';return}
         if($playing){Write-Output 'G3_TV_HOLD_ACTIVE_PLAYBACK';return}
         # Retain actual old base APK privately for rollback, no device writes.
-        $rollback=Join-Path $cache ('g3-vieneu-rollback\'+$nonce+'-ef-r05c')
+        $rollback=Join-Path $cache ('g3-vieneu-rollback\'+$nonce+'-f3')
         if(Test-Path -LiteralPath (Join-Path $rollback 'install-intent.json')){throw 'G3_PRIOR_INSTALL_RECONCILE'}
         $old=Join-Path $rollback 'previous-base.apk'
         # One new rollback backup for this exact deployment; reuse only if hash matches.
-        if($currentSha -cne '9d438ea5000a80f35e469c91a791b80bea494c85c40d6b148915e07fd8c728a0'){throw 'AVD_INSTALLED_BASELINE_DRIFT'}
+        if($currentSha -cne '871495a60019f778ebc8f7fddee108d98b29c98b9b9ff53ff6d01637f2bfed23'){throw 'AVD_INSTALLED_BASELINE_DRIFT'}
         if(!(Test-Path -LiteralPath $old -PathType Leaf)){
             New-Item -ItemType Directory -Path $rollback -Force|Out-Null
             & $adb -s $serial pull $remote $old 2>$null|Out-Null
