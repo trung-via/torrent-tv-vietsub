@@ -186,7 +186,8 @@ class VerifiedV3Processor:
                 file_index=int(coordinates["file_index"]),
                 video_name=video_filename, owner_auto_enabled=True,
                 viewer_choice="REQUESTED", media_rights_approved=True,
-                local_vi_state="ABSENT", source_mode="f3" if flow3 else "auto")
+                local_vi_state="UNKNOWN" if flow3 else "ABSENT",
+                source_mode="f3" if flow3 else "auto")
         else:
             # Preserve the old V3 fail-closed contract for events without
             # a signed-tap Owner snapshot. They may not outlive their TV.
