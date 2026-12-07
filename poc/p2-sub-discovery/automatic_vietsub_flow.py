@@ -413,10 +413,15 @@ class AutomaticVietsubFlow:
                             return self._embedded_step(media, fingerprint, selected,
                                                        on_embedded_aggregate, flow3=True)
                         except SmartSeekUnavailable as exc:
-                            # Known EN, but Smart Seek cannot select the text
-                            # codec. Use the existing complete local extractor.
-                            # No transient/partial/unknown effect may reach here.
-                            if exc.code != "SMART_SEEK_EN_TEXT_TRACK_NOT_FOUND":
+                            # Known EN, but no usable Smart Seek text/index.
+                            # Reuse the complete local extractor only for
+                            # these initial index-selection errors, not a
+                            # transient range or partial translation failure.
+                            if exc.code not in (
+                                    "SMART_SEEK_EN_TEXT_TRACK_NOT_FOUND",
+                                    "SMART_SEEK_INDEX_METADATA_MISSING",
+                                    "SMART_SEEK_NO_INDEX_POINTS",
+                                    "SMART_SEEK_CUE_POSITION_MISSING"):
                                 raise
                     en_asset = self.torrent_embedded_en.extract(
                         media, private_root=self.cache_root)
@@ -474,8 +479,9 @@ class AutomaticVietsubFlow:
             # Production path: AGY owns the discovery method and EN download.
             # The Owner only verifies the matching SRT, caches it, invokes the
             # existing AGY LEAN120 translator, then hands VI to existing P4.
-            # Do not branch through local MKV/sidecars, VI lookup or a second
-            # OpenSubtitles client here, even if they happen to exist.
+            # In F3 this path is reached only after both media EN sources
+            # were checked; ordinary G1 still goes directly to native EN.
+            # Never add a VI lookup or second OpenSubtitles client.
             from agy_opensubtitles_acquisition import AgyEnglishUnavailable
             from brain_english_inbox import BrainEnglishUnavailable
             # A retained terminal NO_SOURCE is the existing source decision.
