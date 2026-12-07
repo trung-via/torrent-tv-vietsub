@@ -153,6 +153,59 @@ class EmbeddedSmartSeekTests(unittest.TestCase):
             self.assertEqual(tuple(x[0] for x in final.cues),(0,1,2))
             self.assertEqual(final.state,"SMART_SEEK_INDEX_CAPTURED")
 
+    def test_avd13_productive_continuation_yields_after_distinct_cold_timeouts(self):
+        from unittest.mock import patch
+        from owner_embedded_smart_seek import EmbeddedIndex
+        p = 65536
+        size = 7*p
+        index = EmbeddedIndex("b"*64,size,7,1000000,0,size,"c"*64,
+                              tuple((i*2000,i*p,0) for i in range(6)))
+        prior = EmbeddedCapture(index,((0,0,1000,"EN0"),),"SMART_SEEK_RESTORED",0)
+        def run(failed, *, saved=prior, warm=(1,), max_new=120):
+            calls = []
+            cache = {"Hash":H,"PiecesLength":p,"PiecesCount":7,
+                     "Pieces":{str(i):{"Id":i,"Completed":True} for i in warm}}
+            def fetch(lo,hi):
+                i = lo//p
+                calls.append(i)
+                if i in failed:
+                    raise SmartSeekUnavailable("SMART_SEEK_RANGE_TIMEOUT")
+                return b"x"*(hi-lo+1)
+            rd = WarmRangeReader(size=size,torrent_hash=H,source_fingerprint="b"*64,
+                cache_fetch=lambda:cache,range_fetch=fetch,direct_ranges=True)
+            def cue(reader, idx, point, clusters):
+                reader.get(point[1],1)
+                start = point[0]
+                return start,start+1000,"EN"+str(point[1]//p)
+            with patch("owner_embedded_smart_seek._cue",side_effect=cue):
+                result = capture(rd,prior=saved,max_new=max_new)
+            return result,calls
+        first,calls = run({2,3,4})
+        self.assertEqual(calls,[1,2,3])
+        self.assertEqual(first.cues[:1],prior.cues)
+        self.assertEqual(tuple(x[0] for x in first.cues),(0,1))
+        self.assertEqual(first.range_reason,"SMART_SEEK_RANGE_TIMEOUT")
+        self.assertEqual(first.new_cues,1)
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp)
+            save_capture(root,first)
+            final,calls=run(set(),saved=load_capture(root,"b"*64,size),warm=())
+        self.assertEqual(calls,[2,3,4,5])
+        self.assertEqual(tuple(x[0] for x in final.cues),tuple(range(6)))
+        self.assertEqual(final.cues[:2],first.cues)
+        # Without new progress, two failures must not starve later ranges.
+        no_progress,calls=run({1,2},warm=())
+        self.assertEqual(calls,[1,2,3,4,5])
+        self.assertEqual(tuple(x[0] for x in no_progress.cues),(0,3,4,5))
+        # Successful cold reads reset the streak.
+        recovered,calls=run({2,4},warm=())
+        self.assertEqual(calls,[1,2,3,4,5])
+        self.assertEqual(tuple(x[0] for x in recovered.cues),(0,1,3,5))
+        # Eight-cue startup retains AVD-12 behavior.
+        startup,calls=run({2,3,4},max_new=8)
+        self.assertEqual(calls,[1,2,3,4,5])
+        self.assertEqual(tuple(x[0] for x in startup.cues),(0,1,5))
+
     def test_invalid_vint_is_cue_local_only_for_manual_capture(self):
         blob = fixture()
         old = b"\x87\x00\x00\x00Synthetic EN 1"

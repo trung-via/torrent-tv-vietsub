@@ -657,11 +657,18 @@ def capture(reader, *, prior=None, max_new=120):
     clusters = {}
     state = "SMART_SEEK_WAIT_CACHE"
     range_reason = None
+    # AVD-13: a productive direct continuation should not spend its
+    # remaining step on a run of stalled cold windows. The existing
+    # durable progress retry resumes it; startup/no-progress stay unchanged.
+    yield_after_progress = reader.direct_ranges and before > 0 and max_new == 120
+    cold_timeout_streak = 0
     for ordinal in ready:
         if len(found) - before >= max_new:
             break
+        failures_before = len(reader.failed_windows) if yield_after_progress else 0
         try:
             found[ordinal] = _cue(reader, index, index.points[ordinal], clusters)
+            cold_timeout_streak = 0
         except SmartSeekUnavailable as exc:
             if exc.code == "SMART_SEEK_WAIT_CACHE":
                 continue
@@ -680,6 +687,13 @@ def capture(reader, *, prior=None, max_new=120):
                 if range_reason is None:
                     range_reason = exc.code
                 if reader.direct_ranges:
+                    if (yield_after_progress and len(found) > before
+                            and ordinal not in warm_ordinals
+                            and exc.code == "SMART_SEEK_RANGE_TIMEOUT"
+                            and len(reader.failed_windows) > failures_before):
+                        cold_timeout_streak += 1
+                        if cold_timeout_streak >= 2:
+                            break
                     continue
                 break
             if exc.code in ("SMART_SEEK_TIME_BUDGET", "SMART_SEEK_READ_BUDGET",
