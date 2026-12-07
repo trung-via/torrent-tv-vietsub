@@ -1,4 +1,4 @@
-# AVD-11 read-only: preserved Cunk checkpoint and current-PID WAV timing.
+# AVD-11 read-only benchmark of one fresh exact Embedded event, durable commit times.
 Set-StrictMode -Version Latest
 $ErrorActionPreference='Stop'
 if($env:GITHUB_ACTIONS -eq 'true' -or -not [Environment]::UserInteractive){throw 'OWNER_CONTEXT_REQUIRED'}
@@ -12,7 +12,7 @@ class NoRedirect(HTTPRedirectHandler):
     def redirect_request(self,*args): return None
 root=pathlib.Path(os.environ["LOCALAPPDATA"])/"TorrentTVVietsub"
 owner=root/"OwnerBridge"
-out=dict(scope="UNVERIFIED",event="NONE",retry="NONE",mode="NONE",p4="NONE",layout="UNVERIFIED",cache="UNVERIFIED",header="UNKNOWN",tail="UNKNOWN",en=-1,index=-1,segments=-1,vi_committed=-1,pieces=-1,complete=-1,claims=0,dispatches=0,search_markers=0,reason="NONE",event_steps=0,event_en=-1,event_vi=-1,pid_p4_activate=0,pid_p4_200=0,pid_p4_204=0,en_near=-1,vi_near=-1,index_near=-1,en_end_ms=-1,vi_end_ms=-1,voice_near=-1,voice_end_ms=-1,voice_a_ready=-1,voice_b_ready=-1,voice_a_near=-1,voice_b_near=-1,voice_a_bad=-1,voice_b_bad=-1,voice_a_end_ms=-1,voice_b_end_ms=-1,voice_a_missing_ms=-1,voice_b_missing_ms=-1,pid_voice_fail=0,pid_voice_partial=0,pid_voice_yield=0,pid_voice_register_fail=0,trace_read_ok=0,block_reason="NONE",pid_voice_manifest=0,pid_voice_wav=0,pid_voice_source_hold=0,pid_voice_verify_hold=0,key_read="UNVERIFIED",block_type="UNKNOWN",block_site="UNKNOWN",voice_a_sample=0,voice_b_sample=0,voice_a_build_ms=0,voice_b_build_ms=0,voice_a_audio_ms=0,voice_b_audio_ms=0,voice_a_inflight=0,voice_b_inflight=0,voice_a_prefix_ms=-1,voice_b_prefix_ms=-1,history_claims=0,voice_b_total=-1,voice_b_verified=-1,voice_b_60_ready=-1,voice_b_60_total=-1,voice_b_120_ready=-1,voice_b_120_total=-1,new_wav_count=0,new_wav_build_ms=0,new_wav_audio_ms=0,cunk_new_wav_count=0,cunk_new_wav_build_ms=0,cunk_new_wav_audio_ms=0)
+out=dict(scope="UNVERIFIED",event="NONE",retry="NONE",mode="NONE",p4="NONE",layout="UNVERIFIED",cache="UNVERIFIED",header="UNKNOWN",tail="UNKNOWN",en=-1,index=-1,segments=-1,vi_committed=-1,pieces=-1,complete=-1,claims=0,dispatches=0,search_markers=0,reason="NONE",event_steps=0,event_en=-1,event_vi=-1,pid_p4_activate=0,pid_p4_200=0,pid_p4_204=0,en_near=-1,vi_near=-1,index_near=-1,en_end_ms=-1,vi_end_ms=-1,voice_near=-1,voice_end_ms=-1,voice_a_ready=-1,voice_b_ready=-1,voice_a_near=-1,voice_b_near=-1,voice_a_bad=-1,voice_b_bad=-1,voice_a_end_ms=-1,voice_b_end_ms=-1,voice_a_missing_ms=-1,voice_b_missing_ms=-1,pid_voice_fail=0,pid_voice_partial=0,pid_voice_yield=0,pid_voice_register_fail=0,trace_read_ok=0,block_reason="NONE",pid_voice_manifest=0,pid_voice_wav=0,pid_voice_source_hold=0,pid_voice_verify_hold=0,key_read="UNVERIFIED",block_type="UNKNOWN",block_site="UNKNOWN",voice_a_sample=0,voice_b_sample=0,voice_a_build_ms=0,voice_b_build_ms=0,voice_a_audio_ms=0,voice_b_audio_ms=0,voice_a_inflight=0,voice_b_inflight=0,voice_a_prefix_ms=-1,voice_b_prefix_ms=-1,history_claims=0,voice_b_total=-1,voice_b_verified=-1,voice_b_60_ready=-1,voice_b_60_total=-1,voice_b_120_ready=-1,voice_b_120_total=-1,new_wav_count=0,new_wav_build_ms=0,new_wav_audio_ms=0,cunk_new_wav_count=0,cunk_new_wav_build_ms=0,cunk_new_wav_audio_ms=0,bench_candidates=0,bench_age_ms=-1,bench_en_ms=-1,bench_first_segment_ms=-1,bench_vi_ms=-1,bench_wav_ms=-1,bench_wav_start_ms=-1,bench_prior_en=0,bench_prior_vi=0,bench_prior_wav=0,bench_first_wav_build_ms=-1,bench_first_wav_duration_ms=-1,bench_event_new=0)
 def read(p,cap):
     if p.is_symlink() or not p.is_file() or not 0<p.stat().st_size<=cap:raise ValueError("READ")
     return json.loads(p.read_bytes())
@@ -83,8 +83,8 @@ def main():
     out["new_wav_count"]=len(new)
     out["new_wav_build_ms"]=sum(v["build_ms"] for v in new)
     out["new_wav_audio_ms"]=sum(v["duration_ms"] for v in new)
-    if not historical:return
-    # Match a retained claim and the same exact event on disk, not a new tap.
+    if not claimed:return
+    # Require a single new event in the last 30 minutes, never an old retry.
     hits=[]
     inbox=owner/"inbox"
     for p in inbox.glob("event-*"):
@@ -93,18 +93,22 @@ def main():
             e=read(p,8192);a=e.get("authorized_selection",{})
             if a.get("source_mode")!="embedded":continue
             eid=e.get("event_id","");fp=e.get("source_fingerprint","")
-            # Select one matching film event, not arbitrary newest filename.
-            if not re.search(r"\bcunk[ ._-]+on[ ._-]+earth\b",str(e.get("selected_video_filename","")),re.I):continue
-            if eid not in historical or e.get("schema")!="TTV-OWNER-VIDEO-EVENT-V4" or not re.fullmatch("[a-f0-9]{32}",eid) or p.stem!="event-"+eid or not re.fullmatch("[a-f0-9]{64}",fp):continue
+            if not max(epoch,time.time()-1800)<=p.stat().st_mtime<=time.time():continue
+            if eid not in claimed or e.get("schema")!="TTV-OWNER-VIDEO-EVENT-V4" or not re.fullmatch("[a-f0-9]{32}",eid) or p.stem!="event-"+eid or not re.fullmatch("[a-f0-9]{64}",fp):continue
             if not re.fullmatch("[a-f0-9]{40}|[a-f0-9]{64}",a.get("torrent_hash","")) or type(a.get("file_index")) is not int or not isinstance(a.get("server_id"),str):continue
             if hashlib.sha256("\0".join((a["server_id"],a["torrent_hash"],str(a["file_index"]))).encode()).hexdigest()!=fp:continue
             hits.append((p,e,a))
         except Exception:continue
+    out["bench_candidates"]=len(hits)
     if len(hits)!=1:
         out["scope"]="NO_UNIQUE_MANUAL_EVENT" if not hits else "MULTIPLE_MANUAL_EVENTS"
         return
     p,e,a=hits[0];eid=e["event_id"];fp=e["source_fingerprint"];th=a["torrent_hash"];idx=a["file_index"]
-    out["scope"]="UNIQUE_RECENT_MANUAL" if eid in claimed else "UNIQUE_HISTORICAL_MANUAL";out["mode"]="EMBEDDED"
+    out["scope"]="UNIQUE_RECENT_MANUAL";out["mode"]="EMBEDDED"
+    t0=p.stat().st_mtime
+    out["bench_age_ms"]=round((time.time()-t0)*1000)
+    out["bench_event_new"]=1
+    def delta(t):return round((t-t0)*1000) if t>=t0 else -1
     out["event"]={".json":"PENDING",".review":"REVIEW",".blocked":"BLOCKED",".done":"DONE"}[p.suffix]
     out["claims"]=sum("P2_EVENT_CLAIMED" in l and eid in l for l in ls)
     out["history_claims"]=sum("P2_EVENT_CLAIMED" in l and eid in l for l in history)
@@ -168,14 +172,27 @@ def main():
             digest=hashlib.sha256(json.dumps(pl,sort_keys=True,ensure_ascii=False,separators=(",",":")).encode("utf-8")).hexdigest()
             if digest!=c["sha256"] or pl["schema"]!="TTV-EMBEDDED-EN-CAPTURE-V1" or pl["index"]["source_fingerprint"]!=fp:raise ValueError("CAPTURE")
             out["en"]=len(pl["cues"]);out["index"]=len(pl["index"]["points"])
+            first=min(captures,key=lambda x:x.stat().st_mtime)
+            firstdoc=read(first,16777216)
+            if hashlib.sha256(json.dumps(firstdoc["payload"],sort_keys=True,ensure_ascii=False,separators=(",",":")).encode("utf-8")).hexdigest()==firstdoc["sha256"] and firstdoc["payload"]["index"]==pl["index"]:
+                out["bench_en_ms"]=delta(first.stat().st_mtime)
+                out["bench_prior_en"]=int(first.stat().st_mtime<t0)
             segs=[x for x in folder.glob("segment-*.json") if re.fullmatch(r"segment-\d{5}\.json",x.name)]
             out["segments"]=len(segs)
+            batches=[]
+            if segs:out["bench_first_segment_ms"]=delta(min(f.stat().st_mtime for f in segs))
             for f in segs:
                 q=read(f,8192)
                 if q.get("schema")!="TTV-EMBEDDED-SEGMENT-V1" or not re.fullmatch("[a-f0-9]{64}",q.get("job","")):raise ValueError("SEGMENT")
                 job=root/"P2"/"auto-lean120-state"/q["job"]
                 # Count only committed batch files, not tentative provider replies.
-                out["vi_committed"]+=len([b for b in job.glob("batch-*.json") if re.fullmatch(r"batch-\d{4}\.json",b.name)])
+                bs=[b for b in job.glob("batch-*.json") if re.fullmatch(r"batch-\d{4}\.json",b.name) and not b.is_symlink()]
+                out["vi_committed"]+=len(bs)
+                batches.extend(bs)
+            if batches:
+                first=min(batches,key=lambda x:x.stat().st_mtime)
+                out["bench_vi_ms"]=delta(first.stat().st_mtime)
+                out["bench_prior_vi"]=int(first.stat().st_mtime<t0)
     # Same installed pure read/plan functions; no call to worker.run,
     # recover_local_attempt, synthesize, or voice consumer.
     if out["en"]>0:
@@ -243,6 +260,7 @@ def main():
                     cues[-1].end_ms,agg.sha256,agg.payload,coverage="embedded_index",
                     embedded_ordinals=agg.ordinals,embedded_voice_runs=agg.voice_runs)
                 store=VoiceoverWavStore(rootcache/"vieneu-mai-anh-wav")
+                first_wavs=[]
                 for voice,label in ((ADAPTIVE_VOICE_ID,"a"),(HA_MY_VOICE_ID,"b")):
                     units=plan_voiceover(rev,voice_id=voice).new_cues
                     near=[u for u in units if u.start_ms<hi and u.end_ms>lo]
@@ -255,19 +273,17 @@ def main():
                         try:
                             wav,rec,marker=store._paths(u)
                             if marker.is_file() and not marker.is_symlink():inflight+=1
-                            receipt=store.read(u) if label=="b" or u.start_ms<hi else None
+                            receipt=store.read(u)
                             if receipt is not None:
                                 verified+=1
+                                if label=="b":first_wavs.append((rec.stat().st_mtime,u,receipt))
                                 # WAV's inode is the synthesis temp file; creation
                                 # to committed JSON mtime is only an approximation.
                                 birth=getattr(wav.stat(),"st_birthtime",None)
                                 dt=(rec.stat().st_mtime-birth) if birth is not None else -1
                                 if u.start_ms<hi and 0<dt<=180:
                                     build.append(round(dt*1000));dur.append(receipt.duration_ms)
-                            if label!="b" and u.start_ms>=hi:
-                                wav,rec,_=store._paths(u)
-                                exists=wav.is_file() and rec.is_file() and not wav.is_symlink() and not rec.is_symlink()
-                            else:exists=receipt is not None
+                            exists=receipt is not None
                             if exists:ready.append(u)
                             else:missing.append(u)
                         except Exception:bad+=1;missing.append(u)
@@ -293,6 +309,14 @@ def main():
                         if u.tts_key not in ready_keys:break
                         prefix.append(u.end_ms)
                     out["voice_"+label+"_prefix_ms"]=max(prefix,default=0)
+                if first_wavs:
+                    ts,u,receipt=min(first_wavs,key=lambda x:x[0])
+                    out["bench_wav_ms"]=delta(ts)
+                    out["bench_prior_wav"]=int(ts<t0)
+                    out["bench_wav_start_ms"]=u.start_ms
+                    out["bench_first_wav_duration_ms"]=receipt.duration_ms
+                    matches=[v for v in exact if v["start_ms"]==u.start_ms and v["end_ms"]==u.end_ms and v["cue_number"]==u.number]
+                    if len(matches)==1:out["bench_first_wav_build_ms"]=matches[0]["build_ms"]
             out["trace_read_ok"]=1
         except Exception:
             out["trace_read_ok"]=0
