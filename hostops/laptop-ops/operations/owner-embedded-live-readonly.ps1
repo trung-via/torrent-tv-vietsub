@@ -12,7 +12,7 @@ class NoRedirect(HTTPRedirectHandler):
     def redirect_request(self,*args): return None
 root=pathlib.Path(os.environ["LOCALAPPDATA"])/"TorrentTVVietsub"
 owner=root/"OwnerBridge"
-out=dict(scope="UNVERIFIED",event="NONE",retry="NONE",mode="NONE",p4="NONE",layout="UNVERIFIED",cache="UNVERIFIED",header="UNKNOWN",tail="UNKNOWN",en=-1,index=-1,segments=-1,vi_committed=-1,pieces=-1,complete=-1,claims=0,dispatches=0,search_markers=0,reason="NONE",event_steps=0,event_en=-1,event_vi=-1,pid_p4_activate=0,pid_p4_200=0,pid_p4_204=0,en_near=-1,vi_near=-1,index_near=-1,en_end_ms=-1,vi_end_ms=-1,voice_near=-1,voice_end_ms=-1,voice_a_ready=-1,voice_b_ready=-1,voice_a_near=-1,voice_b_near=-1,voice_a_bad=-1,voice_b_bad=-1,voice_a_end_ms=-1,voice_b_end_ms=-1,voice_a_missing_ms=-1,voice_b_missing_ms=-1,pid_voice_fail=0,pid_voice_partial=0,pid_voice_yield=0,pid_voice_register_fail=0,trace_read_ok=0,block_reason="NONE",pid_voice_manifest=0,pid_voice_wav=0,pid_voice_source_hold=0,pid_voice_verify_hold=0,key_read="UNVERIFIED",block_type="UNKNOWN",block_site="UNKNOWN",voice_a_sample=0,voice_b_sample=0,voice_a_build_ms=0,voice_b_build_ms=0,voice_a_audio_ms=0,voice_b_audio_ms=0,voice_a_inflight=0,voice_b_inflight=0,voice_a_prefix_ms=-1,voice_b_prefix_ms=-1,history_claims=0,voice_b_total=-1,voice_b_verified=-1,voice_b_60_ready=-1,voice_b_60_total=-1,voice_b_120_ready=-1,voice_b_120_total=-1,new_wav_count=0,new_wav_build_ms=0,new_wav_audio_ms=0,cunk_new_wav_count=0,cunk_new_wav_build_ms=0,cunk_new_wav_audio_ms=0,bench_candidates=0,bench_age_ms=-1,bench_en_ms=-1,bench_first_segment_ms=-1,bench_vi_ms=-1,bench_wav_ms=-1,bench_wav_start_ms=-1,bench_prior_en=0,bench_prior_vi=0,bench_prior_wav=0,bench_first_wav_build_ms=-1,bench_first_wav_duration_ms=-1,bench_event_new=0,bench_voice_a=0,bench_voice_b=0,bench_exact_new_count=0,bench_exact_build_ms=0,bench_exact_audio_ms=0,bench_tv_overlay_ms=-1,bench_tv_audio_marks=0,bench_tv_log_read=0,ffv_step_count=0,ffv_first_capture_ms=-1,ffv_first_translate_ms=-1,ffv_first_new_en=-1,ffv_progress_retry=0,ffv_first_en_count=-1,ffv_first_segment_count=-1,ffv_capture_sum_ms=0,ffv_translate_sum_ms=0,f3_capture2_ms=-1,f3_capture2_count=-1,f3_en128_ms=-1,f3_segment2_ms=-1,f3_segment2_count=-1,f3_vi2_first_ms=-1,f3_vi2_last_ms=-1,f3_vi2_batches=-1,f3_step2_capture_ms=-1,f3_step2_translate_ms=-1,f3_step2_new_en=-1,f3_step3_capture_ms=-1,f3_step3_translate_ms=-1,f3_step3_new_en=-1)
+out=dict(scope="UNVERIFIED",event="NONE",retry="NONE",mode="NONE",p4="NONE",layout="UNVERIFIED",cache="UNVERIFIED",header="UNKNOWN",tail="UNKNOWN",en=-1,index=-1,segments=-1,vi_committed=-1,pieces=-1,complete=-1,claims=0,dispatches=0,search_markers=0,reason="NONE",event_steps=0,event_en=-1,event_vi=-1,pid_p4_activate=0,pid_p4_200=0,pid_p4_204=0,en_near=-1,vi_near=-1,index_near=-1,en_end_ms=-1,vi_end_ms=-1,voice_near=-1,voice_end_ms=-1,voice_a_ready=-1,voice_b_ready=-1,voice_a_near=-1,voice_b_near=-1,voice_a_bad=-1,voice_b_bad=-1,voice_a_end_ms=-1,voice_b_end_ms=-1,voice_a_missing_ms=-1,voice_b_missing_ms=-1,pid_voice_fail=0,pid_voice_partial=0,pid_voice_yield=0,pid_voice_register_fail=0,trace_read_ok=0,block_reason="NONE",pid_voice_manifest=0,pid_voice_wav=0,pid_voice_source_hold=0,pid_voice_verify_hold=0,key_read="UNVERIFIED",block_type="UNKNOWN",block_site="UNKNOWN",block_line=-1,voice_a_sample=0,voice_b_sample=0,voice_a_build_ms=0,voice_b_build_ms=0,voice_a_audio_ms=0,voice_b_audio_ms=0,voice_a_inflight=0,voice_b_inflight=0,voice_a_prefix_ms=-1,voice_b_prefix_ms=-1,history_claims=0,voice_b_total=-1,voice_b_verified=-1,voice_b_60_ready=-1,voice_b_60_total=-1,voice_b_120_ready=-1,voice_b_120_total=-1,new_wav_count=0,new_wav_build_ms=0,new_wav_audio_ms=0,cunk_new_wav_count=0,cunk_new_wav_build_ms=0,cunk_new_wav_audio_ms=0,bench_candidates=0,bench_age_ms=-1,bench_en_ms=-1,bench_first_segment_ms=-1,bench_vi_ms=-1,bench_wav_ms=-1,bench_wav_start_ms=-1,bench_prior_en=0,bench_prior_vi=0,bench_prior_wav=0,bench_first_wav_build_ms=-1,bench_first_wav_duration_ms=-1,bench_event_new=0,bench_voice_a=0,bench_voice_b=0,bench_exact_new_count=0,bench_exact_build_ms=0,bench_exact_audio_ms=0,bench_tv_overlay_ms=-1,bench_tv_audio_marks=0,bench_tv_log_read=0,ffv_step_count=0,ffv_first_capture_ms=-1,ffv_first_translate_ms=-1,ffv_first_new_en=-1,ffv_progress_retry=0,ffv_first_en_count=-1,ffv_first_segment_count=-1,ffv_capture_sum_ms=0,ffv_translate_sum_ms=0,f3_capture2_ms=-1,f3_capture2_count=-1,f3_en128_ms=-1,f3_segment2_ms=-1,f3_segment2_count=-1,f3_vi2_first_ms=-1,f3_vi2_last_ms=-1,f3_vi2_batches=-1,f3_step2_capture_ms=-1,f3_step2_translate_ms=-1,f3_step2_new_en=-1,f3_step3_capture_ms=-1,f3_step3_translate_ms=-1,f3_step3_new_en=-1)
 def read(p,cap):
     if p.is_symlink() or not p.is_file() or not 0<p.stat().st_size<=cap:raise ValueError("READ")
     return json.loads(p.read_bytes())
@@ -183,6 +183,207 @@ def main():
                 # Parser leaf errors can be bare enum tokens, not SMART_SEEK_*.
                 leaf=re.fullmatch(r"(?:[A-Za-z_][A-Za-z0-9_.]*\.)?SmartSeekUnavailable: ([A-Z0-9_]{1,80})",item.strip())
                 if leaf and leaf.group(1) in ["INVALID_VINT","SMART_SEEK_AGGREGATE_CALLBACK_INVALID","SMART_SEEK_BLOCKGROUP_REQUIRED","SMART_SEEK_BLOCK_INVALID","SMART_SEEK_CACHE_IDENTITY","SMART_SEEK_CACHE_PIECE_INVALID","SMART_SEEK_CAPTURE_LIMIT","SMART_SEEK_CHECKPOINT_COMMIT_FAILED","SMART_SEEK_CHECKPOINT_CONFLICT","SMART_SEEK_CHECKPOINT_CUE_INVALID","SMART_SEEK_CHECKPOINT_IDENTITY","SMART_SEEK_CHECKPOINT_INDEX_INVALID","SMART_SEEK_CHECKPOINT_INVALID","SMART_SEEK_CHECKPOINT_ROOT_INVALID","SMART_SEEK_CHECKPOINT_SIZE","SMART_SEEK_CHECKPOINT_SOURCE_AMBIGUOUS","SMART_SEEK_CLUSTER_INVALID","SMART_SEEK_CLUSTER_TIME_MISSING","SMART_SEEK_CUE_DURATION_UNVERIFIED","SMART_SEEK_CUE_INVALID","SMART_SEEK_CUE_POSITION_INVALID","SMART_SEEK_CUE_POSITION_MISSING","SMART_SEEK_CUE_TIMESTAMP_MISMATCH","SMART_SEEK_CUE_TIME_MISSING","SMART_SEEK_DUPLICATE_BLOCK","SMART_SEEK_DUPLICATE_DURATION","SMART_SEEK_ELEMENT_SIZE_UNSUPPORTED","SMART_SEEK_EN_TEXT_TRACK_NOT_FOUND","SMART_SEEK_EN_TRACK_AMBIGUOUS","SMART_SEEK_INDEX_METADATA_MISSING","SMART_SEEK_INDEX_TOO_LARGE","SMART_SEEK_MEDIA_CHANGED","SMART_SEEK_MEDIA_INVALID","SMART_SEEK_METADATA_INVALID","SMART_SEEK_METADATA_SIZE","SMART_SEEK_METADATA_UNAVAILABLE","SMART_SEEK_NOT_MATROSKA","SMART_SEEK_NO_INDEX_POINTS","SMART_SEEK_PAYLOAD_UNSUPPORTED","SMART_SEEK_PIECE_MAPPING_CHANGED","SMART_SEEK_PIECE_MAPPING_UNVERIFIED","SMART_SEEK_RANGE_INVALID","SMART_SEEK_RANGE_IO","SMART_SEEK_RANGE_MISMATCH","SMART_SEEK_RANGE_SHORT","SMART_SEEK_RANGE_TIMEOUT","SMART_SEEK_READ_BUDGET","SMART_SEEK_RELATIVE_INVALID","SMART_SEEK_SEEKHEAD_INVALID","SMART_SEEK_SEEKHEAD_MISMATCH","SMART_SEEK_SEGMENT_CAPTURE_NOT_COMMITTED","SMART_SEEK_SEGMENT_CHECKPOINT_INVALID","SMART_SEEK_SEGMENT_INVALID","SMART_SEEK_SEGMENT_JOB_CHANGED","SMART_SEEK_SEGMENT_ORDINAL_INVALID","SMART_SEEK_SEGMENT_VI_INVALID","SMART_SEEK_SELECTED_MEDIA_INVALID","SMART_SEEK_SIZE_INVALID","SMART_SEEK_TIMESTAMP_SCALE_INVALID","SMART_SEEK_TIME_BUDGET","SMART_SEEK_TRACK_NUMBER_INVALID","SMART_SEEK_WAIT_CACHE","TRUNCATED_EBML","UNKNOWN_ELEMENT_SIZE"]:out["block_reason"]=leaf.group(1)
+                smart_frame=re.search(r'owner_embedded_smart_seek\.py", line (\d+), in [A-Za-z_][A-Za-z0-9_]*r', in ([A-Za-z_][A-Za-z0-9_]*)$',item.strip())
+                if frame and frame.group(1) in {"run_claimed","selected_media","_embedded_step","capture_embedded","selected_capture","capture","_cue","get","read_index","_range","_track","translate_segments","prepare_segments","aggregate_segments","_validate_capture","save_capture","read_segments","run_embedded_segment","_run","commit","_committed_revision","_current","refresh","deliver","publish","_resolve_embedded","verify_mode"}:
+                    out["block_site"]=frame.group(1)
+                exc=re.fullmatch(r"(?:[A-Za-z_][A-Za-z0-9_.]*\.)?(SmartSeekUnavailable|ValueError|TypeError|KeyError|OSError|RuntimeError|TimeoutError|FileNotFoundError|PermissionError|P3ReadyRejected|Lean120PreflightUnavailable|JSONDecodeError|HTTPError|URLError|AttributeError|IndexError):.*",item.strip())
+                if exc:out["block_type"]=exc.group(1)
+    # Session-tail count only, not proof of absence of every provider call.
+    out["search_markers"]=sum("AUTO_EN_SOURCE=AGY_" in l or "AUTO_PROVIDER_DOWNLOAD=ATTEMPTED_ONCE" in l for l in relevant)
+    folder=root/"subtitle-trials"/".embedded-en"/fp
+    out["en"]=out["index"]=out["segments"]=out["vi_committed"]=0
+    if folder.is_dir() and not folder.is_symlink():
+        captures=[x for x in folder.glob("capture-*.json") if re.fullmatch(r"capture-\d{5}\.json",x.name)]
+        if captures:
+            c=read(max(captures,key=lambda x:x.name),16777216);pl=c["payload"]
+            digest=hashlib.sha256(json.dumps(pl,sort_keys=True,ensure_ascii=False,separators=(",",":")).encode("utf-8")).hexdigest()
+            if digest!=c["sha256"] or pl["schema"]!="TTV-EMBEDDED-EN-CAPTURE-V1" or pl["index"]["source_fingerprint"]!=fp:raise ValueError("CAPTURE")
+            out["en"]=len(pl["cues"]);out["index"]=len(pl["index"]["points"])
+            first=min(captures,key=lambda x:x.stat().st_mtime)
+            firstdoc=read(first,16777216)
+            if hashlib.sha256(json.dumps(firstdoc["payload"],sort_keys=True,ensure_ascii=False,separators=(",",":")).encode("utf-8")).hexdigest()==firstdoc["sha256"] and firstdoc["payload"]["index"]==pl["index"]:
+                out["bench_en_ms"]=delta(first.stat().st_mtime)
+                out["bench_prior_en"]=int(first.stat().st_mtime<t0)
+                out["ffv_first_en_count"]=len(firstdoc["payload"]["cues"])
+            valid=[]
+            for f in sorted(captures,key=lambda x:x.name):
+                v=read(f,16777216);payload=v["payload"]
+                if payload["index"]!=pl["index"] or hashlib.sha256(json.dumps(payload,sort_keys=True,ensure_ascii=False,separators=(",",":")).encode("utf-8")).hexdigest()!=v["sha256"]:continue
+                if f.stat().st_mtime>=t0:valid.append((f.stat().st_mtime,len(payload["cues"])))
+            if len(valid)>1:
+                out["f3_capture2_ms"]=delta(valid[1][0]);out["f3_capture2_count"]=valid[1][1]
+            ready=[ts for ts,n in valid if n>=128]
+            if ready:out["f3_en128_ms"]=delta(min(ready))
+            segs=[x for x in folder.glob("segment-*.json") if re.fullmatch(r"segment-\d{5}\.json",x.name)]
+            out["segments"]=len(segs)
+            batches=[]
+            if segs:out["bench_first_segment_ms"]=delta(min(f.stat().st_mtime for f in segs))
+            for f in segs:
+                q=read(f,8192)
+                if q.get("schema")!="TTV-EMBEDDED-SEGMENT-V1" or not re.fullmatch("[a-f0-9]{64}",q.get("job","")):raise ValueError("SEGMENT")
+                if f.name=="segment-00001.json" and isinstance(q.get("ordinals"),list):out["ffv_first_segment_count"]=len(q["ordinals"])
+                job=root/"P2"/"auto-lean120-state"/q["job"]
+                # Count only committed batch files, not tentative provider replies.
+                bs=[b for b in job.glob("batch-*.json") if re.fullmatch(r"batch-\d{4}\.json",b.name) and not b.is_symlink()]
+                out["vi_committed"]+=len(bs)
+                if f.name=="segment-00002.json":
+                    out["f3_segment2_ms"]=delta(f.stat().st_mtime)
+                    out["f3_segment2_count"]=len(q["ordinals"])
+                    out["f3_vi2_batches"]=len(bs)
+                    if bs:
+                        out["f3_vi2_first_ms"]=delta(min(b.stat().st_mtime for b in bs))
+                        out["f3_vi2_last_ms"]=delta(max(b.stat().st_mtime for b in bs))
+                batches.extend(bs)
+            if batches:
+                first=min(batches,key=lambda x:x.stat().st_mtime)
+                out["bench_vi_ms"]=delta(first.stat().st_mtime)
+                out["bench_prior_vi"]=int(first.stat().st_mtime<t0)
+    # Same installed pure read/plan functions; no call to worker.run,
+    # recover_local_attempt, synthesize, or voice consumer.
+    if out["en"]>0:
+        try:
+            poc=owner/"app"/"poc"
+            for foldername in ("p2-sub-discovery","p2-aisub","p3-vietsub-trigger"):
+                sys.path.insert(0,str(poc/foldername))
+            from owner_embedded_smart_seek import load_capture,aggregate_segments
+            from automatic_lean120_worker import AutomaticLean120Worker
+            from lean120_api import load_profile
+            from progressive_handoff import SubtitleRevision
+            from cue_pipeline import parse_cues
+            from voiceover_revision import plan_voiceover,ADAPTIVE_VOICE_ID,HA_MY_VOICE_ID
+            from voiceover_audio_store import VoiceoverWavStore
+            rootcache=root/"subtitle-trials"
+            saved=load_capture(rootcache,fp,pl["index"]["file_size"])
+            if saved is None:raise ValueError("CAPTURE")
+            worker=AutomaticLean120Worker(state_root=root/"P2"/"auto-lean120-state",
+                profile=load_profile(poc/"p2-aisub"/"translator_profile.json"),
+                glossary={},first_window_cues=20,preserve_hydrogen_jobs=True)
+            lo,hi=99000,129000
+            out["en_near"]=sum(a<hi and b>lo for _,a,b,_ in saved.cues)
+            out["index_near"]=sum(lo<=round(x[0]*saved.index.scale/1000000)<hi for x in saved.index.points)
+            out["en_end_ms"]=max((b for _,a,b,_ in saved.cues),default=0)
+            agg=aggregate_segments(rootcache,saved,worker)
+            if agg is not None:
+                cues=parse_cues(agg.payload,"srt")
+                out["vi_near"]=sum(c.start_ms<hi and c.end_ms>lo for c in cues)
+                out["vi_end_ms"]=max(c.end_ms for c in cues)
+                doc={"schema":"TTV-P4-EMBEDDED-INDEX-V1","fingerprint":fp,
+                     "size":saved.index.file_size,"track":saved.index.track,"index":saved.index.sha256}
+                src=hashlib.sha256(json.dumps(doc,sort_keys=True,separators=(",",":")).encode("ascii")).hexdigest()
+                # Native key comes from the exact Embedded source digest in
+                # the existing app's private preferences. Do not export XML,
+                # key, serial, source text or perform any TV mutation.
+                def native_key():
+                    adb=pathlib.Path(r"C:\TOOL\Android-SDK\platform-tools\adb.exe")
+                    if not adb.is_file():return "ADB_MISSING",None
+                    def call(*args):
+                        return subprocess.run([str(adb),*args],capture_output=True,timeout=5,check=False)
+                    # Caller is Owner. Avoid starting an absent ADB daemon.
+                    proc=subprocess.run(["tasklist","/FI","IMAGENAME eq adb.exe","/NH"],capture_output=True,timeout=3)
+                    if b"adb.exe" not in proc.stdout.lower():return "ADB_NOT_RUNNING",None
+                    devices=call("devices")
+                    rows=[l.split()[0] for l in devices.stdout.decode("ascii","replace").splitlines() if re.fullmatch(r"\S+\s+device\s*",l)]
+                    if devices.returncode or len(rows)!=1:return "DEVICE_UNBOUND",None
+                    serial=rows[0];pkg="com.spacesarmat.omp.test"
+                    model=call("-s",serial,"shell","getprop","ro.product.model")
+                    abi=call("-s",serial,"shell","getprop","ro.product.cpu.abi")
+                    if model.stdout.strip()!=b"MiTV-ASTR0" or abi.stdout.strip()!=b"armeabi-v7a":return "DEVICE_MISMATCH",None
+                    prefs=call("-s",serial,"exec-out","run-as",pkg,"cat","shared_prefs/p1-production-subtitles.xml")
+                    if prefs.returncode or not 0<len(prefs.stdout)<=1048576:return "PREFS_UNAVAILABLE",None
+                    doc=ET.fromstring(prefs.stdout)
+                    keys={v.attrib["name"][9:] for v in doc.findall("string") if re.fullmatch(r"embedded\.media\.[a-f0-9]{64}",v.attrib.get("name","")) and v.text==src}
+                    if len(keys)!=1:return "SOURCE_KEY_NOT_UNIQUE",None
+                    return "NATIVE_SOURCE_MATCH",keys.pop()
+                try:out["key_read"],mk=native_key()
+                except Exception:out["key_read"]="PREFS_UNAVAILABLE";mk=None
+                if mk is None:return
+                exact=[v for v in new if v["media_key"]==mk and v["source_sha256"]==src and v["voice_id"] in (ADAPTIVE_VOICE_ID,HA_MY_VOICE_ID)]
+                out["bench_voice_a"]=sum(v["voice_id"]==ADAPTIVE_VOICE_ID for v in exact)
+                out["bench_voice_b"]=sum(v["voice_id"]==HA_MY_VOICE_ID for v in exact)
+                selected=ADAPTIVE_VOICE_ID if out["bench_voice_a"] and not out["bench_voice_b"] else HA_MY_VOICE_ID if out["bench_voice_b"] and not out["bench_voice_a"] else None
+                exact=[v for v in exact if selected is None or v["voice_id"]==selected]
+                out["bench_exact_new_count"]=len(exact)
+                out["bench_exact_build_ms"]=sum(v["build_ms"] for v in exact)
+                out["bench_exact_audio_ms"]=sum(v["duration_ms"] for v in exact)
+                out["cunk_new_wav_count"]=len(exact)
+                out["cunk_new_wav_build_ms"]=sum(v["build_ms"] for v in exact)
+                out["cunk_new_wav_audio_ms"]=sum(v["duration_ms"] for v in exact)
+                rev=SubtitleRevision(len(cues),src,mk,"srt",len(cues),agg.indexed_count,
+                    cues[-1].end_ms,agg.sha256,agg.payload,coverage="embedded_index",
+                    embedded_ordinals=agg.ordinals,embedded_voice_runs=agg.voice_runs)
+                store=VoiceoverWavStore(rootcache/"vieneu-mai-anh-wav")
+                first_wavs=[]
+                for voice,label in ((ADAPTIVE_VOICE_ID,"a"),(HA_MY_VOICE_ID,"b")):
+                    units=plan_voiceover(rev,voice_id=voice).new_cues
+                    near=[u for u in units if u.start_ms<hi and u.end_ms>lo]
+                    out["voice_near"]=len(near)
+                    out["voice_end_ms"]=max((u.end_ms for u in units),default=0)
+                    ready=[];bad=0;missing=[];build=[];dur=[];inflight=0;verified=0
+                    # Verify WAV hashes only for bounded near-boundary sample
+                    # and preceding units; count later receipt pairs as presence.
+                    for u in units:
+                        try:
+                            wav,rec,marker=store._paths(u)
+                            if marker.is_file() and not marker.is_symlink():inflight+=1
+                            receipt=store.read(u)
+                            if receipt is not None:
+                                verified+=1
+                                if selected is None or voice==selected:first_wavs.append((rec.stat().st_mtime,u,receipt,voice))
+                                # WAV's inode is the synthesis temp file; creation
+                                # to committed JSON mtime is only an approximation.
+                                birth=getattr(wav.stat(),"st_birthtime",None)
+                                dt=(rec.stat().st_mtime-birth) if birth is not None else -1
+                                if u.start_ms<hi and 0<dt<=180:
+                                    build.append(round(dt*1000));dur.append(receipt.duration_ms)
+                            exists=receipt is not None
+                            if exists:ready.append(u)
+                            else:missing.append(u)
+                        except Exception:bad+=1;missing.append(u)
+                    out["voice_"+label+"_ready"]=len(ready)
+                    out["voice_"+label+"_near"]=sum(u.start_ms<hi and u.end_ms>lo for u in ready)
+                    out["voice_"+label+"_bad"]=bad
+                    out["voice_"+label+"_end_ms"]=max((u.end_ms for u in ready),default=0)
+                    out["voice_"+label+"_missing_ms"]=min((u.start_ms for u in missing if u.end_ms>lo),default=-1)
+                    out["voice_"+label+"_inflight"]=inflight
+                    out["voice_"+label+"_sample"]=len(build)
+                    out["voice_"+label+"_build_ms"]=sum(build)
+                    out["voice_"+label+"_audio_ms"]=sum(dur)
+                    prefix=[]
+                    ready_keys={u.tts_key for u in ready}
+                    if voice==selected:
+                        out["voice_b_total"]=len(units)
+                        out["voice_b_verified"]=verified
+                        for sec in (60,120):
+                            window=[u for u in units if u.end_ms>99000 and u.start_ms<99000+sec*1000]
+                            out["voice_b_"+str(sec)+"_total"]=len(window)
+                            out["voice_b_"+str(sec)+"_ready"]=sum(u.tts_key in ready_keys for u in window)
+                    for u in units:
+                        if u.tts_key not in ready_keys:break
+                        prefix.append(u.end_ms)
+                    out["voice_"+label+"_prefix_ms"]=max(prefix,default=0)
+                if first_wavs:
+                    ts,u,receipt,first_voice=min(first_wavs,key=lambda x:x[0])
+                    out["bench_wav_ms"]=delta(ts)
+                    out["bench_prior_wav"]=int(ts<t0)
+                    out["bench_wav_start_ms"]=u.start_ms
+                    out["bench_first_wav_duration_ms"]=receipt.duration_ms
+                    matches=[v for v in exact if v["voice_id"]==first_voice and v["start_ms"]==u.start_ms and v["end_ms"]==u.end_ms and v["cue_number"]==u.number]
+                    if len(matches)==1:out["bench_first_wav_build_ms"]=matches[0]["build_ms"]
+            out["trace_read_ok"]=1
+        except Exception:
+            out["trace_read_ok"]=0
+
+try:main()
+except Exception:out["scope"]="PARTIAL_READ" if out["scope"] in ("UNIQUE_RECENT_MANUAL","UNIQUE_HISTORICAL_MANUAL") else "READ_ERROR"
+emit()
+'@
+$lines=@(& py -3 -I -B -c $py 2>$null)
+if($LASTEXITCODE -ne 0 -or $lines.Count -ne 1){throw 'EMBEDDED_READ_FAILED'}
+$v=$lines[0]|ConvertFrom-Json
+$v|Add-Member -NotePropertyName nonce -NotePropertyValue $rq.nonce
+[IO.File]::WriteAllText((Join-Path $spool ('Receipts\embedded-live-'+$rq.nonce+'.json')),($v|ConvertTo-Json -Compress),[Text.UTF8Encoding]::new($false))
+,item.strip())
+                if smart_frame and 1<=int(smart_frame.group(1))<=2000:out["block_line"]=int(smart_frame.group(1))
                 frame=re.search(r', in ([A-Za-z_][A-Za-z0-9_]*)$',item.strip())
                 if frame and frame.group(1) in {"run_claimed","selected_media","_embedded_step","capture_embedded","selected_capture","capture","_cue","get","read_index","_range","_track","translate_segments","prepare_segments","aggregate_segments","_validate_capture","save_capture","read_segments","run_embedded_segment","_run","commit","_committed_revision","_current","refresh","deliver","publish","_resolve_embedded","verify_mode"}:
                     out["block_site"]=frame.group(1)
