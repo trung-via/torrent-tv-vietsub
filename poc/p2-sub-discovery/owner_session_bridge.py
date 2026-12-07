@@ -192,7 +192,7 @@ class PreProviderTransient(RuntimeError):
     _REASONS = frozenset({
         "V3_TV_READER_UNAVAILABLE", "V3_CURRENT_MEDIA_UNAVAILABLE",
         "V3_SERVER_READER_UNAVAILABLE", "V3_TV_REFRESH_UNAVAILABLE",
-        "AGY_OWNER_PREFLIGHT_UNAVAILABLE",
+        "AGY_OWNER_PREFLIGHT_UNAVAILABLE", "F3_EN_INVENTORY_UNAVAILABLE",
     })
 
     def __init__(self, reason: str):
