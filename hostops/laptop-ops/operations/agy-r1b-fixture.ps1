@@ -1,4 +1,4 @@
-# Four-cell local synthetic agent latency experiment; no production browser or media operations.
+# Local synthetic read-only prompt comparison, free tool count, no production browser or media operations.
 Set-StrictMode -Version Latest
 $ErrorActionPreference='Stop'
 if($env:GITHUB_ACTIONS -eq 'true' -or -not [Environment]::UserInteractive){throw 'OWNER_CONTEXT_REQUIRED'}
@@ -51,7 +51,7 @@ def invoke(work,prompt,settings=None):
     except ValueError:return None,None,ms,"TRACE_INVALID"
     return events,ts,ms,"OK"
 def blank(ms,code):return dict(status=code,wall_ms=ms,wait_ms=-1,tool_ms=-1,first_ms=-1,tail_ms=-1,calls=0,eval_calls=0,output_bytes=0)
-def score(events,ts,groups,verbose,ms):
+def score(events,ts,ms):
     r=blank(ms,"BINDING_FAIL");calls=[];pending=None;bad=False;page=None
     for i,e in enumerate(events):
         st=e.get("step_update")
@@ -79,11 +79,13 @@ def score(events,ts,groups,verbose,ms):
     if calls[0][1]=="list_pages":
         found=re.findall(r"(?m)^\s*(\d+):[^\r\n]*r1b-synthetic\.html[^\r\n]*$",calls[0][4])
         if len(found)==1:page=int(found[0])
-    if bad or page is None or len(calls)!=1+len(groups) or any(c[1]!="evaluate_script" or c[2]!=page for c in calls[1:]):return r
-    for c,g in zip(calls[1:],groups):
-        if [j for j in range(8) if values[j] in c[4]]!=g:return r
-        if verbose and any(notes[j] not in c[4] for j in g):return r
-        if not verbose and any(notes[j] in c[4] for j in range(8)):return r
+    if bad or page is None or len(calls)<2 or any(c[1]!="evaluate_script" or c[2]!=page for c in calls[1:]):return r
+    # Require all eight records to be observed; do not prescribe a grouping or tool count.
+    observed=set()
+    for c in calls[1:]:
+        for j in range(8):
+            if values[j] in c[4] and notes[j] in c[4] and ("g"+str(j+1)) in c[4]:observed.add(j)
+    if observed!=set(range(8)):return r
     if final_json(events)!={"fixture":"R1B_SYNTHETIC","values":values}:return r
     r["status"]="PASS";return r
 browser=None
@@ -113,7 +115,7 @@ try:
     pages=[p for p in pages if p.get("type")=="page"]
     if len(pages)!=1 or not pages[0].get("url","").endswith("/r1b-synthetic.html"):raise ValueError("fixture identity")
     status="BENCH_RUNNING"
-    for label,trial,reduced,verbose in (("B",2,True,True),("A",2,False,True),("A",3,False,True),("B",3,True,True)):
+    for label,trial in (("A",1),("B",1),("B",2),("A",2)):
         work=run/(label+str(trial));work.mkdir()
         settings=_session_settings(work,pathlib.Path.home(),browser_port=9556)
         mcp=work/".agents/mcp_config.json";config=json.loads(mcp.read_text(encoding="utf-8-sig"))
@@ -121,14 +123,14 @@ try:
         if args.count("--browser-url=http://127.0.0.1:9556")!=1:raise ValueError("fixture config")
         config["mcpServers"]["ttv-browser"]["args"]=[("--browser-url=http://127.0.0.1:"+str(port)) if x=="--browser-url=http://127.0.0.1:9556" else x for x in args]
         dump(mcp,config)
-        step=2 if reduced else 1;groups=[list(range(i,i+step)) for i in range(0,8,step)]
-        fields="id, value, note" if verbose else "id, value"
-        prompt=("Local synthetic fixture experiment. Use ONLY ttv-browser list_pages once then evaluate_script on that exact numeric pageId. Do not navigate, click, select, write, use other tools, access external pages or change anything. Fixture title R1B_SYNTHETIC, local file r1b-synthetic.html. It contains eight sections id g1..g8, each with span.value and span.note. Read these groups in this order, one sequential evaluate_script call per group, wait for the tool result before the next: "+json.dumps([[j+1 for j in g] for g in groups])+". Each call returns a JSON array of records with exactly these fields: "+fields+". id is section id, value is textContent of span.value; note is textContent of span.note when requested. Use compact JSON, no other fields. Do not inspect a section outside the current group. Return only JSON object with fixture R1B_SYNTHETIC and values array of all eight observed value strings in numeric section order. No prose.")
+        old="Read DOM concisely via evaluate_script on normal UI; prefer combining independent data on the same page into one read when appropriate. Do not reread confirmed information if page state is unchanged."
+        revised="When inspecting an unchanged page, batch independent read-only checks from the same document into a single script evaluation rather than issuing separate sequential reads, keeping returned data concise and sufficient for validation. Do not reread already confirmed facts while the document state remains unchanged; recheck only after a state change or when a follow-up check depends on earlier results."
+        prompt=("Local synthetic read-only document experiment. Use ONLY ttv-browser list_pages to identify the task page, then evaluate_script with its observed numeric pageId. Do not navigate, click, select, write, use other tools, access external pages or change anything. Flexible instructions, no mandatory number of MCP calls; keep sufficient evidence. "+(old if label=="A" else revised)+" Fixture title R1B_SYNTHETIC, local file r1b-synthetic.html. It contains eight independent sections id g1..g8, each with span.value and span.note. Inspect all eight sections. For each inspected record return exactly id, value, note in the tool output, with id the section id and value and note their respective textContent. All eight records must be observed. Return only JSON object with fixture R1B_SYNTHETIC and values array of all eight observed value strings in numeric section order. No prose.")
         ev,ts,ms,code=invoke(work,prompt,settings)
-        r=blank(ms,code) if ev is None else score(ev,ts,groups,verbose,ms)
+        r=blank(ms,code) if ev is None else score(ev,ts,ms)
         r["case"]=label;r["trial"]=trial;rows.append(r);dump(run/"partial.json",rows);receipt()
     status="BENCH_COMPLETE"
-    prompt=("You are Gemini 4 Neon Low. Review four additional local synthetic fixture runs together with the earlier A/B results. No tools, browser, shell, code changes or file access. A=8 reads verbose, B=4 reads verbose. Initial A1 wait_ms=35399, wall_ms=84644, output_bytes=5098; B1 wait_ms=23054, wall_ms=73135, output_bytes=4906. Both PASS. wait_ms is observed inter-tool gap total, not model-only latency. Two counterbalanced pairs in this follow-up; three observations per configuration including the initial result if all pass. Small sample, no production conclusion. Compare medians and paired consistency. Prior R1-B was 70198 ms, tool execution 5123 ms. Compare only PASS cells, check actual eval counts and payload bytes, distinguish measurement from inference, recommend a follow-up or no change. Do not extrapolate to production. Reply JSON exactly keys finding, recommendation, limitation, each ASCII string 30-550 characters, no links or private data. Measured rows: "+json.dumps(rows,separators=(",",":")))
+    prompt=("You are Gemini 4 Neon Low. Review your four local synthetic prompt-comparison measurements. No tools, browser, shell, code changes or file access. A=current flexible batching wording; B=your revised explicit batching wording. Neither prompt fixes a read count; both require identical evidence fields. Two counterbalanced trials per wording. wait_ms is observed inter-tool gap total, not model-only latency. Compare only PASS cells, actual eval counts, wait_ms, wall_ms and payload bytes. If both already choose the same batching behavior, do not claim a benefit. Distinguish measurements from inference and recommend adopt or no change on the generic fixture. Do not extrapolate to production. Reply JSON exactly keys finding, recommendation, limitation, each ASCII string 30-550 characters, no links or private data. Measured rows: "+json.dumps(rows,separators=(",",":")))
     ev,ts,ms,code=invoke(run/"review",prompt);review_status=code
     if ev is not None:
         v=final_json(ev);has_tools=any(isinstance(e.get("step_update"),dict) and (e["step_update"].get("tool_name") or e["step_update"].get("tool_info")) for e in ev)

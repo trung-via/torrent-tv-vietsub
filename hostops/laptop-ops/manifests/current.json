@@ -1,9 +1,9 @@
 {
   "schema": "TTV-LAPTOP-HOSTOPS-OPERATION-V1",
-  "operation": "agy-r1b-review",
+  "operation": "agy-r1b-fixture",
   "category": "diagnostics",
   "risk": "ROUTINE",
-  "script_path": "hostops/laptop-ops/operations/agy-r1b-review.ps1",
-  "script_sha256": "b008bf860738df84f1fc5ee2cecf6ab7434d111ca2e48659bad32f1b89375791",
+  "script_path": "hostops/laptop-ops/operations/agy-r1b-fixture.ps1",
+  "script_sha256": "31cb37e56d10771054ee27cf27b5f3b109ac472026294142dd4811f620ab49b1",
   "arguments": []
 }
