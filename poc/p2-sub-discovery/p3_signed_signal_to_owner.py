@@ -75,7 +75,7 @@ class SignedP3ToOwner:
         # Play and Next only identify the media and keep its session fresh.
         # NEVER queue subtitle search merely because the viewer opened video.
         # A distinct HMAC-authenticated tap on "Bật Vietsub AI" is required.
-        if signal.kind not in ("VIEWER_VIETSUB_REQUESTED", "VIEWER_EMBEDDED_REQUESTED"):
+        if signal.kind not in ("VIEWER_VIETSUB_REQUESTED", "VIEWER_EMBEDDED_REQUESTED", "VIEWER_F3_REQUESTED"):
             return TriggerDecision("SKIP", "MEDIA_IDENTIFIED_AWAIT_VIEWER_REQUEST")
         try:
             current = self._read()
@@ -86,7 +86,8 @@ class SignedP3ToOwner:
                 or current.active is not True
                 or current.kind not in ("PLAY_REQUEST_ACCEPTED", "NEXT_QUEUE_ITEM_ACCEPTED")
                 or current.subtitle_choice != "REQUESTED"
-                or current.source_mode != ("embedded" if signal.kind == "VIEWER_EMBEDDED_REQUESTED" else "auto")
+                or current.source_mode != {"VIEWER_EMBEDDED_REQUESTED": "embedded", "VIEWER_F3_REQUESTED": "f3",
+                    "VIEWER_VIETSUB_REQUESTED": "auto"}[signal.kind]
                 or current.tv_session_id != signal.tv_session_id
                 or current.torrent_hash.lower() != signal.torrent_hash
                 or current.file_index != signal.file_index):
