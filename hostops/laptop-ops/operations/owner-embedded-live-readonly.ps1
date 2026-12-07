@@ -1,4 +1,4 @@
-# AVD-12 read-only Fast First Voice: one fresh exact Embedded event, durable commit times and step timing.
+# F3 read-only benchmark: exact recent F3 event after original PLAY E2; no playback or provider mutation.
 Set-StrictMode -Version Latest
 $ErrorActionPreference='Stop'
 if($env:GITHUB_ACTIONS -eq 'true' -or -not [Environment]::UserInteractive){throw 'OWNER_CONTEXT_REQUIRED'}
@@ -12,7 +12,7 @@ class NoRedirect(HTTPRedirectHandler):
     def redirect_request(self,*args): return None
 root=pathlib.Path(os.environ["LOCALAPPDATA"])/"TorrentTVVietsub"
 owner=root/"OwnerBridge"
-out=dict(scope="UNVERIFIED",event="NONE",retry="NONE",mode="NONE",p4="NONE",layout="UNVERIFIED",cache="UNVERIFIED",header="UNKNOWN",tail="UNKNOWN",en=-1,index=-1,segments=-1,vi_committed=-1,pieces=-1,complete=-1,claims=0,dispatches=0,search_markers=0,reason="NONE",event_steps=0,event_en=-1,event_vi=-1,pid_p4_activate=0,pid_p4_200=0,pid_p4_204=0,en_near=-1,vi_near=-1,index_near=-1,en_end_ms=-1,vi_end_ms=-1,voice_near=-1,voice_end_ms=-1,voice_a_ready=-1,voice_b_ready=-1,voice_a_near=-1,voice_b_near=-1,voice_a_bad=-1,voice_b_bad=-1,voice_a_end_ms=-1,voice_b_end_ms=-1,voice_a_missing_ms=-1,voice_b_missing_ms=-1,pid_voice_fail=0,pid_voice_partial=0,pid_voice_yield=0,pid_voice_register_fail=0,trace_read_ok=0,block_reason="NONE",pid_voice_manifest=0,pid_voice_wav=0,pid_voice_source_hold=0,pid_voice_verify_hold=0,key_read="UNVERIFIED",block_type="UNKNOWN",block_site="UNKNOWN",voice_a_sample=0,voice_b_sample=0,voice_a_build_ms=0,voice_b_build_ms=0,voice_a_audio_ms=0,voice_b_audio_ms=0,voice_a_inflight=0,voice_b_inflight=0,voice_a_prefix_ms=-1,voice_b_prefix_ms=-1,history_claims=0,voice_b_total=-1,voice_b_verified=-1,voice_b_60_ready=-1,voice_b_60_total=-1,voice_b_120_ready=-1,voice_b_120_total=-1,new_wav_count=0,new_wav_build_ms=0,new_wav_audio_ms=0,cunk_new_wav_count=0,cunk_new_wav_build_ms=0,cunk_new_wav_audio_ms=0,bench_candidates=0,bench_age_ms=-1,bench_en_ms=-1,bench_first_segment_ms=-1,bench_vi_ms=-1,bench_wav_ms=-1,bench_wav_start_ms=-1,bench_prior_en=0,bench_prior_vi=0,bench_prior_wav=0,bench_first_wav_build_ms=-1,bench_first_wav_duration_ms=-1,bench_event_new=0,bench_voice_a=0,bench_voice_b=0,bench_exact_new_count=0,bench_exact_build_ms=0,bench_exact_audio_ms=0,bench_tv_overlay_ms=-1,bench_tv_audio_marks=0,bench_tv_log_read=0,ffv_step_count=0,ffv_first_capture_ms=-1,ffv_first_translate_ms=-1,ffv_first_new_en=-1,ffv_progress_retry=0,ffv_first_en_count=-1,ffv_first_segment_count=-1,ffv_capture_sum_ms=0,ffv_translate_sum_ms=0)
+out=dict(scope="UNVERIFIED",event="NONE",retry="NONE",mode="NONE",p4="NONE",layout="UNVERIFIED",cache="UNVERIFIED",header="UNKNOWN",tail="UNKNOWN",en=-1,index=-1,segments=-1,vi_committed=-1,pieces=-1,complete=-1,claims=0,dispatches=0,search_markers=0,reason="NONE",event_steps=0,event_en=-1,event_vi=-1,pid_p4_activate=0,pid_p4_200=0,pid_p4_204=0,en_near=-1,vi_near=-1,index_near=-1,en_end_ms=-1,vi_end_ms=-1,voice_near=-1,voice_end_ms=-1,voice_a_ready=-1,voice_b_ready=-1,voice_a_near=-1,voice_b_near=-1,voice_a_bad=-1,voice_b_bad=-1,voice_a_end_ms=-1,voice_b_end_ms=-1,voice_a_missing_ms=-1,voice_b_missing_ms=-1,pid_voice_fail=0,pid_voice_partial=0,pid_voice_yield=0,pid_voice_register_fail=0,trace_read_ok=0,block_reason="NONE",pid_voice_manifest=0,pid_voice_wav=0,pid_voice_source_hold=0,pid_voice_verify_hold=0,key_read="UNVERIFIED",block_type="UNKNOWN",block_site="UNKNOWN",voice_a_sample=0,voice_b_sample=0,voice_a_build_ms=0,voice_b_build_ms=0,voice_a_audio_ms=0,voice_b_audio_ms=0,voice_a_inflight=0,voice_b_inflight=0,voice_a_prefix_ms=-1,voice_b_prefix_ms=-1,history_claims=0,voice_b_total=-1,voice_b_verified=-1,voice_b_60_ready=-1,voice_b_60_total=-1,voice_b_120_ready=-1,voice_b_120_total=-1,new_wav_count=0,new_wav_build_ms=0,new_wav_audio_ms=0,cunk_new_wav_count=0,cunk_new_wav_build_ms=0,cunk_new_wav_audio_ms=0,bench_candidates=0,bench_age_ms=-1,bench_en_ms=-1,bench_first_segment_ms=-1,bench_vi_ms=-1,bench_wav_ms=-1,bench_wav_start_ms=-1,bench_prior_en=0,bench_prior_vi=0,bench_prior_wav=0,bench_first_wav_build_ms=-1,bench_first_wav_duration_ms=-1,bench_event_new=0,bench_voice_a=0,bench_voice_b=0,bench_exact_new_count=0,bench_exact_build_ms=0,bench_exact_audio_ms=0,bench_tv_overlay_ms=-1,bench_tv_audio_marks=0,bench_tv_log_read=0,ffv_step_count=0,ffv_first_capture_ms=-1,ffv_first_translate_ms=-1,ffv_first_new_en=-1,ffv_progress_retry=0,ffv_first_en_count=-1,ffv_first_segment_count=-1,ffv_capture_sum_ms=0,ffv_translate_sum_ms=0,f3_capture2_ms=-1,f3_capture2_count=-1,f3_en128_ms=-1,f3_segment2_ms=-1,f3_segment2_count=-1,f3_vi2_first_ms=-1,f3_vi2_last_ms=-1,f3_vi2_batches=-1,f3_step2_capture_ms=-1,f3_step2_translate_ms=-1,f3_step2_new_en=-1,f3_step3_capture_ms=-1,f3_step3_translate_ms=-1,f3_step3_new_en=-1)
 def read(p,cap):
     if p.is_symlink() or not p.is_file() or not 0<p.stat().st_size<=cap:raise ValueError("READ")
     return json.loads(p.read_bytes())
@@ -91,9 +91,9 @@ def main():
         if p.suffix not in (".json",".review",".blocked",".done"):continue
         try:
             e=read(p,8192);a=e.get("authorized_selection",{})
-            if a.get("source_mode")!="embedded":continue
+            if a.get("source_mode")!="f3":continue
             eid=e.get("event_id","");fp=e.get("source_fingerprint","")
-            if not max(epoch,time.time()-1800)<=p.stat().st_mtime<=time.time():continue
+            if not max(epoch,1796660761)<=p.stat().st_mtime<=time.time():continue
             if eid not in claimed or e.get("schema")!="TTV-OWNER-VIDEO-EVENT-V4" or not re.fullmatch("[a-f0-9]{32}",eid) or p.stem!="event-"+eid or not re.fullmatch("[a-f0-9]{64}",fp):continue
             if not re.fullmatch("[a-f0-9]{40}|[a-f0-9]{64}",a.get("torrent_hash","")) or type(a.get("file_index")) is not int or not isinstance(a.get("server_id"),str):continue
             if hashlib.sha256("\0".join((a["server_id"],a["torrent_hash"],str(a["file_index"]))).encode()).hexdigest()!=fp:continue
@@ -101,10 +101,10 @@ def main():
         except Exception:continue
     out["bench_candidates"]=len(hits)
     if len(hits)!=1:
-        out["scope"]="NO_UNIQUE_MANUAL_EVENT" if not hits else "MULTIPLE_MANUAL_EVENTS"
+        out["scope"]="NO_UNIQUE_F3_EVENT" if not hits else "MULTIPLE_F3_EVENTS"
         return
     p,e,a=hits[0];eid=e["event_id"];fp=e["source_fingerprint"];th=a["torrent_hash"];idx=a["file_index"]
-    out["scope"]="UNIQUE_RECENT_MANUAL";out["mode"]="EMBEDDED"
+    out["scope"]="UNIQUE_RECENT_F3";out["mode"]="F3"
     t0=p.stat().st_mtime
     out["bench_age_ms"]=round((time.time()-t0)*1000)
     out["bench_event_new"]=1
@@ -154,6 +154,11 @@ def main():
                 out["ffv_first_capture_ms"]=c
                 out["ffv_first_translate_ms"]=t if t is not None else -1
                 out["ffv_first_new_en"]=n
+            if out["ffv_step_count"] in (1,2):
+                tag="f3_step"+str(out["ffv_step_count"]+1)
+                out[tag+"_capture_ms"]=c
+                out[tag+"_translate_ms"]=t if t is not None else -1
+                out[tag+"_new_en"]=n
             out["ffv_step_count"]+=1
             out["ffv_capture_sum_ms"]+=c
             out["ffv_translate_sum_ms"]+=t or 0
@@ -197,6 +202,15 @@ def main():
                 out["bench_en_ms"]=delta(first.stat().st_mtime)
                 out["bench_prior_en"]=int(first.stat().st_mtime<t0)
                 out["ffv_first_en_count"]=len(firstdoc["payload"]["cues"])
+            valid=[]
+            for f in sorted(captures,key=lambda x:x.name):
+                v=read(f,16777216);payload=v["payload"]
+                if payload["index"]!=pl["index"] or hashlib.sha256(json.dumps(payload,sort_keys=True,ensure_ascii=False,separators=(",",":")).encode("utf-8")).hexdigest()!=v["sha256"]:continue
+                if f.stat().st_mtime>=t0:valid.append((f.stat().st_mtime,len(payload["cues"])))
+            if len(valid)>1:
+                out["f3_capture2_ms"]=delta(valid[1][0]);out["f3_capture2_count"]=valid[1][1]
+            ready=[ts for ts,n in valid if n>=128]
+            if ready:out["f3_en128_ms"]=delta(min(ready))
             segs=[x for x in folder.glob("segment-*.json") if re.fullmatch(r"segment-\d{5}\.json",x.name)]
             out["segments"]=len(segs)
             batches=[]
@@ -209,6 +223,13 @@ def main():
                 # Count only committed batch files, not tentative provider replies.
                 bs=[b for b in job.glob("batch-*.json") if re.fullmatch(r"batch-\d{4}\.json",b.name) and not b.is_symlink()]
                 out["vi_committed"]+=len(bs)
+                if f.name=="segment-00002.json":
+                    out["f3_segment2_ms"]=delta(f.stat().st_mtime)
+                    out["f3_segment2_count"]=len(q["ordinals"])
+                    out["f3_vi2_batches"]=len(bs)
+                    if bs:
+                        out["f3_vi2_first_ms"]=delta(min(b.stat().st_mtime for b in bs))
+                        out["f3_vi2_last_ms"]=delta(max(b.stat().st_mtime for b in bs))
                 batches.extend(bs)
             if batches:
                 first=min(batches,key=lambda x:x.stat().st_mtime)
@@ -350,7 +371,7 @@ def main():
             out["trace_read_ok"]=0
 
 try:main()
-except Exception:out["scope"]="PARTIAL_READ" if out["scope"] in ("UNIQUE_RECENT_MANUAL","UNIQUE_HISTORICAL_MANUAL") else "READ_ERROR"
+except Exception:out["scope"]="PARTIAL_READ" if out["scope"] in ("UNIQUE_RECENT_F3","UNIQUE_HISTORICAL_MANUAL") else "READ_ERROR"
 emit()
 '@
 $lines=@(& py -3 -I -B -c $py 2>$null)
