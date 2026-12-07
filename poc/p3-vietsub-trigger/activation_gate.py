@@ -80,12 +80,15 @@ def evaluate_playback(event: PlaybackSelected) -> TriggerDecision:
         return TriggerDecision("SKIP", "VIEWER_OFF_OR_OTHER")
     if event.media_rights_approved is not True:
         return TriggerDecision("HOLD", "MEDIA_POLICY_NOT_APPROVED")
-    if event.local_vi_state == "UNKNOWN":
-        return TriggerDecision("WAIT", "CHECK_LOCAL_VI_TRACKS")
-    if event.local_vi_state == "PRESENT":
-        return TriggerDecision("SKIP", "REUSE_EXISTING_VI")
-    if event.local_vi_state != "ABSENT":
+    if event.local_vi_state not in ("UNKNOWN", "PRESENT", "ABSENT"):
         return TriggerDecision("HOLD", "VI_TRACK_STATUS_INVALID")
+    # F3 is an explicit English-to-narration request; an existing VI track
+    # is not its source. Preserve the original VI-first decision for G1.
+    if event.source_mode != "f3":
+        if event.local_vi_state == "UNKNOWN":
+            return TriggerDecision("WAIT", "CHECK_LOCAL_VI_TRACKS")
+        if event.local_vi_state == "PRESENT":
+            return TriggerDecision("SKIP", "REUSE_EXISTING_VI")
     # Correlation key includes server+infohash+exact selected file. Deliberately
     # NOT derived solely from filename as in Draft #140's local cache index.
     parts = (
