@@ -377,7 +377,6 @@ class R2RollingTests(unittest.TestCase):
                 self.assertEqual(self.source.read_bytes(), raw)
 
     def _f3_complete_fixture(self, embedded_state, sidecars):
-        from types import SimpleNamespace
         from unittest.mock import Mock
         from owner_selected_file_resolver import TorrServerSelectedFile
         from owner_torrserver_readonly import OwnerLocalTorrServer
@@ -448,6 +447,30 @@ class R2RollingTests(unittest.TestCase):
         acquirer.assert_not_called()
         self.assertEqual(self.provider.calls, [])
         self.assertIsNone(self.registry.resolve_progressive(MEDIA_KEY))
+
+    def test_f3_known_en_without_smart_seek_index_reuses_complete_extractor(self):
+        from unittest.mock import Mock
+        from owner_embedded_smart_seek import SmartSeekUnavailable
+        acquirer, asset, transport, run = self._f3_complete_fixture("PRESENT", [])
+        reader = self.flow.torrent_embedded_en
+        reader.extract_warm = Mock(side_effect=SmartSeekUnavailable("SMART_SEEK_NO_INDEX_POINTS"))
+        reader.extract = Mock(return_value=asset)
+        self.assertEqual(run().status, "VIETSUB_READY")
+        reader.extract.assert_called_once_with(MEDIA, private_root=self.cache)
+        transport.assert_not_called()
+        acquirer.assert_not_called()
+        self.assertEqual(self.registry.resolve_progressive(MEDIA_KEY).source_sha256, asset.sha256)
+
+    def test_f3_external_no_source_does_not_loop_to_embedded(self):
+        from unittest.mock import Mock
+        from agy_v13_native_producer import NativeTerminalNoSource
+        acquirer, _, _, run = self._f3_complete_fixture("ABSENT", [])
+        acquirer.side_effect = NativeTerminalNoSource("AGY_EN_NATIVE_NO_SOURCE")
+        self.flow.torrent_embedded_en.extract_warm = Mock(side_effect=AssertionError("no embedded retry"))
+        self.assertEqual(run().status, "REVIEW_REQUIRED")
+        acquirer.assert_called_once()
+        self.flow.torrent_embedded_en.extract_warm.assert_not_called()
+        self.assertEqual(self.provider.calls, [])
 
     def test_f3_companion_en_reuses_same_lean120_and_p4(self):
         acquirer, asset, _, run = self._f3_complete_fixture("ABSENT", [
