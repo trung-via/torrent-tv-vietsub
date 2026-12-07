@@ -6,7 +6,7 @@ LEAN120 translator, cache and signed P4/G2 path, with no fallback on missing EN.
 """
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 import hashlib
 import json
 import os
@@ -47,9 +47,10 @@ class AutoResult:
     download_posts: int = 0
     embedded_state: str | None = None
     embedded_reason: str | None = None
-    embedded_new_en: int = 0
-    embedded_capture_ms: int | None = None
-    embedded_translate_ms: int | None = None
+    # Per-invocation telemetry is not part of business-result identity.
+    embedded_new_en: int = field(default=0, compare=False)
+    embedded_capture_ms: int | None = field(default=None, compare=False)
+    embedded_translate_ms: int | None = field(default=None, compare=False)
 
 
 class AutomaticVietsubFlow:
