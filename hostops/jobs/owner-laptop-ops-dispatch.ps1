@@ -1367,6 +1367,12 @@ for ($i=0; $i -lt $waitSeconds; $i++) {
         Write-Output ('HOSTOPS_G1_RCA_OWNER_INSTALL='+$v.result)
         Write-Output ('HOSTOPS_G1_RCA_MODULES='+$v.count+'/'+$expectedCount)
         Write-Output ('HOSTOPS_G1_RCA_PHASE='+$v.phase)
+        if($v.PSObject.Properties.Name -contains 'native_claim_class'){
+            if($v.native_claim_class -cnotin @('UNVERIFIED','ABSENT','CLAIM_UNVERIFIED','TERMINAL_ACTIVITY_UNVERIFIED','TERMINAL_LIVE_OR_LISTENER','HISTORICAL_UNKNOWN_IDLE') -or
+               $v.native_claim_preserved -isnot [bool]){throw 'G1_RCA_NATIVE_CLAIM_RECEIPT_INVALID'}
+            Write-Output ('HOSTOPS_G1_RCA_NATIVE_CLAIM_CLASS='+$v.native_claim_class)
+            Write-Output ('HOSTOPS_G1_RCA_NATIVE_CLAIM_PRESERVED='+$v.native_claim_preserved)
+        }
         Write-Output ('HOSTOPS_G1_RCA_PID_CHANGED='+([long]$v.new_pid -gt 0 -and [long]$v.new_pid -ne [long]$v.old_pid))
         if($expectedSource -ceq 'edbd4fbcfa7895711619c3fb4dc22a6a3e1b94a3' -and $installed){
             if($v.profile_sha256 -cne 'ba9a7cb73da8482cb6470aaafaf1d41a2d5fa61a3b1b918ce37a6ec646700c73'){throw 'AVD07_PROFILE_INSTALL_RECEIPT_INVALID'}
