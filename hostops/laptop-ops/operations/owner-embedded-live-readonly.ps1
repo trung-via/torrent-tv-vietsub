@@ -248,21 +248,6 @@ def main():
                     doc=ET.fromstring(prefs.stdout)
                     keys={v.attrib["name"][9:] for v in doc.findall("string") if re.fullmatch(r"embedded\.media\.[a-f0-9]{64}",v.attrib.get("name","")) and v.text==src}
                     if len(keys)!=1:return "SOURCE_KEY_NOT_UNIQUE",None
-                    app=call("-s",serial,"shell","pidof",pkg)
-                    pid=app.stdout.decode("ascii","replace").strip()
-                    if re.fullmatch(r"\d+",pid):
-                        log=call("-s",serial,"logcat","-d","-t","5000","-v","epoch","--pid="+pid,"-s","TorrentTV-Vietsub:I")
-                        if log.returncode==0:
-                            out["bench_tv_log_read"]=1
-                            markers=[]
-                            for line in log.stdout.decode("utf-8","replace").splitlines():
-                                m=re.match(r"^(\d{9,12}\.\d+)\s+.*?\b(P4_TV_SESSION_ACCEPTED|P4_TV_OVERLAY_INSTALLED|P4_VOICE_ADAPTIVE_PHRASE_SWITCH)\s*$",line)
-                                if m and float(m.group(1))>=t0:markers.append((float(m.group(1)),m.group(2)))
-                            sessions=[ts for ts,k in markers if k=="P4_TV_SESSION_ACCEPTED"]
-                            if len(sessions)==1:
-                                overlays=[ts for ts,k in markers if k=="P4_TV_OVERLAY_INSTALLED" and ts>=sessions[0]]
-                                if overlays:out["bench_tv_overlay_ms"]=delta(min(overlays))
-                                out["bench_tv_audio_marks"]=sum(k=="P4_VOICE_ADAPTIVE_PHRASE_SWITCH" and ts>=sessions[0] for ts,k in markers)
                     return "NATIVE_SOURCE_MATCH",keys.pop()
                 try:out["key_read"],mk=native_key()
                 except Exception:out["key_read"]="PREFS_UNAVAILABLE";mk=None
