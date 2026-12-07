@@ -297,18 +297,20 @@ class R2RollingTests(unittest.TestCase):
         with patch("agy_v13_native_producer.retained_native_no_source", return_value=not manual) as proof:
             first = captured(range(2,22))
             outcome = step(first)
-            self.assertEqual((outcome.embedded_state, outcome.translated_cues), ("PARTIAL", 20))
+            startup_count = 8 if manual else 20
+            self.assertEqual((outcome.embedded_state, outcome.translated_cues), ("PARTIAL", startup_count))
             a = activate(1)
             sid = a["session_id"]
             feed = p4.feed_for(sid)
             old = decode(feed)
-            self.assertEqual((old.version,old.translated_count,old.total_count),(20,20,22))
+            self.assertEqual((old.version,old.translated_count,old.total_count),
+                             (startup_count,startup_count,22))
             self.assertEqual(json.loads(feed.latest())["schema"],"TTV-P4-LAN-REVISION-V2")
             voice_consumer.offer.assert_not_called()
             self.assertTrue(p4.validate_voice_for(sid, voice_id=ADAPTIVE_VOICE_ID, at_ms=4000))
             first_voice = voice_consumer.offer.call_args.args[0]
             old_units = plan_voiceover(first_voice, voice_id=ADAPTIVE_VOICE_ID).new_cues
-            self.assertEqual(tuple(c.number for c in old_units), tuple(range(3, 23)))
+            self.assertEqual(tuple(c.number for c in old_units), tuple(range(3, 3+startup_count)))
             self.assertTrue(p4.validate_voice_for(sid, voice_id=ADAPTIVE_VOICE_ID, at_ms=5000))
             voice_consumer.offer.assert_called_once()
             for at in (9000,14000,19000,23000):
@@ -346,8 +348,9 @@ class R2RollingTests(unittest.TestCase):
                 full_voice = voice_consumer.offer.call_args.args[0]
                 recovered = plan_voiceover(full_voice, voice_id=ADAPTIVE_VOICE_ID,
                     completed_keys=tuple(c.tts_key for c in old_units))
-                self.assertEqual(tuple(c.number for c in recovered.new_cues), (1, 2))
-                self.assertEqual(recovered.completed_count, 20)
+                self.assertEqual(tuple(c.number for c in recovered.new_cues),
+                                 (1, 2) + tuple(range(3+startup_count,23)))
+                self.assertEqual(recovered.completed_count, startup_count)
                 self.assertTrue(p4.validate_voice_for(sid, voice_id=HA_MY_VOICE_ID, at_ms=5000))
                 self.assertNotEqual(plan_voiceover(full_voice, voice_id=HA_MY_VOICE_ID).new_cues[-1].tts_key,
                                     old_units[-1].tts_key)

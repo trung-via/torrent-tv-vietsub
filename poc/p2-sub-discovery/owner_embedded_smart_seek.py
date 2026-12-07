@@ -17,6 +17,7 @@ from urllib.error import HTTPError, URLError
 from http.client import HTTPException
 
 WINDOW = 65536
+STARTUP_CUES = 8
 MAX_PAYLOAD = 16 * 1024 * 1024
 MAX_INDEX = 2 * 1024 * 1024
 MAX_POINTS = 20000
@@ -784,11 +785,12 @@ def read_segments(root, saved, worker):
     return tuple(result)
 
 
-def prepare_segments(root, saved, worker):
+def prepare_segments(root, saved, worker, *, fast_start=False):
     """Freeze new ordinal groups BEFORE any translation; no provider here.
 
     Caller is the existing single Owner for this media. EN snapshots must be
-    durable first. Leave small tails pending until the index is captured.
+    durable first. Leave small continuation tails pending until the index
+    is captured; explicit manual startup can freeze up to eight available cues.
     """
     from automatic_lean120_worker import _commit_new, _json_bytes
     durable = load_capture(root, saved.index.source_fingerprint,
@@ -802,8 +804,11 @@ def prepare_segments(root, saved, worker):
     pending = sorted(set(found) - used)
     folder = _checkpoint_dir(root, saved.index.source_fingerprint)
     while pending:
-        limit = 20 if not result else 120
-        if len(pending) < limit and len(found) != len(saved.index.points):
+        startup = fast_start and not result
+        limit = STARTUP_CUES if startup else 20 if not result else 120
+        # The first manual segment can use already validated partial EN.
+        # Historical segments retain their exact immutable membership.
+        if not startup and len(pending) < limit and len(found) != len(saved.index.points):
             break
         seg = _segment_from_capture(saved, found, worker, len(result) + 1,
                                     tuple(pending[:limit]))
@@ -862,7 +867,7 @@ def aggregate_segments(root, saved, worker):
                              tuple(sorted(voice_runs)))
 
 
-def translate_segments(root, saved, worker, *, on_aggregate=None):
+def translate_segments(root, saved, worker, *, on_aggregate=None, fast_start=False):
     """Run only the existing checkpointed worker on committed EN segments.
 
     This candidate helper is not an Owner lifecycle entry point. Caller
@@ -871,7 +876,7 @@ def translate_segments(root, saved, worker, *, on_aggregate=None):
     from owner_r2_progressive_registry import R2OwnerProgressiveRegistry
     if on_aggregate is not None and not callable(on_aggregate):
         raise SmartSeekUnavailable("SMART_SEEK_AGGREGATE_CALLBACK_INVALID")
-    plans = prepare_segments(root, saved, worker)
+    plans = prepare_segments(root, saved, worker, fast_start=fast_start)
     for seg in plans:
         if worker.job_fingerprint(seg.handoff) != seg.job:
             raise SmartSeekUnavailable("SMART_SEEK_SEGMENT_JOB_CHANGED")
@@ -927,12 +932,22 @@ def selected_capture(config, media, selected, *, private_root=None, prior=None,
             raise SmartSeekUnavailable("SMART_SEEK_PIECE_MAPPING_CHANGED")
         return c
 
+    # Only new explicitly requested Embedded jobs take the startup path.
+    # A retained first segment (including legacy 20) is never rechunked.
+    startup = (direct_ranges and private_root is not None and
+               not (_checkpoint_dir(private_root, fingerprint) /
+                    "segment-00001.json").exists())
+    if startup and prior is not None and prior.cues:
+        # Release already durable EN before doing another cold read.
+        # The normal segment validator still owns membership and job IDs.
+        return prior
+
     rd = WarmRangeReader(size=selected.length, torrent_hash=h, torrent_size=total,
                          stream_buffer=STREAM_BUFFER, source_fingerprint=fingerprint,
                          direct_ranges=direct_ranges,
                          cache_fetch=current_cache,
                          range_fetch=lambda lo, hi: _range(base, h, selected.id, selected.length, lo, hi))
-    saved = capture(rd, prior=prior)
+    saved = capture(rd, prior=prior, max_new=STARTUP_CUES if startup else 120)
     if private_root is not None:
         save_capture(private_root, saved)
     return saved

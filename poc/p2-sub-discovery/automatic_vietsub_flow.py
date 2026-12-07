@@ -6,12 +6,13 @@ LEAN120 translator, cache and signed P4/G2 path, with no fallback on missing EN.
 """
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 import hashlib
 import json
 import os
 from pathlib import Path
 import re
+from time import monotonic
 from typing import Callable
 
 from matcher import Media, parse_release, preferred_media_release
@@ -46,6 +47,10 @@ class AutoResult:
     download_posts: int = 0
     embedded_state: str | None = None
     embedded_reason: str | None = None
+    # Per-invocation telemetry is not part of business-result identity.
+    embedded_new_en: int = field(default=0, compare=False)
+    embedded_capture_ms: int | None = field(default=None, compare=False)
+    embedded_translate_ms: int | None = field(default=None, compare=False)
 
 
 class AutomaticVietsubFlow:
@@ -300,6 +305,8 @@ class AutomaticVietsubFlow:
         catalog = DualSubtitleCatalog(self.cache_root, native=True)
         saved = catalog.read_embedded(media, fingerprint, selected,
                                       manual_embedded=manual_embedded)
+        prior_count = len(saved.cues) if saved is not None else 0
+        started = monotonic()
         try:
             saved = catalog.capture_embedded(
                 media, fingerprint, selected, self.torrent_embedded_en,
@@ -315,10 +322,14 @@ class AutomaticVietsubFlow:
                 raise
             if saved is None:
                 return AutoResult("REVIEW_REQUIRED", embedded_state="WAIT_CACHE",
-                                  embedded_reason=reason)
+                                  embedded_reason=reason,
+                                  embedded_capture_ms=round((monotonic()-started)*1000))
         else:
             reason = saved.range_reason or saved.state
             self.emit("AUTO_EMBEDDED_CAPTURE_REASON=" + reason)
+
+        capture_ms = round((monotonic()-started)*1000)
+        new_en = max(0, len(saved.cues)-prior_count)
 
         def deliver(aggregate):
             if aggregate is not None:
@@ -327,20 +338,25 @@ class AutomaticVietsubFlow:
                 except Exception:
                     self.emit("AUTO_EMBEDDED_P4_DEFERRED_CHECKPOINT_SAVED")
 
+        started = monotonic()
         try:
             aggregate = translate_segments(self.cache_root, saved, self.worker,
-                                           on_aggregate=deliver)
+                                           on_aggregate=deliver, fast_start=manual_embedded)
         except Lean120PreflightUnavailable:
             # AGY discovery already had an effect. Do not route into the
             # old pre-provider retry exception, which releases the claim.
             return AutoResult("REVIEW_REQUIRED", cue_count=len(saved.cues),
-                              embedded_state="P2_PREFLIGHT_PENDING", embedded_reason=reason)
+                              embedded_state="P2_PREFLIGHT_PENDING", embedded_reason=reason,
+                              embedded_new_en=new_en, embedded_capture_ms=capture_ms,
+                              embedded_translate_ms=round((monotonic()-started)*1000))
         deliver(aggregate)
         count = len(aggregate.ordinals) if aggregate is not None else 0
         state = ("INDEX_TRANSLATED" if aggregate is not None and aggregate.index_complete
                  else "PARTIAL" if count else "WAIT_CACHE")
         return AutoResult("REVIEW_REQUIRED", cue_count=len(saved.cues),
-                          translated_cues=count, embedded_state=state, embedded_reason=reason)
+                          translated_cues=count, embedded_state=state, embedded_reason=reason,
+                          embedded_new_en=new_en, embedded_capture_ms=capture_ms,
+                          embedded_translate_ms=round((monotonic()-started)*1000))
 
     def _selected_media_dual(self, media: Media, fingerprint: str,
                              local: object | None, *, selected=None,
