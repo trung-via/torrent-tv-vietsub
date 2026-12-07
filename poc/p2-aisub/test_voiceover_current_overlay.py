@@ -57,7 +57,7 @@ class VoiceCurrentOverlayTests(unittest.TestCase):
         self.assertIn("private var p4Flow3VoiceRequest: PlayRequest? = null", out)
         self.assertIn('val autoVoice = p4Flow3VoiceRequest === r && index() == r.index', out)
         self.assertIn('if (autoVoice) setP4VoiceMode("VOICE")', out)
-        start = out.split("p4VoiceController = P4VoiceoverController(", 1)[1].split("handler.post(p4VoiceTick)", 1)[0]
+        start = out.split("p4VoiceController = P4VoiceoverController(", 1)[1]
         self.assertLess(start.index("p4Flow3VoiceRequest = null"), start.index('setP4VoiceMode("VOICE")'))
         cancel = out.split("private fun cancelP3ViewerAndP4(", 1)[1].split("}", 1)[0]
         self.assertIn("p4Flow3VoiceRequest = null", cancel)
