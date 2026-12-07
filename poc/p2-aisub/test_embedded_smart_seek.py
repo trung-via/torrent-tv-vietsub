@@ -357,6 +357,54 @@ class EmbeddedSmartSeekTests(unittest.TestCase):
         with self.assertRaisesRegex(SmartSeekUnavailable,"CHECKPOINT_IDENTITY"):
             capture(other,prior=final)
 
+    def test_fast_start_offline_first_segment_and_legacy_membership(self):
+        from owner_embedded_smart_seek import (EmbeddedIndex, STARTUP_CUES,
+            prepare_segments, read_segments, translate_segments)
+        from automatic_lean120_worker import AutomaticLean120Worker
+        from test_automatic_lean120_worker import FakeAntigravity, PROFILE
+        points=tuple((i*2000,i*10,0) for i in range(130))
+        index=EmbeddedIndex("b"*64,10000,7,1000000,0,10000,"c"*64,points)
+        def snap(n):
+            return EmbeddedCapture(index,tuple((i,i*2000,i*2000+1000,
+                "Synthetic EN %d"%i) for i in range(n)),"SMART_SEEK_PARTIAL",n)
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp)
+            provider=FakeAntigravity()
+            worker=AutomaticLean120Worker(state_root=root/"p2",profile=PROFILE,
+                glossary={},runner=provider,first_window_cues=20)
+            first=snap(STARTUP_CUES)
+            save_capture(root,first)
+            self.assertEqual(prepare_segments(root,first,worker),())
+            early=translate_segments(root,first,worker,fast_start=True)
+            self.assertEqual(len(early.ordinals),8)
+            self.assertEqual(early.voice_runs,(tuple(range(8)),))
+            initial=read_segments(root,first,worker)[0]
+            final=snap(130)
+            save_capture(root,final)
+            done=translate_segments(root,final,worker,fast_start=True)
+            self.assertTrue(done.index_complete)
+            self.assertEqual([len(x) for x in provider.calls],[8,120,2])
+            self.assertEqual(read_segments(root,final,worker)[0],initial)
+            self.assertEqual(translate_segments(root,final,worker,fast_start=True),done)
+            self.assertEqual(len(provider.calls),3)
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp)
+            worker=AutomaticLean120Worker(state_root=root/"p2",profile=PROFILE,
+                glossary={},runner=FakeAntigravity(),first_window_cues=20)
+            first=snap(3)
+            save_capture(root,first)
+            self.assertEqual(len(prepare_segments(root,first,worker,fast_start=True)[0].ordinals),3)
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp)
+            worker=AutomaticLean120Worker(state_root=root/"p2",profile=PROFILE,
+                glossary={},runner=FakeAntigravity(),first_window_cues=20)
+            old=snap(20)
+            save_capture(root,old)
+            legacy=prepare_segments(root,old,worker)[0]
+            final=snap(130)
+            save_capture(root,final)
+            self.assertEqual(prepare_segments(root,final,worker,fast_start=True)[0],legacy)
+
     def test_segment_membership_survives_earlier_insert_and_provider_resume(self):
         from owner_embedded_smart_seek import (
             EmbeddedIndex, prepare_segments, read_segments, aggregate_segments,
