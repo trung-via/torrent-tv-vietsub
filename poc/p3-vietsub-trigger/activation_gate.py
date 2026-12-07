@@ -72,7 +72,7 @@ def evaluate_playback(event: PlaybackSelected) -> TriggerDecision:
         return TriggerDecision("HOLD", "MEDIA_IDENTITY_UNVERIFIED")
     if event.owner_auto_enabled is not True:
         return TriggerDecision("SKIP", "OWNER_AUTO_DISABLED")
-    if event.source_mode not in ("auto", "embedded"):
+    if event.source_mode not in ("auto", "embedded", "f3"):
         return TriggerDecision("HOLD", "SUBTITLE_CHOICE_UNKNOWN")
     if event.subtitle_choice not in ("ON", "REQUESTED", "OFF", "OTHER"):
         return TriggerDecision("HOLD", "SUBTITLE_CHOICE_UNKNOWN")
@@ -95,6 +95,7 @@ def evaluate_playback(event: PlaybackSelected) -> TriggerDecision:
     )
     fingerprint = sha256("\x00".join(parts).encode("utf-8")).hexdigest()
     return TriggerDecision("DISPATCH", "EMBEDDED_EN_DIRECT" if event.source_mode == "embedded"
+                           else "F3_EN_FIRST" if event.source_mode == "f3"
                            else "SEARCH_VI_FAST_THEN_EN", fingerprint)
 
 
