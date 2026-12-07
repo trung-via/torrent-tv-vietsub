@@ -1,9 +1,9 @@
 {
   "schema": "TTV-LAPTOP-HOSTOPS-OPERATION-V1",
-  "operation": "owner-embedded-live-readonly",
+  "operation": "agy-r1b-review",
   "category": "diagnostics",
   "risk": "ROUTINE",
-  "script_path": "hostops/laptop-ops/operations/owner-embedded-live-readonly.ps1",
-  "script_sha256": "b0dd61f0fc017fdea2cfe8236f4f3ce62f299eb859ab6a2ec1d44e594d5725af",
+  "script_path": "hostops/laptop-ops/operations/agy-r1b-review.ps1",
+  "script_sha256": "d3eefc1f503c3b098ace5c6bfed8dc56527cd28e5f01a0f16a34d381a7ab5949",
   "arguments": []
 }

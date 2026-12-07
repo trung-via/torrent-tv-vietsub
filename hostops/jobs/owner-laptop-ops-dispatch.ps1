@@ -1185,6 +1185,22 @@ for ($i=0; $i -lt $waitSeconds; $i++) {
             }
         }
     }
+    if ($receipt.operation -ceq 'agy-r1b-review') {
+        $f=Join-Path $outbox ('r1b-review-'+$nonce+'.json')
+        $item=Get-Item -LiteralPath $f -Force
+        if($item.Length -gt 8192 -or ($item.Attributes -band [IO.FileAttributes]::ReparsePoint)){throw 'R1B_REVIEW_RECEIPT_SIZE'}
+        $v=Get-Content -LiteralPath $f -Raw|ConvertFrom-Json -AsHashtable
+        if($v.schema -cne 'TTV-R1B-AGY-REVIEW-V1' -or $v.nonce -cne $nonce -or $v.reason -cnotmatch '^AGY_[A-Z_]{3,50}$'){throw 'R1B_REVIEW_SCHEMA'}
+        Write-Output ('R1B_AGY_STATUS='+$v.reason)
+        if($v.Contains('elapsed_ms') -and $v.elapsed_ms -is [ValueType] -and $v.elapsed_ms -ge 0 -and $v.elapsed_ms -le 300000){Write-Output ('R1B_AGY_MS='+$v.elapsed_ms)}
+        if($v.reason -ceq 'AGY_REVIEW_OK'){
+            foreach($key in @('diagnosis','unknowns','experiment','proposal1','proposal2','recommendation')){
+                $value=[string]$v.report[$key]
+                if($value -cnotmatch '^[ -~]{40,650}$' -or $value -match 'https?://|[A-Za-z]:\\|[a-fA-F0-9]{40,}|magnet:\?|[@]|(?:token|password|secret)\s*[:=]'){throw 'R1B_REPORT_INVALID'}
+                Write-Output ('R1B_AGY_'+$key.ToUpperInvariant()+'='+$value)
+            }
+        }
+    }
     Write-Output 'HOSTOPS_OWNER_OPS=SUCCESS_OWNER_PRIVATE_LOG'
     Write-Output ('HOSTOPS_OWNER_OPS_OPERATION=' + $receipt.operation)
     if (($movieIngress -and $movieMode -ceq 'play' -and $receipt.operation -ceq 'owner-agy-movie') -or $receipt.operation -cin @('owner-breeder-handoff-resume','owner-r05-handoff-delta-resume')) {
