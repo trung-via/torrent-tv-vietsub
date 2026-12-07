@@ -109,6 +109,49 @@ class OwnerSessionBridgeTests(unittest.TestCase):
         self.assertEqual(poll(200), 0)
         self.assertEqual(len(processor.calls), 3)
 
+    def test_manual_progress_retry_is_fast_but_unknown_effect_stays_blocked(self):
+        from automatic_vietsub_flow import AutoResult
+        from hashlib import sha256
+        coords={"server_id":"test-profile","torrent_hash":"a"*40,"file_index":1,
+                "source_mode":"embedded"}
+        fp=sha256("\x00".join(("test-profile","a"*40,"1")).encode()).hexdigest()
+        eid=enqueue_selected_media("Synthetic.mkv",owner_root=self.root,
+            source_fingerprint=fp,tv_session_id="b"*32,authorized_selection=coords)
+        class Processor:
+            calls=[]
+            def selected_media(self,name,**kw):
+                self.calls.append(kw)
+                if len(self.calls)==1:
+                    return AutoResult("REVIEW_REQUIRED",cue_count=8,embedded_state="PARTIAL",
+                        embedded_reason="SMART_SEEK_PARTIAL",embedded_new_en=8,
+                        embedded_capture_ms=120,embedded_translate_ms=300)
+                if len(self.calls)==2:
+                    return AutoResult("REVIEW_REQUIRED",cue_count=8,embedded_state="P2_PREFLIGHT_PENDING",
+                        embedded_new_en=0)
+                raise ValueError("AUTO_LEAN120_WINDOW_PLAN_UNCERTAIN")
+        processor=Processor()
+        folder=self.root/"inbox"
+        retry=folder/("preprovider-retry-"+eid+".json")
+        def poll(now):
+            with mock.patch("owner_session_bridge.time.time",return_value=now):
+                return poll_private_events(owner_root=self.root,processor=processor,
+                                           emit=self.lines.append)
+        with mock.patch("owner_session_bridge.owner_full_trace") as trace:
+            self.assertEqual(poll(100),1)
+        trace.assert_any_call("P2_EMBEDDED_STEP_TIMING",event_id=eid,
+            source_fingerprint=fp,tv_session_id="b"*32,capture_ms=120,
+            translate_ms=300,new_en=8,progress_retry=True)
+        self.assertEqual(json.loads(retry.read_text())["not_before_epoch"],102)
+        self.assertEqual(poll(101),0)
+        self.assertEqual(poll(102),1)
+        self.assertEqual(json.loads(retry.read_text())["not_before_epoch"],117)
+        self.assertEqual(poll(116),0)
+        self.assertEqual(poll(117),1)
+        self.assertTrue(processor.calls[1]["embedded_resume_only"])
+        self.assertTrue((folder/("event-"+eid+".blocked")).is_file())
+        self.assertTrue((folder/("claim-"+eid)).is_file())
+        self.assertEqual(poll(999),0)
+
     def test_signed_manual_embedded_tap_binds_current_mode_and_private_event(self):
         from dataclasses import replace
         from activation_gate import PlaybackSelected

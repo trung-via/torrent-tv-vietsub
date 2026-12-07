@@ -789,7 +789,8 @@ def prepare_segments(root, saved, worker, *, fast_start=False):
     """Freeze new ordinal groups BEFORE any translation; no provider here.
 
     Caller is the existing single Owner for this media. EN snapshots must be
-    durable first. Leave small tails pending until the index is captured.
+    durable first. Leave small continuation tails pending until the index
+    is captured; explicit manual startup can freeze up to eight available cues.
     """
     from automatic_lean120_worker import _commit_new, _json_bytes
     durable = load_capture(root, saved.index.source_fingerprint,

@@ -23,7 +23,7 @@ def integer(tag, n, width=4):
     return elem(tag, n.to_bytes(width, "big"))
 
 
-def fixture():
+def fixture(count=3):
     info = elem(0x1549A966, integer(0x2AD7B1, 1000000))
     track = elem(0xAE, integer(0xD7, 7) + integer(0x83, 17)
                  + elem(0x86, b"S_TEXT/UTF8") + elem(0x22B59C, b"eng"))
@@ -33,7 +33,7 @@ def fixture():
                                       + integer(0x53AC, at)))
     clusters = []
     times = []
-    for i in range(3):
+    for i in range(count):
         ct = i * 2000
         stamp = integer(0xE7, ct)
         block = elem(0xA1, b"\x87\x00\x00\x00" + ("Synthetic EN "+str(i)).encode())
@@ -356,6 +356,47 @@ class EmbeddedSmartSeekTests(unittest.TestCase):
                                 cache_fetch=lambda:cache,range_fetch=lambda lo,hi:blob[lo:hi+1])
         with self.assertRaisesRegex(SmartSeekUnavailable,"CHECKPOINT_IDENTITY"):
             capture(other,prior=final)
+
+    def test_selected_capture_startup_yields_at_eight_before_full_capture(self):
+        from owner_embedded_smart_seek import selected_capture, prepare_segments
+        from owner_selected_file_resolver import TorrServerSelectedFile
+        from owner_torrserver_readonly import OwnerLocalTorrServer
+        from matcher import Media
+        from automatic_lean120_worker import AutomaticLean120Worker
+        from test_automatic_lean120_worker import FakeAntigravity, PROFILE
+        from unittest.mock import patch
+        blob=fixture(24)
+        doc={"hash":H,"torrent_size":len(blob),"file_stats":[
+            {"id":1,"path":"Synthetic.mkv","length":len(blob)}]}
+        cache={"Hash":H,"PiecesLength":65536,"PiecesCount":1,
+               "Pieces":{"0":{"Id":0,"Completed":True}},"Torrent":doc}
+        cfg=OwnerLocalTorrServer("test-profile",8090)
+        media=Media("test-profile",H,1,"Synthetic.mkv")
+        selected=TorrServerSelectedFile(1,"Synthetic.mkv",len(blob))
+        def post(base,path,body,cap):return doc if path=="/torrents" else cache
+        def fetch(base,h,i,size,lo,hi):return blob[lo:hi+1]
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp)
+            with patch("owner_embedded_smart_seek._post",side_effect=post), \
+                 patch("owner_embedded_smart_seek._range",side_effect=fetch) as ranges:
+                first=selected_capture(cfg,media,selected,private_root=root,direct_ranges=True)
+                self.assertEqual(len(first.cues),8)
+                before=ranges.call_count
+                restored=selected_capture(cfg,media,selected,private_root=root,direct_ranges=True)
+                self.assertEqual(restored.cues,first.cues)
+                self.assertEqual(ranges.call_count,before)
+                worker=AutomaticLean120Worker(state_root=root/"p2",profile=PROFILE,
+                    glossary={},runner=FakeAntigravity(),first_window_cues=20)
+                prepare_segments(root,restored,worker,fast_start=True)
+                final=selected_capture(cfg,media,selected,private_root=root,direct_ranges=True)
+                self.assertEqual(len(final.cues),24)
+                self.assertEqual(final.cues[:8],first.cues)
+            with tempfile.TemporaryDirectory() as other:
+                with patch("owner_embedded_smart_seek._post",side_effect=post), \
+                     patch("owner_embedded_smart_seek._range",side_effect=fetch):
+                    legacy=selected_capture(cfg,media,selected,private_root=Path(other),direct_ranges=False)
+                self.assertEqual(len(legacy.cues),24)
+        print("FFV_OFFLINE_WORK_UNITS baseline=24 startup=8 reduction=66.7%")
 
     def test_fast_start_offline_first_segment_and_legacy_membership(self):
         from owner_embedded_smart_seek import (EmbeddedIndex, STARTUP_CUES,
