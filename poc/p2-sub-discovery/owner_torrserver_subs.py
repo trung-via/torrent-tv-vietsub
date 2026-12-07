@@ -6,7 +6,7 @@ Only a separately verified TV/media selection may call list_for_media().
 """
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 import hashlib
 import json
 import re
@@ -61,6 +61,7 @@ class SidecarInventory:
     media: Media
     vi: SidecarTrack | None = None
     en: SidecarTrack | None = None
+    en_state: str = field(default="UNKNOWN", compare=False)
 
 
 class OwnerTorrServerSubtitleReader:
@@ -110,6 +111,7 @@ class OwnerTorrServerSubtitleReader:
         if not isinstance(rows, list) or len(rows) > 64:
             raise TorrServerSubsUnavailable("TS_SUBS_LIST_INVALID")
         chosen: dict[str, list[SidecarTrack]] = {"vi": [], "en": []}
+        unknown_en = False
         for row in rows:
             if not isinstance(row, dict) or type(row.get("index")) is not int:
                 raise TorrServerSubsUnavailable("TS_SUBS_LIST_INVALID")
@@ -118,10 +120,15 @@ class OwnerTorrServerSubtitleReader:
             language = self._language(row)
             if language in chosen:
                 chosen[language].append(SidecarTrack(row["index"], language))
+            else:
+                # Unlabelled/unsupported companion files are not proof of no EN.
+                unknown_en = True
         return SidecarInventory(
             media=media,
             vi=chosen["vi"][0] if len(chosen["vi"]) == 1 else None,
             en=chosen["en"][0] if len(chosen["en"]) == 1 else None,
+            en_state=("PRESENT" if chosen["en"] else
+                      "UNKNOWN" if unknown_en else "ABSENT"),
         )
 
     def download(self, inventory: SidecarInventory,
