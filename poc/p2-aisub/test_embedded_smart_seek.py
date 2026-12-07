@@ -67,6 +67,30 @@ class EmbeddedSmartSeekTests(unittest.TestCase):
         with self.assertRaisesRegex(SmartSeekUnavailable,"EN_TRACK_AMBIGUOUS"):
             _track(track(7,b"English")+track(8,b"English"))
 
+    def test_f3_en_inventory_distinguishes_absent_from_unusable(self):
+        import json
+        from owner_torrserver_ffp_tracks import _embedded_track_state, _vi_embedded_track_state
+        video = {"codec_type": "video"}
+        audio = {"codec_type": "audio"}
+        def sub(lang, codec="subrip"):
+            return {"codec_type": "subtitle", "codec_name": codec, "tags": {"language": lang}}
+        def raw(*streams):
+            return json.dumps({"streams": streams}).encode()
+        def en(*streams):
+            return _embedded_track_state(raw(*streams), english=True)
+        self.assertEqual(en(video, audio), "ABSENT")
+        self.assertEqual(en(video, sub("vie"), sub("fra")), "ABSENT")
+        self.assertEqual(en(video, sub("eng", "hdmv_pgs_subtitle")), "PRESENT")
+        self.assertEqual(en(video, sub("en-US"), sub("eng")), "PRESENT")
+        self.assertEqual(en(video, sub("und")), "UNKNOWN")
+        self.assertEqual(en(video, {"codec_type": "subtitle"}), "UNKNOWN")
+        self.assertEqual(en(audio), "UNKNOWN")
+        self.assertEqual(_embedded_track_state(b"bad", english=True), "UNKNOWN")
+        # Preserve the old VI inventory policy.
+        self.assertEqual(_vi_embedded_track_state(raw(video, sub("eng"))), "ABSENT")
+        self.assertEqual(_vi_embedded_track_state(raw(video, sub("vie"))), "PRESENT")
+        self.assertEqual(_vi_embedded_track_state(raw(video, sub("und"))), "UNKNOWN")
+
     def test_range_transport_classification(self):
         from unittest.mock import patch
         from urllib.error import HTTPError, URLError
