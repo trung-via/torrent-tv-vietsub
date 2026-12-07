@@ -297,7 +297,7 @@ def _authorized_selection(value: object, fingerprint: str | None,
     fields = {"server_id", "torrent_hash", "file_index"}
     if not isinstance(value, dict) or set(value) not in (fields, fields | {"source_mode"}):
         raise ValueError("OWNER_BRIDGE_BACKGROUND_SELECTION_INVALID")
-    if "source_mode" in value and value["source_mode"] != "embedded":
+    if "source_mode" in value and value["source_mode"] not in ("embedded", "f3"):
         raise ValueError("OWNER_BRIDGE_BACKGROUND_SELECTION_INVALID")
     server, torrent, index = (value["server_id"], value["torrent_hash"],
                               value["file_index"])
@@ -310,8 +310,8 @@ def _authorized_selection(value: object, fingerprint: str | None,
                            .encode("utf-8")).hexdigest() != fingerprint):
         raise ValueError("OWNER_BRIDGE_BACKGROUND_SELECTION_INVALID")
     result = {"server_id": server, "torrent_hash": torrent, "file_index": index}
-    if value.get("source_mode") == "embedded":
-        result["source_mode"] = "embedded"
+    if value.get("source_mode") in ("embedded", "f3"):
+        result["source_mode"] = value["source_mode"]
     return result
 
 
