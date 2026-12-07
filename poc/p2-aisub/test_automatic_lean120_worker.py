@@ -97,6 +97,29 @@ class AutoLean120WorkerTests(unittest.TestCase):
     def folders(self):
         return list(self.root.iterdir())
 
+    def test_multilingual_prompt_identity_and_resume(self):
+        seen = []
+        def provider(cmd, **kwargs):
+            prompt = json.loads(kwargs["input"].strip())["message"]["content"]
+            seen.append(prompt.split("\n",1)[0])
+            return self.provider(cmd, **kwargs)
+        worker = self.worker(runner=provider)
+        base = handoff(1)
+        en_key = worker.job_fingerprint(base)
+        for lang, name in (("ja","Japanese"), ("ko","Korean"), ("th","Thai"),
+                           ("zh","Chinese"), ("zh-Hans","Simplified Chinese"),
+                           ("zh-Hant","Traditional Chinese")):
+            source = AssumedEnglishSubtitle.from_supplied(
+                media_key=base.media_key, fmt=base.fmt, source_bytes=base.source_bytes,
+                source_language=lang)
+            self.assertNotEqual(worker.job_fingerprint(source),en_key)
+            self.assertTrue(worker.run(source).complete)
+            self.assertIn("Translate the " + name + " subtitle",seen[-1])
+            calls=len(seen)
+            self.assertTrue(worker.run(source).complete)
+            self.assertEqual(len(seen),calls)
+        self.assertEqual(worker.job_fingerprint(base),en_key)
+
     def test_first_50_then_120_cumulative_and_reopen_without_duplicate_model(self):
         source = handoff(245)
         worker = self.worker(first_window_cues=50)

@@ -30,10 +30,11 @@ class AssumedEnglishSubtitle:
     cue_count: int
     source_bytes: bytes
     source_status: str = "ASSUMED_MATCHED_EN_TIMED_TEXT"
+    source_language: str = "en"
 
     @classmethod
     def from_supplied(cls, *, media_key: str, fmt: str,
-                      source_bytes: bytes) -> "AssumedEnglishSubtitle":
+                      source_bytes: bytes, source_language: str = "en") -> "AssumedEnglishSubtitle":
         """The caller, not this module, asserts a correct EN subtitle match.
 
         This checks UTF-8, timing/IDs and opaque film key only. It cannot
@@ -46,10 +47,14 @@ class AssumedEnglishSubtitle:
         if (not isinstance(source_bytes, bytes) or
                 not 0 < len(source_bytes) <= MAX_SOURCE_BYTES):
             raise ValueError("ASSUMED_SOURCE_BYTES_INVALID")
+        if source_language not in ("en", "ja", "ko", "th", "zh", "zh-Hans", "zh-Hant"):
+            raise ValueError("ASSUMED_SOURCE_LANGUAGE_INVALID")
         cues = parse_cues(source_bytes, fmt)
         return cls(
             media_key, fmt, hashlib.sha256(source_bytes).hexdigest(),
-            len(cues), bytes(source_bytes)
+            len(cues), bytes(source_bytes),
+            "ASSUMED_MATCHED_EN_TIMED_TEXT" if source_language == "en" else "ASSUMED_MATCHED_TIMED_TEXT",
+            source_language
         )
 
 
@@ -65,7 +70,7 @@ def translate_supplied_to_feed(
     """
     if not isinstance(handoff, AssumedEnglishSubtitle) or handoff.source_status != (
         "ASSUMED_MATCHED_EN_TIMED_TEXT"
-    ):
+    ) or handoff.source_language != "en":
         raise ValueError("ASSUMED_SOURCE_HANDOFF_REQUIRED")
     expected = AssumedEnglishSubtitle.from_supplied(
         media_key=handoff.media_key, fmt=handoff.fmt,

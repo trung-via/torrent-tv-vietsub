@@ -23,10 +23,10 @@ def integer(tag, n, width=4):
     return elem(tag, n.to_bytes(width, "big"))
 
 
-def fixture(count=3):
+def fixture(count=3, language=b"eng"):
     info = elem(0x1549A966, integer(0x2AD7B1, 1000000))
     track = elem(0xAE, integer(0xD7, 7) + integer(0x83, 17)
-                 + elem(0x86, b"S_TEXT/UTF8") + elem(0x22B59C, b"eng"))
+                 + elem(0x86, b"S_TEXT/UTF8") + elem(0x22B59C, language))
     tracks = elem(0x1654AE6B, track)
     def seek(at):
         return elem(0x114D9B74, elem(0x4DBB, elem(0x53AB, bytes.fromhex("1c53bb6b"))
@@ -53,6 +53,49 @@ def fixture(count=3):
 
 
 class EmbeddedSmartSeekTests(unittest.TestCase):
+    def test_multilingual_selection_and_legacy_en_only(self):
+        from owner_embedded_smart_seek import _select_track, _track
+        def track(n, lang, kind=17, original=0):
+            return elem(0xAE, integer(0xD7,n) + integer(0x83,kind)
+                        + elem(0x86,b"S_TEXT/UTF8") + elem(0x22B59D,lang)
+                        + integer(0x55AE,original))
+        for raw, canonical in ((b"jpn","ja"), (b"ko-KR","ko"), (b"tha","th"),
+                               (b"chi","zh"), (b"zh-Hans","zh-Hans"),
+                               (b"zh-TW","zh-Hant")):
+            with self.subTest(raw=raw):
+                self.assertEqual(_select_track(track(7,raw), multilingual=True),(7,canonical))
+                self.assertEqual(_select_track(track(7,raw)+track(8,b"eng"), multilingual=True),(8,"en"))
+                with self.assertRaisesRegex(SmartSeekUnavailable,"EN_TEXT_TRACK_NOT_FOUND"):
+                    _track(track(7,raw))
+        self.assertEqual(_select_track(track(7,b"jpn")+track(8,b"kor")+
+                         track(9,b"kor",kind=2,original=1), multilingual=True),(8,"ko"))
+        with self.assertRaisesRegex(SmartSeekUnavailable,"SOURCE_LANGUAGE_UNKNOWN"):
+            _select_track(track(7,b"und")+track(8,b"jpn"),multilingual=True)
+
+    def test_multilingual_capture_checkpoint_isolated_and_segment_language(self):
+        from owner_embedded_smart_seek import load_manual_capture, _segment_handoff
+        blob=fixture(language=b"jpn")
+        cache={"Hash":H,"PiecesLength":65536,"PiecesCount":1,"Pieces":{}}
+        def rd(fp):
+            return WarmRangeReader(size=len(blob),torrent_hash=H,source_fingerprint=fp,
+                cache_fetch=lambda:cache,range_fetch=lambda lo,hi:blob[lo:hi+1],direct_ranges=True)
+        first=capture(rd("b"*64),max_new=1,multilingual=True)
+        self.assertEqual(first.index.source_language,"ja")
+        self.assertNotEqual(first.index.source_fingerprint,"b"*64)
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp)
+            save_capture(root,first)
+            self.assertIsNone(load_capture(root,"b"*64,len(blob)))
+            prior=load_manual_capture(root,"b"*64,len(blob))
+            self.assertEqual(prior.index,first.index)
+            final=capture(rd(prior.index.source_fingerprint),prior=prior,multilingual=True)
+            save_capture(root,final)
+            self.assertEqual(len(final.cues),3)
+            found={n:(a,b,text) for n,a,b,text in final.cues}
+            handoff=_segment_handoff(final.index,found,(0,))
+            self.assertEqual(handoff.source_language,"ja")
+            self.assertEqual(load_manual_capture(root,"b"*64,len(blob)).cues,final.cues)
+
     def test_regular_en_beats_named_sdh_even_if_sdh_default(self):
         from owner_embedded_smart_seek import _track
         def track(n, name, default=1, hearing=0, lang=b"eng"):
@@ -663,7 +706,7 @@ class EmbeddedSmartSeekTests(unittest.TestCase):
                 self.assertEqual(catalog.capture_embedded(media, fp, selected, reader,
                     manual_embedded=True), saved)
                 step.assert_called_with(media, selected=selected, private_root=root,
-                                        direct_ranges=True)
+                                        direct_ranges=True, multilingual=True)
                 proof.assert_not_called()
                 with self.assertRaisesRegex(SubtitleApiError, "SELECTION_INVALID"):
                     catalog.read_embedded(media, fp, TorrServerSelectedFile(2, "Synthetic.mkv", 1000),
