@@ -327,6 +327,32 @@ class EmbeddedSmartSeekTests(unittest.TestCase):
         with self.assertRaisesRegex(SmartSeekUnavailable,"MEDIA_CHANGED"):
             selected_file_layout(doc,H,1,"a.mkv",100)
 
+    def test_avd14_missing_inventory_is_only_deferred_in_direct_capture(self):
+        row = {"id": 1, "path": "Synthetic.mkv", "length": 100}
+        for doc in ({"hash": H, "torrent_size": 100},
+                    {"hash": H, "torrent_size": 100, "file_stats": []},
+                    {"hash": H, "torrent_size": 0, "file_stats": [row]},
+                    {"hash": H, "file_stats": [row]}):
+            with self.assertRaisesRegex(SmartSeekUnavailable, "PIECE_MAPPING_UNVERIFIED"):
+                selected_file_layout(doc, H, 1, "Synthetic.mkv", 100)
+            with self.assertRaisesRegex(SmartSeekUnavailable, "METADATA_UNAVAILABLE"):
+                selected_file_layout(doc, H, 1, "Synthetic.mkv", 100, defer_missing=True)
+        for doc in ({"hash": H, "torrent_size": 99, "file_stats": []},
+                    {"hash": H, "torrent_size": "100", "file_stats": []},
+                    {"hash": H, "torrent_size": 100, "file_stats": {}},
+                    {"hash": H, "torrent_size": 100, "file_stats": [row, row]}):
+            with self.assertRaisesRegex(SmartSeekUnavailable, "PIECE_MAPPING_UNVERIFIED"):
+                selected_file_layout(doc, H, 1, "Synthetic.mkv", 100, defer_missing=True)
+        with self.assertRaisesRegex(SmartSeekUnavailable, "MEDIA_CHANGED"):
+            selected_file_layout({"hash": H, "file_stats": [row]}, H, 1,
+                                 "Other.mkv", 100, defer_missing=True)
+        with self.assertRaisesRegex(SmartSeekUnavailable, "MEDIA_CHANGED"):
+            selected_file_layout({"hash": "c"*40, "file_stats": []}, H, 1,
+                                 "Synthetic.mkv", 100, defer_missing=True)
+        self.assertEqual(selected_file_layout({"hash": H, "torrent_size": 100,
+                         "file_stats": [row]}, H, 1, "Synthetic.mkv", 100,
+                         defer_missing=True), 100)
+
     def test_multifile_warm_union_and_internal_read_ahead(self):
         from owner_embedded_smart_seek import STREAM_BUFFER
         p = 65536
@@ -459,6 +485,12 @@ class EmbeddedSmartSeekTests(unittest.TestCase):
                 first=selected_capture(cfg,media,selected,private_root=root,direct_ranges=True)
                 self.assertEqual(len(first.cues),8)
                 before=ranges.call_count
+                native_files=doc["file_stats"]
+                doc["file_stats"]=[]
+                with self.assertRaisesRegex(SmartSeekUnavailable,"METADATA_UNAVAILABLE"):
+                    selected_capture(cfg,media,selected,private_root=root,direct_ranges=True)
+                self.assertEqual(ranges.call_count,before)
+                doc["file_stats"]=native_files
                 restored=selected_capture(cfg,media,selected,private_root=root,direct_ranges=True)
                 self.assertEqual(restored.cues,first.cues)
                 self.assertEqual(ranges.call_count,before)
