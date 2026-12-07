@@ -553,7 +553,7 @@ Write-Output 'HOSTOPS_OWNER_OPS=OWNER_TASK_TRIGGERED'
 # observations and rollback. The former 200 s bound expired during recovery
 # and mislabeled the completed Owner-side operation as an unknown effect.
 # Diagnostic jobs retain the short bound; no retry is issued on expiry.
-$waitSeconds = if ($manifest.script_path -ceq 'hostops/laptop-ops/operations/owner-ef-r04c-live.ps1' -and $manifest.script_sha256 -ceq '54c1d35d0517e0fb9fa75eb62b44d42ffabea1472133fc745995e92a5927a875') { 750 } elseif ($manifest.script_path -ceq 'hostops/laptop-ops/operations/bt09d-asr-crosscheck.ps1') { 1500 } elseif ($manifest.script_path -ceq 'hostops/laptop-ops/operations/bt09-movie-audio-qa.ps1') { 1500 } elseif ($manifest.script_path -ceq 'hostops/laptop-ops/operations/tr-ttv-06-student-v3.ps1') { 1200 } elseif ($manifest.script_path -ceq 'hostops/laptop-ops/operations/owner-breeder-checkpoint-readonly.ps1' -and $manifest.script_sha256 -ceq '9700f4cf5b2f61492b0f81f90ddfa45ffc05dfa3650e3d4575f570ca49588d17') { 450 } elseif ($manifest.category -ceq 'owner-maintenance') { 600 } else { 200 }
+$waitSeconds = if ($manifest.script_path -ceq 'hostops/laptop-ops/operations/agy-r1b-fixture.ps1' -and $manifest.script_sha256 -ceq '3dbfac8bbf3b85423839d5b008fc1093f308129c9a4d971c58d49a5b6d2bd071') { 1050 } elseif ($manifest.script_path -ceq 'hostops/laptop-ops/operations/owner-ef-r04c-live.ps1' -and $manifest.script_sha256 -ceq '54c1d35d0517e0fb9fa75eb62b44d42ffabea1472133fc745995e92a5927a875') { 750 } elseif ($manifest.script_path -ceq 'hostops/laptop-ops/operations/bt09d-asr-crosscheck.ps1') { 1500 } elseif ($manifest.script_path -ceq 'hostops/laptop-ops/operations/bt09-movie-audio-qa.ps1') { 1500 } elseif ($manifest.script_path -ceq 'hostops/laptop-ops/operations/tr-ttv-06-student-v3.ps1') { 1200 } elseif ($manifest.script_path -ceq 'hostops/laptop-ops/operations/owner-breeder-checkpoint-readonly.ps1' -and $manifest.script_sha256 -ceq '9700f4cf5b2f61492b0f81f90ddfa45ffc05dfa3650e3d4575f570ca49588d17') { 450 } elseif ($manifest.category -ceq 'owner-maintenance') { 600 } else { 200 }
 for ($i=0; $i -lt $waitSeconds; $i++) {
     Start-Sleep -Seconds 1
     if (-not (Test-Path -LiteralPath $receiptFile -PathType Leaf)) { continue }
@@ -1198,6 +1198,30 @@ for ($i=0; $i -lt $waitSeconds; $i++) {
                 $value=[string]$v.report[$key]
                 if($value -cnotmatch '^[ -~]{40,650}$' -or $value -match 'https?://|[A-Za-z]:\\|[a-fA-F0-9]{40,}|magnet:\?|[@]|(?:token|password|secret)\s*[:=]'){throw 'R1B_REPORT_INVALID'}
                 Write-Output ('R1B_AGY_'+$key.ToUpperInvariant()+'='+$value)
+            }
+        }
+    }
+    if ($receipt.operation -ceq 'agy-r1b-fixture') {
+        $f=Join-Path $outbox ('r1b-fixture-'+$nonce+'.json')
+        $item=Get-Item -LiteralPath $f -Force
+        if($item.Length -gt 16384 -or ($item.Attributes -band [IO.FileAttributes]::ReparsePoint)){throw 'R1B_FIXTURE_RECEIPT_SIZE'}
+        $v=Get-Content -LiteralPath $f -Raw|ConvertFrom-Json -AsHashtable
+        if($v.schema -cne 'TTV-R1B-FIXTURE-V1' -or $v.nonce -cne $nonce -or $v.status -cnotmatch '^BENCH_[A-Z_]{3,40}$' -or $v.rows.Count -gt 4 -or $v.review_status -cnotmatch '^[A-Z_]{2,40}$' -or $v.error -cnotmatch '^[A-Z_]{2,80}$'){throw 'R1B_FIXTURE_SCHEMA'}
+        Write-Output ('R1B_FIXTURE_STATUS='+$v.status)
+        Write-Output ('R1B_FIXTURE_ERROR='+$v.error)
+        foreach($row in $v.rows){
+            if($row.case -cnotmatch '^[ABCD]$' -or $row.status -cnotmatch '^[A-Z_]{2,40}$'){throw 'R1B_ROW_INVALID'}
+            foreach($key in @('wall_ms','wait_ms','tool_ms','first_ms','tail_ms','calls','eval_calls','output_bytes')){
+                if($row[$key] -isnot [ValueType] -or $row[$key] -lt -1 -or $row[$key] -gt 16777216){throw 'R1B_VALUE_INVALID'}
+            }
+            Write-Output ('R1B_FIXTURE_ROW='+($row|ConvertTo-Json -Compress))
+        }
+        Write-Output ('R1B_FIXTURE_REVIEW_STATUS='+$v.review_status)
+        if($v.review_status -ceq 'PASS'){
+            foreach($key in @('finding','recommendation','limitation')){
+                $value=[string]$v.review[$key]
+                if($value -cnotmatch '^[ -~]{30,550}$' -or $value -match 'https?://|[A-Za-z]:\\|[a-fA-F0-9]{40,}|[@]'){throw 'R1B_FIXTURE_REVIEW_INVALID'}
+                Write-Output ('R1B_FIXTURE_'+$key.ToUpperInvariant()+'='+$value)
             }
         }
     }
