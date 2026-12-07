@@ -12,7 +12,7 @@ class NoRedirect(HTTPRedirectHandler):
     def redirect_request(self,*args): return None
 root=pathlib.Path(os.environ["LOCALAPPDATA"])/"TorrentTVVietsub"
 owner=root/"OwnerBridge"
-out=dict(scope="UNVERIFIED",event="NONE",retry="NONE",mode="NONE",p4="NONE",layout="UNVERIFIED",cache="UNVERIFIED",header="UNKNOWN",tail="UNKNOWN",en=-1,index=-1,segments=-1,vi_committed=-1,pieces=-1,complete=-1,claims=0,dispatches=0,search_markers=0,reason="NONE",event_steps=0,event_en=-1,event_vi=-1,pid_p4_activate=0,pid_p4_200=0,pid_p4_204=0,en_near=-1,vi_near=-1,index_near=-1,en_end_ms=-1,vi_end_ms=-1,voice_near=-1,voice_end_ms=-1,voice_a_ready=-1,voice_b_ready=-1,voice_a_near=-1,voice_b_near=-1,voice_a_bad=-1,voice_b_bad=-1,voice_a_end_ms=-1,voice_b_end_ms=-1,voice_a_missing_ms=-1,voice_b_missing_ms=-1,pid_voice_fail=0,pid_voice_partial=0,pid_voice_yield=0,pid_voice_register_fail=0,trace_read_ok=0,block_reason="NONE",pid_voice_manifest=0,pid_voice_wav=0,pid_voice_source_hold=0,pid_voice_verify_hold=0,key_read="UNVERIFIED",block_type="UNKNOWN",block_site="UNKNOWN",block_line=-1,voice_a_sample=0,voice_b_sample=0,voice_a_build_ms=0,voice_b_build_ms=0,voice_a_audio_ms=0,voice_b_audio_ms=0,voice_a_inflight=0,voice_b_inflight=0,voice_a_prefix_ms=-1,voice_b_prefix_ms=-1,history_claims=0,voice_b_total=-1,voice_b_verified=-1,voice_b_60_ready=-1,voice_b_60_total=-1,voice_b_120_ready=-1,voice_b_120_total=-1,new_wav_count=0,new_wav_build_ms=0,new_wav_audio_ms=0,cunk_new_wav_count=0,cunk_new_wav_build_ms=0,cunk_new_wav_audio_ms=0,bench_candidates=0,bench_age_ms=-1,bench_en_ms=-1,bench_first_segment_ms=-1,bench_vi_ms=-1,bench_wav_ms=-1,bench_wav_start_ms=-1,bench_prior_en=0,bench_prior_vi=0,bench_prior_wav=0,bench_first_wav_build_ms=-1,bench_first_wav_duration_ms=-1,bench_event_new=0,bench_voice_a=0,bench_voice_b=0,bench_exact_new_count=0,bench_exact_build_ms=0,bench_exact_audio_ms=0,bench_tv_overlay_ms=-1,bench_tv_audio_marks=0,bench_tv_log_read=0,ffv_step_count=0,ffv_first_capture_ms=-1,ffv_first_translate_ms=-1,ffv_first_new_en=-1,ffv_progress_retry=0,ffv_first_en_count=-1,ffv_first_segment_count=-1,ffv_capture_sum_ms=0,ffv_translate_sum_ms=0,f3_capture2_ms=-1,f3_capture2_count=-1,f3_en128_ms=-1,f3_segment2_ms=-1,f3_segment2_count=-1,f3_vi2_first_ms=-1,f3_vi2_last_ms=-1,f3_vi2_batches=-1,f3_step2_capture_ms=-1,f3_step2_translate_ms=-1,f3_step2_new_en=-1,f3_step3_capture_ms=-1,f3_step3_translate_ms=-1,f3_step3_new_en=-1)
+out=dict(scope="UNVERIFIED",event="NONE",retry="NONE",mode="NONE",p4="NONE",layout="UNVERIFIED",cache="UNVERIFIED",header="UNKNOWN",tail="UNKNOWN",en=-1,index=-1,segments=-1,vi_committed=-1,pieces=-1,complete=-1,claims=0,dispatches=0,search_markers=0,reason="NONE",event_steps=0,event_en=-1,event_vi=-1,pid_p4_activate=0,pid_p4_200=0,pid_p4_204=0,en_near=-1,vi_near=-1,index_near=-1,en_end_ms=-1,vi_end_ms=-1,voice_near=-1,voice_end_ms=-1,voice_a_ready=-1,voice_b_ready=-1,voice_a_near=-1,voice_b_near=-1,voice_a_bad=-1,voice_b_bad=-1,voice_a_end_ms=-1,voice_b_end_ms=-1,voice_a_missing_ms=-1,voice_b_missing_ms=-1,pid_voice_fail=0,pid_voice_partial=0,pid_voice_yield=0,pid_voice_register_fail=0,trace_read_ok=0,block_reason="NONE",pid_voice_manifest=0,pid_voice_wav=0,pid_voice_source_hold=0,pid_voice_verify_hold=0,key_read="UNVERIFIED",block_type="UNKNOWN",block_site="UNKNOWN",block_line=-1,layout_fields=-1,layout_total=-1,layout_fallback=-1,layout_match=-1,voice_a_sample=0,voice_b_sample=0,voice_a_build_ms=0,voice_b_build_ms=0,voice_a_audio_ms=0,voice_b_audio_ms=0,voice_a_inflight=0,voice_b_inflight=0,voice_a_prefix_ms=-1,voice_b_prefix_ms=-1,history_claims=0,voice_b_total=-1,voice_b_verified=-1,voice_b_60_ready=-1,voice_b_60_total=-1,voice_b_120_ready=-1,voice_b_120_total=-1,new_wav_count=0,new_wav_build_ms=0,new_wav_audio_ms=0,cunk_new_wav_count=0,cunk_new_wav_build_ms=0,cunk_new_wav_audio_ms=0,bench_candidates=0,bench_age_ms=-1,bench_en_ms=-1,bench_first_segment_ms=-1,bench_vi_ms=-1,bench_wav_ms=-1,bench_wav_start_ms=-1,bench_prior_en=0,bench_prior_vi=0,bench_prior_wav=0,bench_first_wav_build_ms=-1,bench_first_wav_duration_ms=-1,bench_event_new=0,bench_voice_a=0,bench_voice_b=0,bench_exact_new_count=0,bench_exact_build_ms=0,bench_exact_audio_ms=0,bench_tv_overlay_ms=-1,bench_tv_audio_marks=0,bench_tv_log_read=0,ffv_step_count=0,ffv_first_capture_ms=-1,ffv_first_translate_ms=-1,ffv_first_new_en=-1,ffv_progress_retry=0,ffv_first_en_count=-1,ffv_first_segment_count=-1,ffv_capture_sum_ms=0,ffv_translate_sum_ms=0,f3_capture2_ms=-1,f3_capture2_count=-1,f3_en128_ms=-1,f3_segment2_ms=-1,f3_segment2_count=-1,f3_vi2_first_ms=-1,f3_vi2_last_ms=-1,f3_vi2_batches=-1,f3_step2_capture_ms=-1,f3_step2_translate_ms=-1,f3_step2_new_en=-1,f3_step3_capture_ms=-1,f3_step3_translate_ms=-1,f3_step3_new_en=-1)
 def read(p,cap):
     if p.is_symlink() or not p.is_file() or not 0<p.stat().st_size<=cap:raise ValueError("READ")
     return json.loads(p.read_bytes())
@@ -200,6 +200,28 @@ def main():
             c=read(max(captures,key=lambda x:x.name),16777216);pl=c["payload"]
             digest=hashlib.sha256(json.dumps(pl,sort_keys=True,ensure_ascii=False,separators=(",",":")).encode("utf-8")).hexdigest()
             if digest!=c["sha256"] or pl["schema"]!="TTV-EMBEDDED-EN-CAPTURE-V1" or pl["index"]["source_fingerprint"]!=fp:raise ValueError("CAPTURE")
+            # AVD14: inspect only current exact-torrent metadata (no range or cache fetch).
+            try:
+                policy=read(owner/"p3-p4-policy.json",32768)
+                port=policy.get("torrserver_port")
+                size=pl["index"]["file_size"]
+                if policy.get("profile_id")==a["server_id"] and type(port) is int and 1024<=port<=65535 and type(size) is int and size>0:
+                    doc=request("http://127.0.0.1:"+str(port),"/torrents",{"action":"get","hash":th},2097152)
+                    if isinstance(doc,dict) and doc.get("hash")==th:
+                        fs=doc.get("file_stats");total=doc.get("torrent_size")
+                        out["layout_fields"]=1 if fs is None else 2 if isinstance(fs,list) and not fs else 3 if isinstance(fs,list) and len(fs)<=4096 else 5 if isinstance(fs,list) else 4
+                        out["layout_total"]=1 if total is None else 2 if type(total) is int and total==0 else 3 if type(total) is int and 0<total<size else 4 if type(total) is int and total>=size else 5
+                        fallback=None
+                        raw=doc.get("data")
+                        if isinstance(raw,str) and len(raw)<=524288:
+                            try:fallback=json.loads(raw)["TorrServer"]["Files"]
+                            except (ValueError,TypeError,KeyError):pass
+                        out["layout_fallback"]=int(isinstance(fallback,list) and 0<len(fallback)<=4096)
+                        inv=fs if out["layout_fields"]==3 else fallback
+                        if isinstance(inv,list) and 0<len(inv)<=4096:
+                            rows=[f for f in inv if isinstance(f,dict) and type(f.get("id")) is int and f["id"]==idx]
+                            out["layout_match"]=int(len(rows)==1 and rows[0].get("length")==size and isinstance(rows[0].get("path"),str) and rows[0]["path"].rsplit("/",1)[-1]==e.get("selected_video_filename"))
+            except Exception:pass
             out["en"]=len(pl["cues"]);out["index"]=len(pl["index"]["points"])
             first=min(captures,key=lambda x:x.stat().st_mtime)
             firstdoc=read(first,16777216)
