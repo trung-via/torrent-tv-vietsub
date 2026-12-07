@@ -1,9 +1,9 @@
 {
   "schema": "TTV-LAPTOP-HOSTOPS-OPERATION-V1",
-  "operation": "agy-r1b-fixture",
+  "operation": "owner-embedded-live-readonly",
   "category": "diagnostics",
   "risk": "ROUTINE",
-  "script_path": "hostops/laptop-ops/operations/agy-r1b-fixture.ps1",
-  "script_sha256": "67e8974862a92b14f3922779e23eb614d460cf95d8fd37a8bf0b8fb8c73ab753",
+  "script_path": "hostops/laptop-ops/operations/owner-embedded-live-readonly.ps1",
+  "script_sha256": "849feed7cfbb9d22a846a3be26bbeaa0e6a0ed8e2d9a4049416afc4b061986be",
   "arguments": []
 }
