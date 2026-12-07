@@ -8,7 +8,7 @@ from __future__ import annotations
 
 from concurrent.futures import ThreadPoolExecutor
 from threading import Lock
-from time import monotonic
+from time import monotonic, time_ns
 from typing import Callable
 
 from voiceover_revision import TranslationRevision, plan_voiceover
@@ -27,7 +27,7 @@ class DualSubtitleVoiceConsumer:
         voice_id: str = DEFAULT_VOICE_CACHE_ID,
         max_waiting_films: int = 4,
         require_request: bool = False,
-        status: Callable[[str], object] | None = None,
+        status: Callable[..., object] | None = None,
     ) -> None:
         if not callable(subtitle_sink) or (voice_sink is not None and not callable(voice_sink)):
             raise ValueError("VOICEOVER_SINK_INVALID")
@@ -51,10 +51,10 @@ class DualSubtitleVoiceConsumer:
         self._closed = False
         self._executor: ThreadPoolExecutor | None = None
 
-    def _note(self, code: str) -> None:
+    def _note(self, code: str, **context: object) -> None:
         if self.status is not None:
             try:
-                self.status(code)
+                self.status(code, **context)
             except Exception:
                 pass
 
@@ -116,6 +116,9 @@ class DualSubtitleVoiceConsumer:
             self._requested[key] = (selected, at_ms)
             self._preferred = key
             self._trim_history()
+            self._note("VOICEOVER_REQUESTED", media_key=media_key,
+                       source_sha256=source_sha256, voice_id=selected, at_ms=at_ms,
+                       epoch_ms=time_ns() // 1_000_000)
 
     def prioritize(self, media_key: str, source_sha256: str) -> None:
         """Called only after verifying the currently selected TV film."""
@@ -168,6 +171,10 @@ class DualSubtitleVoiceConsumer:
             self._seen[key] = (revision.version, revision.sha256, None)
             self._pending[key] = revision
             self._trim_history()
+            self._note("VOICEOVER_REVISION_QUEUED", media_key=key[0],
+                       source_sha256=key[1], version=revision.version,
+                       revision_sha256=revision.sha256, voice_id=self._selection(key)[0],
+                       at_ms=self._selection(key)[1], epoch_ms=time_ns() // 1_000_000)
             if self._running:
                 return
             self._running = True
@@ -190,6 +197,10 @@ class DualSubtitleVoiceConsumer:
                 self._active_key = key
                 selection = self._selection(key)
                 self._active_request = selection
+            self._note("VOICEOVER_REVISION_STARTED", media_key=key[0],
+                       source_sha256=key[1], version=revision.version,
+                       revision_sha256=revision.sha256, voice_id=selection[0],
+                       at_ms=selection[1], epoch_ms=time_ns() // 1_000_000)
             try:
                 if isinstance(self.voice_sink, VieNeuBatchConsumer):
                     receipts, interrupted = self.voice_sink.consume(
@@ -312,6 +323,8 @@ class VieNeuBatchConsumer:
                                     start_ms=cue.start_ms, end_ms=cue.end_ms,
                                     duration_ms=present.duration_ms,
                                     build_ms=round((monotonic()-began)*1000),
+                                    epoch_ms=time_ns() // 1_000_000,
+                                    version=revision.version, revision_sha256=revision.sha256,
                                     at_ms=at_ms)
                         failures.pop(cue.tts_key, None)
                     except Exception as exc:
