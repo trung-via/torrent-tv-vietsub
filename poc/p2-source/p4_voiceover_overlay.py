@@ -32,6 +32,8 @@ CANCEL_BODY = """                handler.removeCallbacks(p3ActivationTick)
 
 VOICE_FIELDS = """    private var p4VoiceController: P4VoiceoverController? = null
     private var p4VoiceMode = "SUBS"
+    // Volatile intent from the existing paired F3 one-shot, consumed on first exact P4 bind.
+    private var p4Flow3VoiceRequest: PlayRequest? = null
     // One presentation offset for the current PlayRequest/item only.
     // Keep it across P4 rebinds; never carry it to another film.
     private var p4DelayRequest: PlayRequest? = null
@@ -146,6 +148,7 @@ VOICE_FIELDS = """    private var p4VoiceController: P4VoiceoverController? = nu
     }
 
     private fun cancelP3ViewerAndP4(current: PlayRequest?) {
+        p4Flow3VoiceRequest = null
 """ + "\n".join(line[8:] for line in CANCEL_BODY.splitlines()) + """
     }
 
@@ -156,6 +159,9 @@ START = """        p4LanScope = P4LanScope(host, port, sessionId, secret.clone()
             host, port, sessionId, P1ProductionSubtitles.mediaKey(r, index()).orEmpty(),
             sourceSha256, secret, certPinSha256)
         p4VoiceMode = "SUBS"
+        val autoVoice = p4Flow3VoiceRequest === r && index() == r.index
+        p4Flow3VoiceRequest = null
+        if (autoVoice) setP4VoiceMode("VOICE")
         handler.post(p4VoiceTick)"""
 
 MENU = """        if (p4LanScope != null || p4OverlayState != null) {
@@ -530,7 +536,7 @@ def patch_manual_cache(text: str) -> str:
 
 def patch_manual_activity(text: str) -> str:
     text = once(text, 'private fun requestVietsubForCurrent(current: PlayRequest?) {',
-                '''private fun requestVietsubForCurrent(current: PlayRequest?, manualEmbedded: Boolean = false) {
+                '''private fun requestVietsubForCurrent(current: PlayRequest?, manualEmbedded: Boolean = false, flow3: Boolean = false) {
         if (p4ImportInFlight || g2Recovery != null) {
             showMessage("Đang cập nhật phụ đề, hãy thử lại.", true)
             return
@@ -547,7 +553,9 @@ def patch_manual_activity(text: str) -> str:
     text = once(text, 'applicationContext, current, selectedIndex, engine is VlcEngine\n        ) { acknowledged ->',
                 'applicationContext, current, selectedIndex, engine is VlcEngine, manualEmbedded\n        ) { acknowledged ->')
     text = once(text, '        if (allowed) {\n            p3ActivationAttempts = 0',
-                '        if (allowed) {\n            clearP4Overlay()\n            engine.selectSubtitle(null)\n            p3ActivationAttempts = 0')
+                '        if (allowed) {\n            p4Flow3VoiceRequest = if (flow3 && current.flow3Vietsub != null && selectedIndex == current.index) current else null\n            clearP4Overlay()\n            engine.selectSubtitle(null)\n            p3ActivationAttempts = 0')
+    text = once(text, 'if (!consumed.edit().putBoolean(id, true).commit()) return\n        requestVietsubForCurrent(current)',
+                'if (!consumed.edit().putBoolean(id, true).commit()) return\n        requestVietsubForCurrent(current, flow3 = true)')
     text = once(text, 'showMessage("Đang gửi yêu cầu tìm Vietsub cho phim này đến PC...", false)',
                 '''showMessage(if (manualEmbedded) "Đang đọc phụ đề EN trong phim..."
                 else "Đang gửi yêu cầu tìm Vietsub cho phim này đến PC...", false)''')
