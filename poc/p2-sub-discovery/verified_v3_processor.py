@@ -169,6 +169,7 @@ class VerifiedV3Processor:
                 or not isinstance(tv_session_id, str) or not tv_session_id):
             raise V3IdentityError("V3_SESSION_AND_FINGERPRINT_REQUIRED")
         manual_embedded = False
+        flow3 = False
         if authorized_selection is not None:
             # Exact coordinates were frozen in the private event by the
             # already-authenticated P3 tap, while the viewer was still on A.
@@ -176,6 +177,7 @@ class VerifiedV3Processor:
             coordinates = _authorized_selection(
                 authorized_selection, source_fingerprint, tv_session_id)
             manual_embedded = coordinates.get("source_mode") == "embedded"
+            flow3 = coordinates.get("source_mode") == "f3"
             current = CurrentPlaying(
                 kind="PLAY_REQUEST_ACCEPTED", attested=True, active=True,
                 server_id=str(coordinates["server_id"]),
@@ -184,7 +186,8 @@ class VerifiedV3Processor:
                 file_index=int(coordinates["file_index"]),
                 video_name=video_filename, owner_auto_enabled=True,
                 viewer_choice="REQUESTED", media_rights_approved=True,
-                local_vi_state="ABSENT")
+                local_vi_state="UNKNOWN" if flow3 else "ABSENT",
+                source_mode="f3" if flow3 else "auto")
         else:
             # Preserve the old V3 fail-closed contract for events without
             # a signed-tap Owner snapshot. They may not outlive their TV.
@@ -250,16 +253,16 @@ class VerifiedV3Processor:
                 or latest.owner_auto_enabled is not True
                 or latest.media_rights_approved is not True
                 or latest.viewer_choice not in ("ON", "REQUESTED")
-                or latest.local_vi_state == "PRESENT"):
+                or (not flow3 and latest.local_vi_state == "PRESENT")):
             raise V3IdentityError("V3_TV_SELECTION_CHANGED")
-        if latest.local_vi_state != "ABSENT":
+        if not flow3 and latest.local_vi_state != "ABSENT":
             # A flaky ffprobe result is not evidence of a different TV item.
             # Defer before the provider and recheck, never permanently block
             # an otherwise unchanged and explicitly requested selection.
             raise PreProviderTransient("V3_TV_REFRESH_UNAVAILABLE")
 
         embedded = {}
-        if (embedded_resume_only or manual_embedded) and self.on_embedded is None:
+        if (embedded_resume_only or manual_embedded or flow3) and self.on_embedded is None:
             raise V3IdentityError("V3_EMBEDDED_RESUME_CONSUMER_MISSING")
         if self.on_embedded is not None:
             # Pass the very same independently resolved record, not TV JSON
@@ -275,6 +278,8 @@ class VerifiedV3Processor:
                         "embedded_resume_only": embedded_resume_only}
             if manual_embedded:
                 embedded["manual_embedded"] = True
+            if flow3:
+                embedded["flow3"] = True
         outcome = self.flow.selected_media(
             video_filename,
             source_fingerprint=source_fingerprint,

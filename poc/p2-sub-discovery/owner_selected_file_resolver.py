@@ -113,7 +113,7 @@ def _validated_snapshot(s: CurrentPlaying, requested_name: str,
     if (s.owner_auto_enabled is not True
             or s.media_rights_approved is not True
             or s.viewer_choice not in ("ON", "REQUESTED")
-            or s.local_vi_state != "ABSENT"):
+            or (s.source_mode != "f3" and s.local_vi_state != "ABSENT")):
         raise SelectedFileResolveError("RESOLVER_OWNER_OR_VIEWER_GATE_BLOCKED")
     if (not isinstance(s.server_id, str) or _TAG.fullmatch(s.server_id) is None
             or not isinstance(s.tv_session_id, str)

@@ -54,6 +54,13 @@ class VoiceCurrentOverlayTests(unittest.TestCase):
         self.assertNotIn("styledP4Text", out)
         self.assertIn("scope.certPinSha256, appliedRevision)", out)
         self.assertIn("requestVietsubForCurrent(current)", out)
+        self.assertIn("private var p4Flow3VoiceRequest: PlayRequest? = null", out)
+        self.assertIn('val autoVoice = p4Flow3VoiceRequest === r && index() == r.index', out)
+        self.assertIn('if (autoVoice) setP4VoiceMode("VOICE")', out)
+        start = out.split("p4VoiceController = P4VoiceoverController(", 1)[1]
+        self.assertLess(start.index("p4Flow3VoiceRequest = null"), start.index('setP4VoiceMode("VOICE")'))
+        cancel = out.split("private fun cancelP3ViewerAndP4(", 1)[1].split("}", 1)[0]
+        self.assertIn("p4Flow3VoiceRequest = null", cancel)
         self.assertIn('p4VoiceMode == "VOICE")) "" else', out)
         self.assertNotIn("p4VoiceSpeaking", out)
         self.assertIn("p4ResetVoiceOnSeek(it); engine.seekTo(it)", out)

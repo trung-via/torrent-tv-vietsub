@@ -32,6 +32,8 @@ CANCEL_BODY = """                handler.removeCallbacks(p3ActivationTick)
 
 VOICE_FIELDS = """    private var p4VoiceController: P4VoiceoverController? = null
     private var p4VoiceMode = "SUBS"
+    // Volatile intent from the existing paired F3 one-shot, consumed on first exact P4 bind.
+    private var p4Flow3VoiceRequest: PlayRequest? = null
     // One presentation offset for the current PlayRequest/item only.
     // Keep it across P4 rebinds; never carry it to another film.
     private var p4DelayRequest: PlayRequest? = null
@@ -146,6 +148,7 @@ VOICE_FIELDS = """    private var p4VoiceController: P4VoiceoverController? = nu
     }
 
     private fun cancelP3ViewerAndP4(current: PlayRequest?) {
+        p4Flow3VoiceRequest = null
 """ + "\n".join(line[8:] for line in CANCEL_BODY.splitlines()) + """
     }
 
@@ -156,7 +159,10 @@ START = """        p4LanScope = P4LanScope(host, port, sessionId, secret.clone()
             host, port, sessionId, P1ProductionSubtitles.mediaKey(r, index()).orEmpty(),
             sourceSha256, secret, certPinSha256)
         p4VoiceMode = "SUBS"
-        handler.post(p4VoiceTick)"""
+        handler.post(p4VoiceTick)
+        val autoVoice = p4Flow3VoiceRequest === r && index() == r.index
+        p4Flow3VoiceRequest = null
+        if (autoVoice) setP4VoiceMode("VOICE")"""
 
 MENU = """        if (p4LanScope != null || p4OverlayState != null) {
             add(p4DelayLabel(), "AD01.25") { openP4Delay() }
@@ -418,22 +424,22 @@ def patch_embedded_activity(text: str) -> str:
 # to "auto", and old cached files remain usable in their original mode.
 def patch_manual_publisher(text: str) -> str:
     text = once(text, '"PLAYBACK_CLOSED", "VIEWER_VIETSUB_REQUESTED",',
-                '"PLAYBACK_CLOSED", "VIEWER_VIETSUB_REQUESTED", "VIEWER_EMBEDDED_REQUESTED",')
+                '"PLAYBACK_CLOSED", "VIEWER_VIETSUB_REQUESTED", "VIEWER_EMBEDDED_REQUESTED", "VIEWER_F3_REQUESTED",')
     text = once(text, '        val kind: String,\n    ) {',
-                '        val kind: String,\n        val manualEmbedded: Boolean = false,\n    ) {')
+                '        val kind: String,\n        val sourceMode: String = "auto",\n    ) {')
     text = once(text, 'val selected = Current(randomHex(), hash, fileIndex, mediaKey, kind)',
                 '''val selected = Current(randomHex(), hash, fileIndex, mediaKey, kind,
-            P1ProductionSubtitles.automaticSourceMode(ctx, request, itemIndex) == "embedded")''')
+            P1ProductionSubtitles.automaticSourceMode(ctx, request, itemIndex))''')
     text = once(text, '    internal fun requestViewer(\n        ctx: Context, request: PlayRequest?, selectedIndex: Int,\n        nativeVlc: Boolean, onDelivery: (Boolean) -> Unit,',
-                '    internal fun requestViewer(\n        ctx: Context, request: PlayRequest?, selectedIndex: Int,\n        nativeVlc: Boolean, manualEmbedded: Boolean = false, onDelivery: (Boolean) -> Unit,')
+                '    internal fun requestViewer(\n        ctx: Context, request: PlayRequest?, selectedIndex: Int,\n        nativeVlc: Boolean, manualEmbedded: Boolean = false, flow3: Boolean = false, onDelivery: (Boolean) -> Unit,')
     text = once(text, 'previous.fileIndex == index && previous.mediaKey == mediaKey) previous',
-                'previous.fileIndex == index && previous.mediaKey == mediaKey &&\n            previous.manualEmbedded == manualEmbedded) previous')
+                'previous.fileIndex == index && previous.mediaKey == mediaKey &&\n            previous.sourceMode == (if (flow3) "f3" else if (manualEmbedded) "embedded" else "auto")) previous')
     text = once(text, 'else Current(randomHex(), hash, index, mediaKey, "PLAY_REQUEST_ACCEPTED")',
-                'else Current(randomHex(), hash, index, mediaKey, "PLAY_REQUEST_ACCEPTED", manualEmbedded)')
+                'else Current(randomHex(), hash, index, mediaKey, "PLAY_REQUEST_ACCEPTED", if (flow3) "f3" else if (manualEmbedded) "embedded" else "auto")')
     text = once(text, '        if (previous !== current) {',
                 '''        if (current.requestedByViewer) return true
         if (!P1ProductionSubtitles.selectAutomaticSource(
-                ctx, request, selectedIndex, if (manualEmbedded) "embedded" else "auto")) return false
+                ctx, request, selectedIndex, current.sourceMode)) return false
         if (previous !== current) {''')
     text = once(text, '        if (current.requestedByViewer) return true\n        current.requestedByViewer = true',
                 '        current.requestedByViewer = true')
@@ -443,17 +449,26 @@ def patch_manual_publisher(text: str) -> str:
     text = text.replace(old, 'enqueue(ctx.applicationContext, current, viewerKind(current), onDelivery)')
     text = once(text, '    /** A current user\'s OFF/OTHER/manual choice revokes any pending request. */',
                 '''    private fun viewerKind(current: Current) =
-        if (current.manualEmbedded) "VIEWER_EMBEDDED_REQUESTED" else "VIEWER_VIETSUB_REQUESTED"
+        when (current.sourceMode) {
+            "f3" -> "VIEWER_F3_REQUESTED"
+            "embedded" -> "VIEWER_EMBEDDED_REQUESTED"
+            else -> "VIEWER_VIETSUB_REQUESTED"
+        }
 
     private fun isViewerKind(kind: String) =
-        kind == "VIEWER_VIETSUB_REQUESTED" || kind == "VIEWER_EMBEDDED_REQUESTED"
+        kind in setOf("VIEWER_VIETSUB_REQUESTED", "VIEWER_EMBEDDED_REQUESTED", "VIEWER_F3_REQUESTED")
 
     /** A current user's OFF/OTHER/manual choice revokes any pending request. */''')
     text = once(text, 'enqueueStatus(ctx.applicationContext, current, isSame, choice)',
-                '''val signedChoice = if (isSame && current.manualEmbedded &&
-            choice in setOf("ON", "REQUESTED")) "EMBEDDED_$choice" else choice
+                '''val signedChoice = if (isSame && choice in setOf("ON", "REQUESTED")) {
+            when (current.sourceMode) {
+                "f3" -> "F3_$choice"
+                "embedded" -> "EMBEDDED_$choice"
+                else -> choice
+            }
+        } else choice
         enqueueStatus(ctx.applicationContext, current, isSame, signedChoice)''')
-    text = text.replace('actualChoice == "REQUESTED"', 'actualChoice in setOf("REQUESTED", "EMBEDDED_REQUESTED")')
+    text = text.replace('actualChoice == "REQUESTED"', 'actualChoice in setOf("REQUESTED", "EMBEDDED_REQUESTED", "F3_REQUESTED")')
     # Only replace the existing enqueue checks, not the new isViewerKind helper.
     start = text.index('    private fun enqueue(\n')
     end = text.index('    private fun postOnce(', start)
@@ -462,24 +477,28 @@ def patch_manual_publisher(text: str) -> str:
         raise ValueError("P3_MANUAL_ENQUEUE_ANCHOR_DRIFT")
     part = part.replace('kind == "VIEWER_VIETSUB_REQUESTED"', 'isViewerKind(kind)')
     part = once(part, 'postStatusOnce(paired, selected, true, "REQUESTED",',
-                'postStatusOnce(paired, selected, true,\n                            if (selected.manualEmbedded) "EMBEDDED_REQUESTED" else "REQUESTED",')
+                'postStatusOnce(paired, selected, true,\n                            when (selected.sourceMode) { "f3" -> "F3_REQUESTED"; "embedded" -> "EMBEDDED_REQUESTED"; else -> "REQUESTED" },')
     text = text[:start] + part + text[end:]
     return once(text, 'choice !in setOf("ON", "REQUESTED", "OFF", "OTHER")',
-                'choice !in setOf("ON", "REQUESTED", "OFF", "OTHER", "EMBEDDED_ON", "EMBEDDED_REQUESTED")')
+                'choice !in setOf("ON", "REQUESTED", "OFF", "OTHER", "EMBEDDED_ON", "EMBEDDED_REQUESTED", "F3_ON", "F3_REQUESTED")')
 
 
 def patch_manual_cache(text: str) -> str:
     text = once(text, '    fun hasSaved(ctx: Context, r: PlayRequest?, i: Int): Boolean {',
                 '''    internal fun automaticSourceMode(ctx: Context, r: PlayRequest?, i: Int): String {
         val k = mediaKey(r, i) ?: return "auto"
-        return if (prefs(ctx).getString("sourceMode.$k", "auto") == "embedded") "embedded" else "auto"
+        return when (prefs(ctx).getString("sourceMode.$k", "auto")) {
+            "embedded" -> "embedded"
+            "f3" -> "f3"
+            else -> "auto"
+        }
     }
 
     @Synchronized internal fun selectAutomaticSource(
         ctx: Context, r: PlayRequest?, i: Int, mode: String,
     ): Boolean {
         val k = mediaKey(r, i) ?: return false
-        if (mode !in setOf("auto", "embedded")) return false
+        if (mode !in setOf("auto", "embedded", "f3")) return false
         // A new source tap is REQUESTED, not ON, until P4 activation.
         return prefs(ctx).edit().putString("sourceMode.$k", mode)
             .remove("ai.$k").putString("selection.$k", "off").commit()
@@ -530,13 +549,14 @@ def patch_manual_cache(text: str) -> str:
 
 def patch_manual_activity(text: str) -> str:
     text = once(text, 'private fun requestVietsubForCurrent(current: PlayRequest?) {',
-                '''private fun requestVietsubForCurrent(current: PlayRequest?, manualEmbedded: Boolean = false) {
+                '''private fun requestVietsubForCurrent(current: PlayRequest?, manualEmbedded: Boolean = false, flow3: Boolean = false) {
         if (p4ImportInFlight || g2Recovery != null) {
             showMessage("Đang cập nhật phụ đề, hãy thử lại.", true)
             return
         }
         if (current == null || engine !is VlcEngine || !::session.isInitialized ||
             session.request !== current) return
+        if (flow3 && (manualEmbedded || current.flow3Vietsub == null || index() != current.index)) return
         if (manualEmbedded && (p4LanScope != null || p4ActivationInFlight ||
                 p4OverlayState != null || P3SelectedMediaPublisher.viewerRequested(
                     applicationContext, current, index(), true))) {
@@ -545,9 +565,11 @@ def patch_manual_activity(text: str) -> str:
             cancelP3ViewerAndP4(current)
         }''')
     text = once(text, 'applicationContext, current, selectedIndex, engine is VlcEngine\n        ) { acknowledged ->',
-                'applicationContext, current, selectedIndex, engine is VlcEngine, manualEmbedded\n        ) { acknowledged ->')
+                'applicationContext, current, selectedIndex, engine is VlcEngine, manualEmbedded, flow3\n        ) { acknowledged ->')
     text = once(text, '        if (allowed) {\n            p3ActivationAttempts = 0',
-                '        if (allowed) {\n            clearP4Overlay()\n            engine.selectSubtitle(null)\n            p3ActivationAttempts = 0')
+                '        if (allowed) {\n            p4Flow3VoiceRequest = if (flow3 && current.flow3Vietsub != null && selectedIndex == current.index) current else null\n            clearP4Overlay()\n            engine.selectSubtitle(null)\n            p3ActivationAttempts = 0')
+    text = once(text, 'if (!consumed.edit().putBoolean(id, true).commit()) return\n        requestVietsubForCurrent(current)',
+                'if (!consumed.edit().putBoolean(id, true).commit()) return\n        requestVietsubForCurrent(current, flow3 = true)')
     text = once(text, 'showMessage("Đang gửi yêu cầu tìm Vietsub cho phim này đến PC...", false)',
                 '''showMessage(if (manualEmbedded) "Đang đọc phụ đề EN trong phim..."
                 else "Đang gửi yêu cầu tìm Vietsub cho phim này đến PC...", false)''')

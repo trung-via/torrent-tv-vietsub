@@ -11,6 +11,7 @@ from dataclasses import dataclass
 from automatic_lean120_worker import AutomaticLean120Worker
 from automatic_vietsub_flow import AutomaticVietsubFlow
 from owner_torrserver_embedded_en import OwnerTorrServerEmbeddedEnglishReader
+from owner_torrserver_subs import OwnerTorrServerSubtitleReader
 from paired_activation import PairedActivation
 from voiceover_audio_lane import VoiceoverAudioLane
 from owner_r2_progressive_registry import R2OwnerProgressiveRegistry
@@ -48,6 +49,8 @@ class R2OwnerP3StatusComposition(OwnerP3StatusComposition):
                 and getattr(existing_flow.source_acquirer, "native_v13", False) is True):
             existing_flow.set_torrent_embedded_en(
                 OwnerTorrServerEmbeddedEnglishReader(self.current._ts.config))
+            existing_flow.set_torrent_sidecars(
+                OwnerTorrServerSubtitleReader(self.current._ts.config))
 
             def embedded_consumer(**_committed):
                 # The existing signed P4 pull path independently verifies and

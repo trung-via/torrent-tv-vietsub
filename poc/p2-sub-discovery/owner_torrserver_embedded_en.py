@@ -21,7 +21,7 @@ from typing import Callable
 
 from matcher import Media
 from opensubtitles import Asset, MAX_SUBTITLE_BYTES, SubtitleApiError, validate_timed_text
-from owner_torrserver_ffp_tracks import _read_local_ffp
+from owner_torrserver_ffp_tracks import _read_local_ffp, _embedded_track_state
 from owner_torrserver_readonly import OwnerLocalTorrServer
 
 _HASH = re.compile(r"(?:[0-9a-f]{40}|[0-9a-f]{64})\Z")
@@ -110,6 +110,24 @@ class OwnerTorrServerEmbeddedEnglishReader:
         from owner_embedded_smart_seek import selected_capture
         return selected_capture(self._config, media, selected, private_root=private_root,
                                 direct_ranges=direct_ranges)
+
+    def inspect_english(self, media: Media) -> str:
+        """Use the existing exact-file /ffp reader; do not infer EN absence
+        from extraction or Smart Seek failure. No subtitle download here."""
+        cfg = self._config
+        if (not isinstance(media, Media)
+                or media.server_profile_id != cfg.profile_id
+                or not isinstance(media.torrent_hash, str)
+                or _HASH.fullmatch(media.torrent_hash) is None
+                or type(media.file_index) is not int
+                or not 0 <= media.file_index < 4096):
+            return "UNKNOWN"
+        url = ("http://127.0.0.1:" + str(cfg.localhost_port) + "/ffp/"
+               + media.torrent_hash + "/" + str(media.file_index))
+        try:
+            return _embedded_track_state(self._probe(url, 3.0), english=True)
+        except Exception:
+            return "UNKNOWN"
 
     def extract(self, media: Media, *, private_root: Path) -> Asset:
         cfg = self._config

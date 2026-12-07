@@ -84,7 +84,7 @@ class P3OwnerReadyRegistry:
                 or current.owner_auto_enabled is not True
                 or current.media_rights_approved is not True
                 or current.viewer_choice not in _ALLOWED
-                or current.local_vi_state != "ABSENT"
+                or (current.source_mode != "f3" and current.local_vi_state != "ABSENT")
                 or current.tv_session_id != tv_session_id
                 or current.server_id != media.server_profile_id
                 or current.torrent_hash.lower() != media.torrent_hash.lower()
@@ -131,19 +131,20 @@ class P3OwnerReadyRegistry:
     @classmethod
     def _source(cls, *, flow: object, fingerprint: str,
                 media: Media,
-                result: AutoResult) -> tuple[Path, str, str, int, bytes]:
+                result: AutoResult, source_mode: str = "auto") -> tuple[Path, str, str, int, bytes]:
         cache = cls._root(getattr(flow, "cache_root", None))
         # V2 two-source mode: independent EN→AI and downloaded-VI receipts.
         # Never mistake a legacy VI index for the new AI source.
         if getattr(flow, "dual_mode", False) is True:
-            kind = "ai_en" if result.status == "VIETSUB_READY" else "downloaded_vi"
+            kind = (("f3_en" if source_mode == "f3" else "ai_en")
+                    if result.status == "VIETSUB_READY" else "downloaded_vi")
             native = getattr(getattr(flow, "source_acquirer", None), "native_v13", False) is True
             receipt = DualSubtitleCatalog(cache, native=native).read(media, fingerprint, kind)
             if receipt is None or receipt.cues != result.cue_count:
                 raise P3ReadyRejected("P3_READY_DUAL_SOURCE_MISSING")
             raw = cls._file(cache, receipt.file,
                             sha=receipt.sha256, cues=receipt.cues)
-            return receipt.file, ("en" if kind == "ai_en" else "vi"), receipt.sha256, receipt.cues, raw
+            return receipt.file, ("vi" if kind == "downloaded_vi" else "en"), receipt.sha256, receipt.cues, raw
         index = cache / (".auto-source-" + fingerprint + ".json")
         try:
             if (index.is_symlink() or not index.is_file()
@@ -232,7 +233,7 @@ class P3OwnerReadyRegistry:
         media_key = p4_key_from_verified_current(media, current)
         source_file, origin, source_sha, cues, source = self._source(
             flow=flow, fingerprint=source_fingerprint,
-            media=media, result=result)
+            media=media, result=result, source_mode=current.source_mode)
         if origin == "vi":
             finished, sha = source_file, source_sha
         else:
@@ -242,7 +243,7 @@ class P3OwnerReadyRegistry:
         # Re-evaluate TV after potentially long private I/O. A→B after the
         # original AI call must NOT register a ready artifact for old A.
         latest = self._current(media, tv_session_id, source_fingerprint)
-        if p4_key_from_verified_current(media, latest) != media_key:
+        if latest.source_mode != current.source_mode or p4_key_from_verified_current(media, latest) != media_key:
             raise P3ReadyRejected("P3_READY_NATIVE_MEDIA_KEY_CHANGED")
         receipt = _Receipt(
             media=media, tv_session=tv_session_id,

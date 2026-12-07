@@ -22,6 +22,7 @@ from owner_torrserver_readonly import OwnerTorrServerReader
 _HASH = re.compile(r"(?:[0-9a-f]{40}|[0-9a-f]{64})\Z")
 _MAX_BYTES = 65536
 _VI = frozenset(("vi", "vie", "vn", "vietnamese"))
+_EN = frozenset(("en", "eng", "english"))
 _KNOWN_OTHER = frozenset(("en", "eng", "english", "fr", "fra", "fre", "es",
                           "spa", "de", "deu", "ger", "ja", "jpn", "ko", "kor",
                           "zh", "zho", "chi", "pt", "por", "ru", "rus", "und"))
@@ -61,8 +62,12 @@ def _read_local_ffp(url: str, timeout: float) -> bytes:
         raise TorrServerProbeBlocked("P3_FFP_LOCAL_READ_UNAVAILABLE") from None
 
 
-def _vi_embedded_track_state(raw: bytes) -> str:
-    """ABSENT only for an actual parsed VIDEO stream + interpretable tracks."""
+def _embedded_track_state(raw: bytes, *, english: bool = False) -> str:
+    """ABSENT only for an actual parsed VIDEO stream + interpretable tracks.
+
+    The existing VI caller keeps its policy; F3 uses the same inventory to
+    distinguish missing EN from an unsupported or ambiguous English track.
+    """
     if not isinstance(raw, bytes) or not 0 < len(raw) <= _MAX_BYTES:
         return "UNKNOWN"
     try:
@@ -77,7 +82,7 @@ def _vi_embedded_track_state(raw: bytes) -> str:
         return "UNKNOWN"
     saw_video = False
     unknown_subtitle = False
-    found_vi = False
+    found_target = False
     for stream in tracks:
         if not isinstance(stream, dict):
             return "UNKNOWN"
@@ -97,15 +102,25 @@ def _vi_embedded_track_state(raw: bytes) -> str:
             unknown_subtitle = True
             continue
         lang = lang.strip().lower().replace("_", "-")
-        if lang in _VI or lang.startswith("vi-"):
-            found_vi = True
+        is_vi = lang in _VI or lang.startswith("vi-")
+        is_en = lang in _EN or lang.startswith(("en-", "eng-"))
+        if (is_en if english else is_vi):
+            found_target = True
+        elif english and is_vi:
+            continue
+        elif english and (lang in _KNOWN_OTHER and lang != "und"):
+            continue
         elif lang not in _KNOWN_OTHER or lang == "und":
             unknown_subtitle = True
-    if found_vi:
+    if found_target:
         return "PRESENT"
     if saw_video and not unknown_subtitle:
         return "ABSENT"
     return "UNKNOWN"
+
+
+def _vi_embedded_track_state(raw: bytes) -> str:
+    return _embedded_track_state(raw)
 
 
 class TorrServerFfpTrackReader:

@@ -203,7 +203,10 @@ class R2RollingTests(unittest.TestCase):
     def test_manual_embedded_aggregate_without_native_no_source(self):
         self._exercise_embedded_aggregate(manual=True)
 
-    def _exercise_embedded_aggregate(self, *, manual):
+    def test_f3_embedded_precedes_old_external_cache_and_resumes_voice(self):
+        self._exercise_embedded_aggregate(manual=False, flow3=True)
+
+    def _exercise_embedded_aggregate(self, *, manual, flow3=False):
         from owner_embedded_smart_seek import (
             EmbeddedIndex, EmbeddedCapture, save_capture,
         )
@@ -249,8 +252,9 @@ class R2RollingTests(unittest.TestCase):
                 enable_verified_vietsub_ready=True, voiceover_lane=voice_lane,
                 voiceover_consumer=voice_consumer)
         processor = wiring.trusted_v3_factory(self.flow)
-        if manual:
-            self.current = replace(self.current, source_mode="embedded")
+        if manual or flow3:
+            self.current = replace(self.current, source_mode="f3" if flow3 else "embedded",
+                                   local_vi_state="PRESENT" if flow3 else "ABSENT")
             # A real verified native external EN pointer must not win when
             # the user explicitly selected embedded EN.
             from agy_v13_browser_evidence import VERIFICATION_REVISION
@@ -270,18 +274,21 @@ class R2RollingTests(unittest.TestCase):
         p4 = wiring.p4_gateway
         def step(capture, *, resume=False):
             def warm(media, *, selected, private_root, direct_ranges=False):
-                self.assertEqual(direct_ranges, manual)
+                self.assertEqual(direct_ranges, manual or flow3)
                 self.assertEqual(media.filename, MEDIA.filename)
                 self.assertEqual(selected.id, MEDIA.file_index)
                 self.assertEqual(private_root, self.cache)
                 save_capture(private_root, capture)
                 return capture
-            with patch.object(self.flow.torrent_embedded_en, "extract_warm", side_effect=warm):
+            with patch.object(self.flow.torrent_embedded_en, "extract_warm", side_effect=warm), \
+                    patch.object(self.flow.torrent_embedded_en, "inspect_english", return_value="PRESENT"):
+                if flow3 and resume:
+                    self.flow.torrent_embedded_en.inspect_english.side_effect = AssertionError("no re-probe on resume")
                 return processor.selected_media(MEDIA.filename, source_fingerprint=FP,
                     tv_session_id=SESSION, embedded_resume_only=resume,
                     **({"authorized_selection": {"server_id": MEDIA.server_profile_id,
                         "torrent_hash": MEDIA.torrent_hash, "file_index": MEDIA.file_index,
-                        "source_mode": "embedded"}} if manual else {}))
+                        "source_mode": "f3" if flow3 else "embedded"}} if (manual or flow3) else {}))
         def activate(n):
             nonce = format(n, "032x")
             return p4.activate(dict(schema="TTV-P4-ACTIVATE-V1",media_key=MEDIA_KEY,
@@ -294,10 +301,10 @@ class R2RollingTests(unittest.TestCase):
                 last_end_ms=data["last_end_ms"],payload_sha256=data["payload_sha256"],
                 payload=base64.b64decode(data["payload_b64"]),signature=data["signature"],
                 coverage=data["coverage"])
-        with patch("agy_v13_native_producer.retained_native_no_source", return_value=not manual) as proof:
+        with patch("agy_v13_native_producer.retained_native_no_source", return_value=not (manual or flow3)) as proof:
             first = captured(range(2,22))
             outcome = step(first)
-            startup_count = 8 if manual else 20
+            startup_count = 8 if (manual or flow3) else 20
             self.assertEqual((outcome.embedded_state, outcome.translated_cues), ("PARTIAL", startup_count))
             a = activate(1)
             sid = a["session_id"]
@@ -364,10 +371,120 @@ class R2RollingTests(unittest.TestCase):
                 self.assertFalse(p4.refresh_for(reopened))
                 self.assertFalse(p4.validate_voice_for(reopened, voice_id=ADAPTIVE_VOICE_ID))
             self.assertEqual(self.provider.calls,calls)
-            if manual:
+            if manual or flow3:
                 proof.assert_not_called()
                 self.assertEqual(external.read(MEDIA, FP, "ai_en").sha256, asset.sha256)
                 self.assertEqual(self.source.read_bytes(), raw)
+
+    def _f3_complete_fixture(self, embedded_state, sidecars):
+        from unittest.mock import Mock
+        from owner_selected_file_resolver import TorrServerSelectedFile
+        from owner_torrserver_readonly import OwnerLocalTorrServer
+        from owner_torrserver_embedded_en import OwnerTorrServerEmbeddedEnglishReader
+        from owner_torrserver_subs import OwnerTorrServerSubtitleReader
+        from automatic_vietsub_flow import AutomaticVietsubFlow, AutoPermissions
+        from agy_v13_native_producer import _job, _write
+        from agy_v13_browser_evidence import VERIFICATION_REVISION
+        raw = self.source.read_bytes()
+        asset = Asset(0, "en", "srt", raw, hashlib.sha256(raw).hexdigest(), 240)
+        def acquire(media, root):
+            self.assertEqual((media, root), (MEDIA, self.cache))
+            job = _job(root, media)
+            job.mkdir(parents=True)
+            _write(job / "verified.json", {"filename": MEDIA.filename,
+                "sha256": asset.sha256, "cues": 240,
+                "verification_revision": VERIFICATION_REVISION})
+            return asset
+        acquirer = Mock(side_effect=acquire)
+        acquirer.native_v13 = True
+        self.flow = AutomaticVietsubFlow(worker=self.worker, cache_root=self.cache,
+            permissions=AutoPermissions(True, True), dual_mode=True,
+            source_acquirer=acquirer)
+        config = OwnerLocalTorrServer(MEDIA.server_profile_id, 8090)
+        self.flow.set_torrent_embedded_en(OwnerTorrServerEmbeddedEnglishReader(config,
+            probe=Mock(side_effect=AssertionError("no network"))))
+        self.flow.torrent_embedded_en.inspect_english = Mock(return_value=embedded_state)
+        transport = Mock(return_value=json.dumps(sidecars).encode())
+        self.flow.set_torrent_sidecars(OwnerTorrServerSubtitleReader(config, transport=transport))
+        self.flow.torrent_sidecars.download = Mock(return_value=asset)
+        self.current = replace(self.current, source_mode="f3")
+        selected = TorrServerSelectedFile(MEDIA.file_index, MEDIA.filename, 10000)
+        self.registry = R2OwnerProgressiveRegistry(
+            read_verified_current_playback=lambda: self.current,
+            read_verified_torrserver_file=lambda *_: selected)
+        self.registry.bind_existing_flow(self.flow)
+        def run():
+            with self.worker.bind(lambda handoff, revision:
+                self.registry.publish_worker_revision(media=MEDIA, source_fingerprint=FP,
+                    tv_session_id=SESSION, flow=self.flow, handoff=handoff, revision=revision)):
+                return self.flow.selected_media(MEDIA.filename, source_fingerprint=FP,
+                    verified_media=MEDIA, verified_selected_file=selected,
+                    on_embedded_aggregate=lambda *_: None, flow3=True)
+        return acquirer, asset, transport, run
+
+    def test_f3_confirmed_absent_uses_existing_en_acquirer_once(self):
+        acquirer, asset, transport, run = self._f3_complete_fixture("ABSENT", [])
+        self.assertIsNone(self.registry.resolve_progressive(MEDIA_KEY))
+        self.assertEqual(run().status, "VIETSUB_READY")
+        acquirer.assert_called_once_with(MEDIA, self.cache)
+        transport.assert_called_once()
+        catalog = DualSubtitleCatalog(self.cache, native=True)
+        chosen = catalog.read(MEDIA, FP, "f3_en")
+        self.assertTrue(chosen.release_matched)
+        self.assertEqual(chosen, replace(catalog.read(MEDIA, FP, "ai_en"), kind="f3_en"))
+        self.assertEqual(self.registry.resolve_progressive(MEDIA_KEY).source_sha256, asset.sha256)
+        calls = list(self.provider.calls)
+        self.assertEqual(run().status, "VIETSUB_READY")
+        acquirer.assert_called_once()
+        transport.assert_called_once()
+        self.assertEqual(self.provider.calls, calls)
+
+    def test_f3_unknown_en_never_calls_opensubtitles(self):
+        from owner_session_bridge import PreProviderTransient
+        acquirer, _, _, run = self._f3_complete_fixture("UNKNOWN", [])
+        with self.assertRaisesRegex(PreProviderTransient, "F3_EN_INVENTORY_UNAVAILABLE"):
+            run()
+        acquirer.assert_not_called()
+        self.assertEqual(self.provider.calls, [])
+        self.assertIsNone(self.registry.resolve_progressive(MEDIA_KEY))
+
+    def test_f3_known_en_without_smart_seek_index_reuses_complete_extractor(self):
+        from unittest.mock import Mock
+        from owner_embedded_smart_seek import SmartSeekUnavailable
+        acquirer, asset, transport, run = self._f3_complete_fixture("PRESENT", [])
+        reader = self.flow.torrent_embedded_en
+        reader.extract_warm = Mock(side_effect=SmartSeekUnavailable("SMART_SEEK_NO_INDEX_POINTS"))
+        reader.extract = Mock(return_value=asset)
+        self.assertEqual(run().status, "VIETSUB_READY")
+        reader.extract.assert_called_once_with(MEDIA, private_root=self.cache)
+        transport.assert_not_called()
+        acquirer.assert_not_called()
+        self.assertEqual(self.registry.resolve_progressive(MEDIA_KEY).source_sha256, asset.sha256)
+
+    def test_f3_external_no_source_does_not_loop_to_embedded(self):
+        from unittest.mock import Mock
+        from agy_v13_native_producer import NativeTerminalNoSource
+        acquirer, _, _, run = self._f3_complete_fixture("ABSENT", [])
+        acquirer.side_effect = NativeTerminalNoSource("AGY_EN_NATIVE_NO_SOURCE")
+        self.flow.torrent_embedded_en.extract_warm = Mock(side_effect=AssertionError("no embedded retry"))
+        self.assertEqual(run().status, "REVIEW_REQUIRED")
+        acquirer.assert_called_once()
+        self.flow.torrent_embedded_en.extract_warm.assert_not_called()
+        self.assertEqual(self.provider.calls, [])
+
+    def test_f3_companion_en_reuses_same_lean120_and_p4(self):
+        acquirer, asset, _, run = self._f3_complete_fixture("ABSENT", [
+            {"index": 4, "name": "Synthetic.eng.srt", "format": "srt", "lang": "en"}])
+        self.assertEqual(run().status, "VIETSUB_READY")
+        acquirer.assert_not_called()
+        catalog = DualSubtitleCatalog(self.cache, native=True)
+        self.assertIsNone(catalog.read(MEDIA, FP, "ai_en"))
+        chosen = catalog.read(MEDIA, FP, "f3_en")
+        self.assertFalse(chosen.release_matched)
+        self.assertEqual(self.registry.resolve_progressive(MEDIA_KEY).source_sha256, asset.sha256)
+        self.flow.torrent_sidecars.download.assert_called_once()
+        self.assertEqual(run().status, "VIETSUB_READY")
+        self.flow.torrent_sidecars.download.assert_called_once()
 
     def test_first_120_available_before_full_240_with_one_p2_job(self):
         pending = self.activate("1" * 32)

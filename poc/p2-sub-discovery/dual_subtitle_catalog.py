@@ -22,7 +22,7 @@ from opensubtitles import Asset, MAX_SUBTITLE_BYTES, SubtitleApiError, validate_
 _HEX = re.compile(r"[0-9a-f]{64}\Z")
 _SRT = re.compile(r"[0-9a-f]{64}\.srt\Z")
 _SCHEMA = "TTV-DUAL-SOURCE-V1"
-_KIND_LANGUAGE = {"ai_en": "en", "downloaded_vi": "vi"}
+_KIND_LANGUAGE = {"ai_en": "en", "downloaded_vi": "vi", "f3_en": "en"}
 _NATIVE_INDEX_LOCK = Lock()
 
 
@@ -81,7 +81,7 @@ class DualSubtitleCatalog:
 
     def read(self, media: Media, fingerprint: str, kind: str) -> SourceReceipt | None:
         self._verify_binding(media, fingerprint)
-        if kind not in _KIND_LANGUAGE:
+        if kind not in _KIND_LANGUAGE or (kind == "f3_en" and not self.native):
             raise SubtitleApiError("DUAL_SOURCE_KIND_INVALID")
         index = self._index(fingerprint, kind)
         if not index.exists() and not index.is_symlink():
@@ -103,7 +103,7 @@ class DualSubtitleCatalog:
         except (OSError, UnicodeError, ValueError):
             raise SubtitleApiError("DUAL_SOURCE_INDEX_INVALID") from None
         receipt = self._file(row, kind)
-        if self.native and kind == "ai_en":
+        if self.native and (kind == "ai_en" or (kind == "f3_en" and receipt.release_matched)):
             from agy_v13_native_producer import native_cache_verified
             if not receipt.release_matched or not native_cache_verified(self.root, media, receipt.sha256, receipt.cues):
                 raise SubtitleApiError("DUAL_NATIVE_SOURCE_UNVERIFIED")
@@ -112,7 +112,8 @@ class DualSubtitleCatalog:
     def record(self, media: Media, fingerprint: str, kind: str,
                asset: Asset, file: Path, *, release_matched: bool) -> SourceReceipt:
         self._verify_binding(media, fingerprint)
-        if kind not in _KIND_LANGUAGE or type(release_matched) is not bool:
+        if (kind not in _KIND_LANGUAGE or type(release_matched) is not bool
+                or (kind == "f3_en" and not self.native)):
             raise SubtitleApiError("DUAL_SOURCE_KIND_INVALID")
         if (not isinstance(asset, Asset) or asset.language != _KIND_LANGUAGE[kind]
                 or asset.fmt != "srt" or not isinstance(file, Path)
@@ -130,10 +131,14 @@ class DualSubtitleCatalog:
         receipt = self._file(row, kind)
         index = self._index(fingerprint, kind)
         raw = json.dumps(row, separators=(",", ":"), sort_keys=True).encode()
-        if self.native and kind == "ai_en":
-            from agy_v13_native_producer import native_cache_verified
-            if not release_matched or not native_cache_verified(self.root, media, receipt.sha256, receipt.cues):
-                raise SubtitleApiError("DUAL_NATIVE_SOURCE_UNVERIFIED")
+        if self.native and kind in ("ai_en", "f3_en"):
+            # F3 uses the same immutable receipt schema. release_matched=True
+            # denotes the independently verified external release; False
+            # denotes exact-media local EN, never an external release claim.
+            if kind == "ai_en" or release_matched:
+                from agy_v13_native_producer import native_cache_verified
+                if not release_matched or not native_cache_verified(self.root, media, receipt.sha256, receipt.cues):
+                    raise SubtitleApiError("DUAL_NATIVE_SOURCE_UNVERIFIED")
             # Owner is the sole writer. Publish atomically to P4 readers;
             # the old pointer, SRT and checkpoint remain intact.
             with _NATIVE_INDEX_LOCK:
@@ -164,7 +169,7 @@ class DualSubtitleCatalog:
             os.fsync(handle.fileno())
         return receipt
 
-    def _verify_embedded_selection(self, media, fingerprint, selected, *, manual_embedded=False):
+    def _verify_embedded_selection(self, media, fingerprint, selected, *, manual_embedded=False, flow3=False):
         """Same authenticated selected-file coordinates as the ordinary catalog."""
         from owner_selected_file_resolver import TorrServerSelectedFile, _one_basename
         from agy_v13_native_producer import retained_native_no_source
@@ -175,30 +180,30 @@ class DualSubtitleCatalog:
                 or _one_basename(selected.path) != media.filename
                 or not selected.path.lower().endswith(".mkv")):
             raise SubtitleApiError("DUAL_EMBEDDED_SELECTION_INVALID")
-        if type(manual_embedded) is not bool:
+        if type(manual_embedded) is not bool or type(flow3) is not bool or (manual_embedded and flow3):
             raise SubtitleApiError("DUAL_EMBEDDED_SELECTION_INVALID")
-        if not manual_embedded and not retained_native_no_source(self.root, media):
+        if not (manual_embedded or flow3) and not retained_native_no_source(self.root, media):
             raise SubtitleApiError("DUAL_EMBEDDED_NO_SOURCE_UNVERIFIED")
 
-    def read_embedded(self, media, fingerprint, selected, *, manual_embedded=False):
+    def read_embedded(self, media, fingerprint, selected, *, manual_embedded=False, flow3=False):
         """Read a partial EN capture, never an ordinary complete ai_en Asset."""
         from owner_embedded_smart_seek import load_capture
         self._verify_embedded_selection(media, fingerprint, selected,
-                                        manual_embedded=manual_embedded)
+                                        manual_embedded=manual_embedded, flow3=flow3)
         return load_capture(self.root, fingerprint, selected.length)
 
-    def capture_embedded(self, media, fingerprint, selected, reader, *, manual_embedded=False):
+    def capture_embedded(self, media, fingerprint, selected, reader, *, manual_embedded=False, flow3=False):
         """One bounded step through the existing Owner; manual intent permits demand reads."""
         from owner_torrserver_embedded_en import OwnerTorrServerEmbeddedEnglishReader
         from owner_embedded_smart_seek import EmbeddedCapture
         self._verify_embedded_selection(media, fingerprint, selected,
-                                        manual_embedded=manual_embedded)
+                                        manual_embedded=manual_embedded, flow3=flow3)
         if not isinstance(reader, OwnerTorrServerEmbeddedEnglishReader):
             raise SubtitleApiError("DUAL_EMBEDDED_READER_INVALID")
         saved = reader.extract_warm(media, selected=selected, private_root=self.root,
-                                    direct_ranges=manual_embedded)
+                                    direct_ranges=(manual_embedded or flow3))
         durable = self.read_embedded(media, fingerprint, selected,
-                                     manual_embedded=manual_embedded)
+                                     manual_embedded=manual_embedded, flow3=flow3)
         if (not isinstance(saved, EmbeddedCapture) or durable is None
                 or saved.index != durable.index or saved.cues != durable.cues):
             raise SubtitleApiError("DUAL_EMBEDDED_CAPTURE_UNCOMMITTED")

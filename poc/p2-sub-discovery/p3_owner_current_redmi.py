@@ -26,6 +26,12 @@ from owner_torrserver_readonly import OwnerTorrServerReader
 from p3_redmi_current_state import SignedRedmiStateCache, RedmiStateRejected
 
 
+def _source_mode(choice: str) -> str:
+    if choice.startswith("F3_"):
+        return "f3"
+    return "embedded" if choice.startswith("EMBEDDED_") else "auto"
+
+
 class OwnerTvStateUnavailable(ValueError):
     """Safe sanitized HOLD reason."""
 
@@ -79,8 +85,7 @@ class OwnerCurrentRedmiReader:
                     or first.torrent_hash != second.torrent_hash
                     or first.file_index != second.file_index
                     or first.kind != second.kind or first.boot_id != second.boot_id
-                    or first.subtitle_choice.startswith("EMBEDDED_") !=
-                       second.subtitle_choice.startswith("EMBEDDED_")):
+                    or _source_mode(first.subtitle_choice) != _source_mode(second.subtitle_choice)):
                 raise OwnerTvStateUnavailable("P3_TV_STATE_CHANGED")
             if type(allowed) is not bool or type(rights) is not bool or vi not in (
                     "ABSENT", "PRESENT", "UNKNOWN"):
@@ -99,9 +104,9 @@ class OwnerCurrentRedmiReader:
             tv_session_id=state.tv_session_id,
             torrent_hash=state.torrent_hash, file_index=state.file_index,
             video_name=name, owner_auto_enabled=allowed,
-            subtitle_choice=state.subtitle_choice.removeprefix("EMBEDDED_"),
+            subtitle_choice=state.subtitle_choice.removeprefix("EMBEDDED_").removeprefix("F3_"),
             media_rights_approved=rights, local_vi_state=vi,
-            source_mode="embedded" if state.subtitle_choice.startswith("EMBEDDED_") else "auto")
+            source_mode=_source_mode(state.subtitle_choice))
 
     def read_v3(self) -> CurrentPlaying:
         state, name, allowed, rights, vi = self._current()
@@ -111,7 +116,7 @@ class OwnerCurrentRedmiReader:
             tv_session_id=state.tv_session_id,
             torrent_hash=state.torrent_hash, file_index=state.file_index,
             video_name=name, owner_auto_enabled=allowed,
-            viewer_choice=state.subtitle_choice.removeprefix("EMBEDDED_"),
+            viewer_choice=state.subtitle_choice.removeprefix("EMBEDDED_").removeprefix("F3_"),
             media_rights_approved=rights, local_vi_state=vi,
             native_p4_media_key=state.native_p4_media_key,
-            source_mode="embedded" if state.subtitle_choice.startswith("EMBEDDED_") else "auto")
+            source_mode=_source_mode(state.subtitle_choice))

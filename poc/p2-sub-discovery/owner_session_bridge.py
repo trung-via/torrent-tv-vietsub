@@ -192,7 +192,7 @@ class PreProviderTransient(RuntimeError):
     _REASONS = frozenset({
         "V3_TV_READER_UNAVAILABLE", "V3_CURRENT_MEDIA_UNAVAILABLE",
         "V3_SERVER_READER_UNAVAILABLE", "V3_TV_REFRESH_UNAVAILABLE",
-        "AGY_OWNER_PREFLIGHT_UNAVAILABLE",
+        "AGY_OWNER_PREFLIGHT_UNAVAILABLE", "F3_EN_INVENTORY_UNAVAILABLE",
     })
 
     def __init__(self, reason: str):
@@ -297,7 +297,7 @@ def _authorized_selection(value: object, fingerprint: str | None,
     fields = {"server_id", "torrent_hash", "file_index"}
     if not isinstance(value, dict) or set(value) not in (fields, fields | {"source_mode"}):
         raise ValueError("OWNER_BRIDGE_BACKGROUND_SELECTION_INVALID")
-    if "source_mode" in value and value["source_mode"] != "embedded":
+    if "source_mode" in value and value["source_mode"] not in ("embedded", "f3"):
         raise ValueError("OWNER_BRIDGE_BACKGROUND_SELECTION_INVALID")
     server, torrent, index = (value["server_id"], value["torrent_hash"],
                               value["file_index"])
@@ -310,8 +310,8 @@ def _authorized_selection(value: object, fingerprint: str | None,
                            .encode("utf-8")).hexdigest() != fingerprint):
         raise ValueError("OWNER_BRIDGE_BACKGROUND_SELECTION_INVALID")
     result = {"server_id": server, "torrent_hash": torrent, "file_index": index}
-    if value.get("source_mode") == "embedded":
-        result["source_mode"] = "embedded"
+    if value.get("source_mode") in ("embedded", "f3"):
+        result["source_mode"] = value["source_mode"]
     return result
 
 
@@ -553,7 +553,7 @@ def poll_private_events(
                 capture_ms = getattr(result, "embedded_capture_ms", None)
                 translate_ms = getattr(result, "embedded_translate_ms", None)
                 manual = (event.authorized_selection is not None and
-                          event.authorized_selection.get("source_mode") == "embedded")
+                          event.authorized_selection.get("source_mode") in ("embedded", "f3"))
                 progress = (manual and embedded in ("WAIT_CACHE", "PARTIAL")
                             and type(new_en) is int and new_en > 0)
                 if embedded is not None and type(capture_ms) is int:
