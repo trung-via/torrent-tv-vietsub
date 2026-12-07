@@ -12,7 +12,7 @@ class NoRedirect(HTTPRedirectHandler):
     def redirect_request(self,*args): return None
 root=pathlib.Path(os.environ["LOCALAPPDATA"])/"TorrentTVVietsub"
 owner=root/"OwnerBridge"
-out=dict(scope="UNVERIFIED",event="NONE",retry="NONE",mode="NONE",p4="NONE",layout="UNVERIFIED",cache="UNVERIFIED",header="UNKNOWN",tail="UNKNOWN",en=-1,index=-1,segments=-1,vi_committed=-1,pieces=-1,complete=-1,claims=0,dispatches=0,search_markers=0,reason="NONE",event_steps=0,event_en=-1,event_vi=-1,pid_p4_activate=0,pid_p4_200=0,pid_p4_204=0,en_near=-1,vi_near=-1,index_near=-1,en_end_ms=-1,vi_end_ms=-1,voice_near=-1,voice_end_ms=-1,voice_a_ready=-1,voice_b_ready=-1,voice_a_near=-1,voice_b_near=-1,voice_a_bad=-1,voice_b_bad=-1,voice_a_end_ms=-1,voice_b_end_ms=-1,voice_a_missing_ms=-1,voice_b_missing_ms=-1,pid_voice_fail=0,pid_voice_partial=0,pid_voice_yield=0,pid_voice_register_fail=0,trace_read_ok=0,block_reason="NONE",pid_voice_manifest=0,pid_voice_wav=0,pid_voice_source_hold=0,pid_voice_verify_hold=0,key_read="UNVERIFIED",block_type="UNKNOWN",block_site="UNKNOWN",voice_a_sample=0,voice_b_sample=0,voice_a_build_ms=0,voice_b_build_ms=0,voice_a_audio_ms=0,voice_b_audio_ms=0,voice_a_inflight=0,voice_b_inflight=0,voice_a_prefix_ms=-1,voice_b_prefix_ms=-1,history_claims=0,voice_b_total=-1,voice_b_verified=-1,voice_b_60_ready=-1,voice_b_60_total=-1,voice_b_120_ready=-1,voice_b_120_total=-1,new_wav_count=0,new_wav_build_ms=0,new_wav_audio_ms=0,cunk_new_wav_count=0,cunk_new_wav_build_ms=0,cunk_new_wav_audio_ms=0,bench_candidates=0,bench_age_ms=-1,bench_en_ms=-1,bench_first_segment_ms=-1,bench_vi_ms=-1,bench_wav_ms=-1,bench_wav_start_ms=-1,bench_prior_en=0,bench_prior_vi=0,bench_prior_wav=0,bench_first_wav_build_ms=-1,bench_first_wav_duration_ms=-1,bench_event_new=0)
+out=dict(scope="UNVERIFIED",event="NONE",retry="NONE",mode="NONE",p4="NONE",layout="UNVERIFIED",cache="UNVERIFIED",header="UNKNOWN",tail="UNKNOWN",en=-1,index=-1,segments=-1,vi_committed=-1,pieces=-1,complete=-1,claims=0,dispatches=0,search_markers=0,reason="NONE",event_steps=0,event_en=-1,event_vi=-1,pid_p4_activate=0,pid_p4_200=0,pid_p4_204=0,en_near=-1,vi_near=-1,index_near=-1,en_end_ms=-1,vi_end_ms=-1,voice_near=-1,voice_end_ms=-1,voice_a_ready=-1,voice_b_ready=-1,voice_a_near=-1,voice_b_near=-1,voice_a_bad=-1,voice_b_bad=-1,voice_a_end_ms=-1,voice_b_end_ms=-1,voice_a_missing_ms=-1,voice_b_missing_ms=-1,pid_voice_fail=0,pid_voice_partial=0,pid_voice_yield=0,pid_voice_register_fail=0,trace_read_ok=0,block_reason="NONE",pid_voice_manifest=0,pid_voice_wav=0,pid_voice_source_hold=0,pid_voice_verify_hold=0,key_read="UNVERIFIED",block_type="UNKNOWN",block_site="UNKNOWN",voice_a_sample=0,voice_b_sample=0,voice_a_build_ms=0,voice_b_build_ms=0,voice_a_audio_ms=0,voice_b_audio_ms=0,voice_a_inflight=0,voice_b_inflight=0,voice_a_prefix_ms=-1,voice_b_prefix_ms=-1,history_claims=0,voice_b_total=-1,voice_b_verified=-1,voice_b_60_ready=-1,voice_b_60_total=-1,voice_b_120_ready=-1,voice_b_120_total=-1,new_wav_count=0,new_wav_build_ms=0,new_wav_audio_ms=0,cunk_new_wav_count=0,cunk_new_wav_build_ms=0,cunk_new_wav_audio_ms=0,bench_candidates=0,bench_age_ms=-1,bench_en_ms=-1,bench_first_segment_ms=-1,bench_vi_ms=-1,bench_wav_ms=-1,bench_wav_start_ms=-1,bench_prior_en=0,bench_prior_vi=0,bench_prior_wav=0,bench_first_wav_build_ms=-1,bench_first_wav_duration_ms=-1,bench_event_new=0,bench_voice_a=0,bench_voice_b=0,bench_exact_new_count=0,bench_exact_build_ms=0,bench_exact_audio_ms=0,bench_tv_overlay_ms=-1,bench_tv_audio_marks=0,bench_tv_log_read=0)
 def read(p,cap):
     if p.is_symlink() or not p.is_file() or not 0<p.stat().st_size<=cap:raise ValueError("READ")
     return json.loads(p.read_bytes())
@@ -248,11 +248,33 @@ def main():
                     doc=ET.fromstring(prefs.stdout)
                     keys={v.attrib["name"][9:] for v in doc.findall("string") if re.fullmatch(r"embedded\.media\.[a-f0-9]{64}",v.attrib.get("name","")) and v.text==src}
                     if len(keys)!=1:return "SOURCE_KEY_NOT_UNIQUE",None
+                    app=call("-s",serial,"shell","pidof",pkg)
+                    pid=app.stdout.decode("ascii","replace").strip()
+                    if re.fullmatch(r"\d+",pid):
+                        log=call("-s",serial,"logcat","-d","-t","5000","-v","epoch","--pid="+pid,"-s","TorrentTV-Vietsub:I")
+                        if log.returncode==0:
+                            out["bench_tv_log_read"]=1
+                            markers=[]
+                            for line in log.stdout.decode("utf-8","replace").splitlines():
+                                m=re.match(r"^(\d{9,12}\.\d+)\s+.*?\b(P4_TV_SESSION_ACCEPTED|P4_TV_OVERLAY_INSTALLED|P4_VOICE_ADAPTIVE_PHRASE_SWITCH)\s*$",line)
+                                if m and float(m.group(1))>=t0:markers.append((float(m.group(1)),m.group(2)))
+                            sessions=[ts for ts,k in markers if k=="P4_TV_SESSION_ACCEPTED"]
+                            if len(sessions)==1:
+                                overlays=[ts for ts,k in markers if k=="P4_TV_OVERLAY_INSTALLED" and ts>=sessions[0]]
+                                if overlays:out["bench_tv_overlay_ms"]=delta(min(overlays))
+                                out["bench_tv_audio_marks"]=sum(k=="P4_VOICE_ADAPTIVE_PHRASE_SWITCH" and ts>=sessions[0] for ts,k in markers)
                     return "NATIVE_SOURCE_MATCH",keys.pop()
                 try:out["key_read"],mk=native_key()
                 except Exception:out["key_read"]="PREFS_UNAVAILABLE";mk=None
                 if mk is None:return
-                exact=[v for v in new if v["media_key"]==mk and v["source_sha256"]==src and v["voice_id"]==HA_MY_VOICE_ID]
+                exact=[v for v in new if v["media_key"]==mk and v["source_sha256"]==src and v["voice_id"] in (ADAPTIVE_VOICE_ID,HA_MY_VOICE_ID)]
+                out["bench_voice_a"]=sum(v["voice_id"]==ADAPTIVE_VOICE_ID for v in exact)
+                out["bench_voice_b"]=sum(v["voice_id"]==HA_MY_VOICE_ID for v in exact)
+                selected=ADAPTIVE_VOICE_ID if out["bench_voice_a"] and not out["bench_voice_b"] else HA_MY_VOICE_ID if out["bench_voice_b"] and not out["bench_voice_a"] else None
+                exact=[v for v in exact if v["voice_id"]==selected]
+                out["bench_exact_new_count"]=len(exact)
+                out["bench_exact_build_ms"]=sum(v["build_ms"] for v in exact)
+                out["bench_exact_audio_ms"]=sum(v["duration_ms"] for v in exact)
                 out["cunk_new_wav_count"]=len(exact)
                 out["cunk_new_wav_build_ms"]=sum(v["build_ms"] for v in exact)
                 out["cunk_new_wav_audio_ms"]=sum(v["duration_ms"] for v in exact)
@@ -276,7 +298,7 @@ def main():
                             receipt=store.read(u)
                             if receipt is not None:
                                 verified+=1
-                                if label=="b":first_wavs.append((rec.stat().st_mtime,u,receipt))
+                                if voice==selected:first_wavs.append((rec.stat().st_mtime,u,receipt))
                                 # WAV's inode is the synthesis temp file; creation
                                 # to committed JSON mtime is only an approximation.
                                 birth=getattr(wav.stat(),"st_birthtime",None)
@@ -298,7 +320,7 @@ def main():
                     out["voice_"+label+"_audio_ms"]=sum(dur)
                     prefix=[]
                     ready_keys={u.tts_key for u in ready}
-                    if label=="b":
+                    if voice==selected:
                         out["voice_b_total"]=len(units)
                         out["voice_b_verified"]=verified
                         for sec in (60,120):
