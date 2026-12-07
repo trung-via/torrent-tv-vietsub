@@ -138,6 +138,30 @@ class FanoutTests(unittest.TestCase):
             flow.close(wait=True)
         self.assertEqual([r.media_key for r in audio], [KEY])
 
+    def test_avd14_voice_stage_timing_uses_exact_requested_revision(self):
+        audio, events = [], []
+        flow = DualSubtitleVoiceConsumer(
+            subtitle_sink=lambda *_: None, voice_sink=audio.append,
+            require_request=True, status=lambda code, **ctx: events.append((code,ctx)))
+        rev = mkrev()
+        try:
+            flow.offer(rev)
+            self.assertEqual(events, [])
+            flow.request_media(KEY,SRC,at_ms=1000)
+            flow.offer(rev)
+        finally:
+            flow.close(wait=True)
+        self.assertEqual(audio, [rev])
+        self.assertEqual([code for code,_ in events],
+            ["VOICEOVER_REQUESTED", "VOICEOVER_REVISION_QUEUED", "VOICEOVER_REVISION_STARTED"])
+        times = [ctx["epoch_ms"] for _,ctx in events]
+        self.assertTrue(all(type(t) is int and t > 0 for t in times))
+        for _,ctx in events:
+            self.assertEqual((ctx["media_key"],ctx["source_sha256"],ctx["at_ms"]),
+                             (KEY,SRC,1000))
+        for _,ctx in events[1:]:
+            self.assertEqual((ctx["version"],ctx["revision_sha256"]),(rev.version,rev.sha256))
+
     def test_old_voice_history_is_bounded_and_exact_request_restores_work(self):
         old = mkrev()
         audio = []
