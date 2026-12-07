@@ -301,7 +301,7 @@ def main():
                 out["bench_voice_a"]=sum(v["voice_id"]==ADAPTIVE_VOICE_ID for v in exact)
                 out["bench_voice_b"]=sum(v["voice_id"]==HA_MY_VOICE_ID for v in exact)
                 selected=ADAPTIVE_VOICE_ID if out["bench_voice_a"] and not out["bench_voice_b"] else HA_MY_VOICE_ID if out["bench_voice_b"] and not out["bench_voice_a"] else None
-                exact=[v for v in exact if v["voice_id"]==selected]
+                exact=[v for v in exact if selected is None or v["voice_id"]==selected]
                 out["bench_exact_new_count"]=len(exact)
                 out["bench_exact_build_ms"]=sum(v["build_ms"] for v in exact)
                 out["bench_exact_audio_ms"]=sum(v["duration_ms"] for v in exact)
@@ -328,7 +328,7 @@ def main():
                             receipt=store.read(u)
                             if receipt is not None:
                                 verified+=1
-                                if voice==selected:first_wavs.append((rec.stat().st_mtime,u,receipt))
+                                if selected is None or voice==selected:first_wavs.append((rec.stat().st_mtime,u,receipt,voice))
                                 # WAV's inode is the synthesis temp file; creation
                                 # to committed JSON mtime is only an approximation.
                                 birth=getattr(wav.stat(),"st_birthtime",None)
@@ -362,12 +362,12 @@ def main():
                         prefix.append(u.end_ms)
                     out["voice_"+label+"_prefix_ms"]=max(prefix,default=0)
                 if first_wavs:
-                    ts,u,receipt=min(first_wavs,key=lambda x:x[0])
+                    ts,u,receipt,first_voice=min(first_wavs,key=lambda x:x[0])
                     out["bench_wav_ms"]=delta(ts)
                     out["bench_prior_wav"]=int(ts<t0)
                     out["bench_wav_start_ms"]=u.start_ms
                     out["bench_first_wav_duration_ms"]=receipt.duration_ms
-                    matches=[v for v in exact if v["start_ms"]==u.start_ms and v["end_ms"]==u.end_ms and v["cue_number"]==u.number]
+                    matches=[v for v in exact if v["voice_id"]==first_voice and v["start_ms"]==u.start_ms and v["end_ms"]==u.end_ms and v["cue_number"]==u.number]
                     if len(matches)==1:out["bench_first_wav_build_ms"]=matches[0]["build_ms"]
             out["trace_read_ok"]=1
         except Exception:
