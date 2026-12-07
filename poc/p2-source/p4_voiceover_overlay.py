@@ -160,7 +160,7 @@ START = """        p4LanScope = P4LanScope(host, port, sessionId, secret.clone()
             sourceSha256, secret, certPinSha256)
         p4VoiceMode = "SUBS"
         handler.post(p4VoiceTick)
-        val autoVoice = p4Flow3VoiceRequest === r && index() == r.index
+        val autoVoice = r != null && p4Flow3VoiceRequest === r && index() == r.index
         p4Flow3VoiceRequest = null
         if (autoVoice) setP4VoiceMode("VOICE")"""
 
