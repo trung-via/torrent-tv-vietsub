@@ -92,6 +92,9 @@ def main():
         try:
             e=read(p,8192);a=e.get("authorized_selection",{})
             if a.get("source_mode")!="embedded":continue
+            # Match only the Human-supplied public title/year locally; never emit filename.
+            title_tokens=re.findall(r"[a-z0-9]+",str(e.get("selected_video_filename","")).lower())
+            if "odyssey" not in title_tokens or "2026" not in title_tokens:continue
             eid=e.get("event_id","");fp=e.get("source_fingerprint","")
             if not max(epoch,1796660761)<=p.stat().st_mtime<=time.time():continue
             if eid not in claimed or e.get("schema")!="TTV-OWNER-VIDEO-EVENT-V4" or not re.fullmatch("[a-f0-9]{32}",eid) or p.stem!="event-"+eid or not re.fullmatch("[a-f0-9]{64}",fp):continue
