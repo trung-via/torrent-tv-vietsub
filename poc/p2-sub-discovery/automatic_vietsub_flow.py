@@ -293,7 +293,7 @@ class AutomaticVietsubFlow:
         return result
 
     def _embedded_step(self, media, fingerprint, selected, on_aggregate, *,
-                       manual_embedded=False):
+                       manual_embedded=False, flow3=False):
         """One bounded capture/translation step; never marks a whole film ready.
 
         The caller owns the existing event claim. P4 delivery is a consumer
@@ -304,13 +304,13 @@ class AutomaticVietsubFlow:
         from automatic_lean120_worker import Lean120PreflightUnavailable
         catalog = DualSubtitleCatalog(self.cache_root, native=True)
         saved = catalog.read_embedded(media, fingerprint, selected,
-                                      manual_embedded=manual_embedded)
+                                      manual_embedded=manual_embedded, flow3=flow3)
         prior_count = len(saved.cues) if saved is not None else 0
         started = monotonic()
         try:
             saved = catalog.capture_embedded(
                 media, fingerprint, selected, self.torrent_embedded_en,
-                manual_embedded=manual_embedded)
+                manual_embedded=manual_embedded, flow3=flow3)
         except SmartSeekUnavailable as exc:
             # Retain the existing retry/consumer state, but expose the exact
             # typed reason (no media identity, subtitle text or URL in logs).
@@ -341,7 +341,7 @@ class AutomaticVietsubFlow:
         started = monotonic()
         try:
             aggregate = translate_segments(self.cache_root, saved, self.worker,
-                                           on_aggregate=deliver, fast_start=manual_embedded)
+                                           on_aggregate=deliver, fast_start=(manual_embedded or flow3))
         except Lean120PreflightUnavailable:
             # AGY discovery already had an effect. Do not route into the
             # old pre-provider retry exception, which releases the claim.
@@ -362,7 +362,7 @@ class AutomaticVietsubFlow:
                              local: object | None, *, selected=None,
                              on_embedded_aggregate=None,
                              embedded_resume_only=False,
-                             manual_embedded=False) -> AutoResult:
+                             manual_embedded=False, flow3=False) -> AutoResult:
         """Owner AI mode: cached EN, otherwise one AGY OpenSubtitles task.
 
         The older catalog's ai_en kind is deliberately preserved for P4 and
@@ -390,7 +390,63 @@ class AutomaticVietsubFlow:
                 raise
         native = getattr(self.source_acquirer, "native_v13", False) is True
         catalog = DualSubtitleCatalog(self.cache_root, native=native)
-        ai = catalog.read(media, fingerprint, "ai_en")
+        if flow3:
+            # Reuse an already verified complete F3 source, not a stale G1
+            # external pointer. Embedded checkpoints keep their own identity.
+            from owner_session_bridge import PreProviderTransient
+            from owner_embedded_smart_seek import SmartSeekUnavailable
+            ai = catalog.read(media, fingerprint, "f3_en")
+            if ai is not None and embedded_resume_only:
+                raise ValueError("AUTO_EMBEDDED_RESUME_PROOF_LOST")
+            if ai is None:
+                mkv = selected.path.lower().endswith(".mkv")
+                if embedded_resume_only or (mkv and catalog.read_embedded(
+                        media, fingerprint, selected, flow3=True) is not None):
+                    return self._embedded_step(media, fingerprint, selected,
+                                               on_embedded_aggregate, flow3=True)
+                state = self.torrent_embedded_en.inspect_english(media)
+                self.emit("AUTO_F3_EMBEDDED_EN=" + state)
+                en_asset = None
+                if state == "PRESENT":
+                    if mkv:
+                        try:
+                            return self._embedded_step(media, fingerprint, selected,
+                                                       on_embedded_aggregate, flow3=True)
+                        except SmartSeekUnavailable as exc:
+                            # Known EN, but Smart Seek cannot select the text
+                            # codec. Use the existing complete local extractor.
+                            # No transient/partial/unknown effect may reach here.
+                            if exc.code != "SMART_SEEK_EN_TEXT_TRACK_NOT_FOUND":
+                                raise
+                    en_asset = self.torrent_embedded_en.extract(
+                        media, private_root=self.cache_root)
+                else:
+                    # Existing companion-file reader, no second provider.
+                    # A failed or ambiguous inventory is never absence.
+                    if self.torrent_sidecars is None:
+                        raise PreProviderTransient("F3_EN_INVENTORY_UNAVAILABLE")
+                    try:
+                        inventory = self.torrent_sidecars.list_for_media(media)
+                        if inventory.en is not None:
+                            en_asset = self.torrent_sidecars.download(inventory, inventory.en)
+                    except TorrServerSubsUnavailable:
+                        raise PreProviderTransient("F3_EN_INVENTORY_UNAVAILABLE") from None
+                    if en_asset is None and (state != "ABSENT" or inventory.en_state != "ABSENT"):
+                        raise PreProviderTransient("F3_EN_INVENTORY_UNAVAILABLE")
+                if en_asset is not None:
+                    en_file = write_private_cache(self.cache_root, media, en_asset)
+                    ai = catalog.record(media, fingerprint, "f3_en", en_asset,
+                                        en_file, release_matched=False)
+                else:
+                    # Only verified absence of both media sources permits
+                    # the existing native OpenSubtitles EN route.
+                    ai = catalog.read(media, fingerprint, "ai_en")
+                    if ai is not None:
+                        asset = Asset(0, "en", "srt", ai.file.read_bytes(), ai.sha256, ai.cues)
+                        ai = catalog.record(media, fingerprint, "f3_en", asset,
+                                            ai.file, release_matched=True)
+        else:
+            ai = catalog.read(media, fingerprint, "ai_en")
         if embedded_resume_only:
             from agy_v13_native_producer import retained_native_no_source
             if (ai is not None or not native or selected is None
@@ -427,6 +483,8 @@ class AutomaticVietsubFlow:
             if native and selected is not None and on_embedded_aggregate is not None:
                 from agy_v13_native_producer import retained_native_no_source
                 if retained_native_no_source(self.cache_root, media):
+                    if flow3:
+                        return AutoResult("REVIEW_REQUIRED")
                     return self._embedded_step(media, fingerprint, selected,
                                                on_embedded_aggregate)
             try:
@@ -445,7 +503,7 @@ class AutomaticVietsubFlow:
                         raise PreProviderTransient("AGY_OWNER_PREFLIGHT_UNAVAILABLE") from None
                     if isinstance(exc, NativeTerminalNoSource):
                         self.emit("AUTO_EN_SOURCE=AGY_NATIVE_NO_SOURCE")
-                        if selected is not None and on_embedded_aggregate is not None:
+                        if not flow3 and selected is not None and on_embedded_aggregate is not None:
                             from agy_v13_native_producer import retained_native_no_source
                             if retained_native_no_source(self.cache_root, media):
                                 return self._embedded_step(media, fingerprint, selected,
@@ -463,6 +521,9 @@ class AutomaticVietsubFlow:
             en_file = write_private_cache(self.cache_root, media, en_asset)
             catalog.record(media, fingerprint, "ai_en", en_asset, en_file,
                            release_matched=True)
+            if flow3:
+                catalog.record(media, fingerprint, "f3_en", en_asset, en_file,
+                               release_matched=True)
             if not self._cache_index(
                     media.filename, source_fingerprint=fingerprint).exists():
                 self._remember_source(media.filename, en_file, en_asset,
@@ -518,7 +579,7 @@ class AutomaticVietsubFlow:
                        verified_selected_file=None,
                        on_embedded_aggregate=None,
                        embedded_resume_only=False,
-                       manual_embedded=False) -> AutoResult:
+                       manual_embedded=False, flow3=False) -> AutoResult:
         """A single owner-local call from an existing TV/media selection event.
 
         Search exactly once, download the unique highest-confidence source
@@ -552,10 +613,11 @@ class AutomaticVietsubFlow:
         elif local_source is not None:
             raise ValueError("AUTO_V3_LOCAL_SOURCE_REQUIRES_MEDIA")
 
-        if type(embedded_resume_only) is not bool or type(manual_embedded) is not bool:
+        if (type(embedded_resume_only) is not bool or type(manual_embedded) is not bool
+                or type(flow3) is not bool or (manual_embedded and flow3)):
             raise ValueError("AUTO_EMBEDDED_RESUME_INVALID")
         if (verified_selected_file is not None or on_embedded_aggregate is not None
-                or embedded_resume_only or manual_embedded):
+                or embedded_resume_only or manual_embedded or flow3):
             from owner_selected_file_resolver import TorrServerSelectedFile, _one_basename
             if (verified_media is None or not self.dual_mode
                     or getattr(self.source_acquirer, "native_v13", False) is not True
@@ -593,7 +655,7 @@ class AutomaticVietsubFlow:
                 selected=verified_selected_file,
                 on_embedded_aggregate=on_embedded_aggregate,
                 embedded_resume_only=embedded_resume_only,
-                manual_embedded=manual_embedded)
+                manual_embedded=manual_embedded, flow3=flow3)
 
         cached = self._reuse_source(
             video_name, source_fingerprint=source_fingerprint)
