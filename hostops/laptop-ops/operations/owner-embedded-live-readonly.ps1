@@ -91,7 +91,7 @@ def main():
         if p.suffix not in (".json",".review",".blocked",".done"):continue
         try:
             e=read(p,8192);a=e.get("authorized_selection",{})
-            if a.get("source_mode")!="f3":continue
+            if a.get("source_mode")!="embedded":continue
             eid=e.get("event_id","");fp=e.get("source_fingerprint","")
             if not max(epoch,1796660761)<=p.stat().st_mtime<=time.time():continue
             if eid not in claimed or e.get("schema")!="TTV-OWNER-VIDEO-EVENT-V4" or not re.fullmatch("[a-f0-9]{32}",eid) or p.stem!="event-"+eid or not re.fullmatch("[a-f0-9]{64}",fp):continue
@@ -101,10 +101,10 @@ def main():
         except Exception:continue
     out["bench_candidates"]=len(hits)
     if len(hits)!=1:
-        out["scope"]="NO_UNIQUE_F3_EVENT" if not hits else "MULTIPLE_F3_EVENTS"
+        out["scope"]="NO_UNIQUE_MANUAL_EVENT" if not hits else "MULTIPLE_MANUAL_EVENTS"
         return
     p,e,a=hits[0];eid=e["event_id"];fp=e["source_fingerprint"];th=a["torrent_hash"];idx=a["file_index"]
-    out["scope"]="UNIQUE_RECENT_F3";out["mode"]="F3"
+    out["scope"]="UNIQUE_RECENT_MANUAL";out["mode"]="EMBEDDED"
     t0=p.stat().st_mtime
     out["bench_age_ms"]=round((time.time()-t0)*1000)
     out["bench_event_new"]=1
@@ -371,7 +371,7 @@ def main():
             out["trace_read_ok"]=0
 
 try:main()
-except Exception:out["scope"]="PARTIAL_READ" if out["scope"] in ("UNIQUE_RECENT_F3","UNIQUE_HISTORICAL_MANUAL") else "READ_ERROR"
+except Exception:out["scope"]="PARTIAL_READ" if out["scope"] in ("UNIQUE_RECENT_MANUAL","UNIQUE_HISTORICAL_MANUAL") else "READ_ERROR"
 emit()
 '@
 $lines=@(& py -3 -I -B -c $py 2>$null)
