@@ -131,7 +131,7 @@ def _range(base, torrent_hash, file_index, size, lo, hi):
         raise SmartSeekUnavailable("SMART_SEEK_RANGE_IO") from None
 
 
-def selected_file_layout(doc, torrent_hash, file_index, path, size):
+def selected_file_layout(doc, torrent_hash, file_index, path, size, *, defer_missing=False):
     """Validate complete inventory; return torrent length, NOT a guessed offset.
 
     MatriX.152 Status sorts FileStats by path before assigning IDs. The pinned
@@ -143,8 +143,16 @@ def selected_file_layout(doc, torrent_hash, file_index, path, size):
     if not isinstance(doc, dict) or doc.get("hash") != torrent_hash:
         raise SmartSeekUnavailable("SMART_SEEK_MEDIA_CHANGED")
     files, total = doc.get("file_stats"), doc.get("torrent_size")
+    # AVD-14: absent inventory is not an identity contradiction. Explicit
+    # direct capture may wait for native metadata, but never infer offsets
+    # from the cached data.TorrServer.Files fallback or admit any bytes.
+    pending_total = defer_missing and (total is None or
+                                       (type(total) is int and total == 0))
+    if (defer_missing and (files is None or files == []) and
+            (pending_total or (type(total) is int and total >= size))):
+        raise SmartSeekUnavailable("SMART_SEEK_METADATA_UNAVAILABLE")
     if (not isinstance(files, list) or not 0 < len(files) <= 4096
-            or type(total) is not int or total < size):
+            or (not pending_total and (type(total) is not int or total < size))):
         raise SmartSeekUnavailable("SMART_SEEK_PIECE_MAPPING_UNVERIFIED")
     ids, names, lengths, selected = set(), set(), 0, None
     for f in files:
@@ -159,10 +167,12 @@ def selected_file_layout(doc, torrent_hash, file_index, path, size):
         lengths += f["length"]
         if f["id"] == file_index:
             selected = f
-    if lengths != total:
+    if not pending_total and lengths != total:
         raise SmartSeekUnavailable("SMART_SEEK_PIECE_MAPPING_UNVERIFIED")
     if selected is None or selected["path"] != path or selected["length"] != size:
         raise SmartSeekUnavailable("SMART_SEEK_MEDIA_CHANGED")
+    if pending_total:
+        raise SmartSeekUnavailable("SMART_SEEK_METADATA_UNAVAILABLE")
     return total
 
 
@@ -927,7 +937,8 @@ def selected_capture(config, media, selected, *, private_root=None, prior=None,
     base = "http://127.0.0.1:" + str(config.localhost_port)
     h = media.torrent_hash
     doc = _post(base, "/torrents", {"action": "get", "hash": h}, MAX_INDEX)
-    total = selected_file_layout(doc, h, selected.id, selected.path, selected.length)
+    total = selected_file_layout(doc, h, selected.id, selected.path, selected.length,
+                                 defer_missing=direct_ranges)
     fingerprint = _fingerprint(config.profile_id, h, selected.id)
     if private_root is not None:
         if prior is not None:
@@ -942,7 +953,8 @@ def selected_capture(config, media, selected, *, private_root=None, prior=None,
         c = _post(base, "/cache", {"action": "get", "hash": h}, 8*1024*1024)
         if not isinstance(c, dict) or not isinstance(c.get("Torrent"), dict):
             raise SmartSeekUnavailable("SMART_SEEK_METADATA_UNAVAILABLE")
-        if selected_file_layout(c["Torrent"], h, selected.id, selected.path, selected.length) != total:
+        if selected_file_layout(c["Torrent"], h, selected.id, selected.path, selected.length,
+                                defer_missing=direct_ranges) != total:
             raise SmartSeekUnavailable("SMART_SEEK_PIECE_MAPPING_CHANGED")
         return c
 
