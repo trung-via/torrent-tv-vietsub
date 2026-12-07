@@ -159,10 +159,10 @@ START = """        p4LanScope = P4LanScope(host, port, sessionId, secret.clone()
             host, port, sessionId, P1ProductionSubtitles.mediaKey(r, index()).orEmpty(),
             sourceSha256, secret, certPinSha256)
         p4VoiceMode = "SUBS"
+        handler.post(p4VoiceTick)
         val autoVoice = p4Flow3VoiceRequest === r && index() == r.index
         p4Flow3VoiceRequest = null
-        if (autoVoice) setP4VoiceMode("VOICE")
-        handler.post(p4VoiceTick)"""
+        if (autoVoice) setP4VoiceMode("VOICE")"""
 
 MENU = """        if (p4LanScope != null || p4OverlayState != null) {
             add(p4DelayLabel(), "AD01.25") { openP4Delay() }
