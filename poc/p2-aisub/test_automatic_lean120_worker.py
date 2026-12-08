@@ -520,6 +520,10 @@ class AutoLean120WorkerTests(unittest.TestCase):
             self.worker().run(bad)
         with self.assertRaisesRegex(ValueError, "AUTHORIZED_EN_HANDOFF_REQUIRED"):
             self.worker().run(replace(src, source_status="UNVERIFIED_OPEN_SUBTITLE"))
+        with self.assertRaisesRegex(ValueError, "AUTHORIZED_EN_HANDOFF_REQUIRED"):
+            self.worker().run(replace(src, source_language="ja"))
+        with self.assertRaisesRegex(ValueError, "AUTHORIZED_EN_HANDOFF_REQUIRED"):
+            self.worker().run(replace(src, source_status="ASSUMED_MATCHED_TIMED_TEXT"))
         with self.assertRaisesRegex(ValueError, "LEAN120_GLOSSARY_INVALID"):
             self.worker(glossary={"X": "Y" * 200}).run(src)
         with self.assertRaisesRegex(ValueError, "AUTO_LEAN120_RUNNER_INVALID"):

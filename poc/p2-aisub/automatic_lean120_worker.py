@@ -240,13 +240,15 @@ class AutomaticLean120Worker:
         if max_new_windows is not None and (
                 type(max_new_windows) is not int or max_new_windows != 1):
             raise ValueError("AUTO_LEAN120_PILOT_WINDOW_LIMIT_INVALID")
-        if not isinstance(handoff, AssumedEnglishSubtitle):
+        if (not isinstance(handoff, AssumedEnglishSubtitle) or
+                handoff.source_status != (
+                    "ASSUMED_MATCHED_EN_TIMED_TEXT" if handoff.source_language == "en"
+                    else "ASSUMED_MATCHED_TIMED_TEXT")):
             raise ValueError("AUTO_LEAN120_AUTHORIZED_EN_HANDOFF_REQUIRED")
         source = AssumedEnglishSubtitle.from_supplied(
             media_key=handoff.media_key, fmt=handoff.fmt,
             source_bytes=handoff.source_bytes, source_language=handoff.source_language)
-        if (source.source_status != handoff.source_status or
-            source.source_sha256 != handoff.source_sha256 or
+        if (source.source_sha256 != handoff.source_sha256 or
             source.cue_count != handoff.cue_count):
             raise ValueError("AUTO_LEAN120_SOURCE_CHANGED")
         selected_profile = self.profile_for_source(source)
