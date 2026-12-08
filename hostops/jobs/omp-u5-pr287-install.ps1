@@ -1,4 +1,4 @@
-# R2: reconcile R1 signer-count HOLD before first install; reuse retained verified backup.
+# R3: verify using SDK ApkVerifier typed certificates, not CLI certificate text. Reconcile R1/R2 before first install.
 Set-StrictMode -Version Latest
 $ErrorActionPreference='Stop'
 $PSNativeCommandUseErrorActionPreference=$false
@@ -73,24 +73,66 @@ $aapt=Join-Path $tool[0].FullName 'aapt2.exe'
 $jdk=@(Get-ChildItem -LiteralPath 'C:\Program Files\Eclipse Adoptium' -Directory|Where-Object{$_.Name -like 'jdk-21*' -and (Test-Path -LiteralPath (Join-Path $_.FullName 'bin\java.exe'))}|Sort-Object Name -Descending|Select-Object -First 1)
 if($jdk.Count -ne 1){throw 'FLOW3_DUAL_JAVA'}
 $env:JAVA_HOME=$jdk[0].FullName
-function Cert([string]$file,[string]$role){
-    $lines=@(& $signer verify --verbose --print-certs $file 2>&1)
-    $exit=$LASTEXITCODE
-    Write-Output -InputObject ('PR287_CERT_VERIFY_EXIT_'+$role+'='+$exit) | Out-Host
-    if($exit -ne 0){throw 'FLOW3_DUAL_APK_SIGNATURE'}
-    $raw=($lines|ForEach-Object{[string]$_}) -join "`n"
-    $counts=[regex]::Matches($raw,'(?im)^[ \t]*Number of signers\s*:\s*(\d+)[ \t]*\r?$')
-    $digests=[regex]::Matches($raw,'(?im)^[ \t]*Signer\s+#([1-9]\d*)\s+certificate\s+SHA-?256\s+digest\s*:[ \t]*([a-f0-9]{64}|(?:[a-f0-9]{2}:){31}[a-f0-9]{2})[ \t]*\r?$')
-    $allIds=@([regex]::Matches($raw,'(?im)^[ \t]*Signer\s+#([1-9]\d*)\b') | ForEach-Object{$_.Groups[1].Value} | Sort-Object -Unique)
-    $values=@($digests|ForEach-Object{$_.Groups[2].Value.Replace(':','').ToLowerInvariant()}|Sort-Object -Unique)
-    # Counts only; no subject name, certificate bytes, private paths or CLI text in log.
-    Write-Output -InputObject ('PR287_CERT_REPORTED_COUNT_'+$role+'='+$(if($counts.Count -eq 1){$counts[0].Groups[1].Value}else{'UNOBSERVED'})) | Out-Host
-    Write-Output -InputObject ('PR287_CERT_DIGEST_LINES_'+$role+'='+$digests.Count) | Out-Host
-    Write-Output -InputObject ('PR287_CERT_DISTINCT_IDS_'+$role+'='+$allIds.Count) | Out-Host
-    if($counts.Count -ne 1 -or $counts[0].Groups[1].Value -cne '1' -or
-       $allIds.Count -ne 1 -or $allIds[0] -cne '1' -or $values.Count -ne 1 -or
-       @($digests|Where-Object{$_.Groups[1].Value -cne '1'}).Count){throw 'FLOW3_DUAL_APK_SIGNER_COUNT'}
-    return $values[0]
+function VerifySignerPair {
+    # The selected SDK ships the verifier used by apksigner itself. Do not parse
+    # its human-facing signer labels; verify all supported schemes and the TV API.
+    $jar=Join-Path $tool[0].FullName 'lib\apksigner.jar'
+    $java=Join-Path $env:JAVA_HOME 'bin\java.exe'
+    if(!(Test-Path -LiteralPath $jar -PathType Leaf) -or !(Test-Path -LiteralPath $java -PathType Leaf)){throw 'PR287_APKSIG_SDK_UNAVAILABLE'}
+    $apiText=((& $adb -s $serial shell getprop ro.build.version.sdk 2>$null)|Out-String).Trim()
+    if($LASTEXITCODE -ne 0 -or $apiText -cnotmatch '^[1-9][0-9]{0,2}$'){throw 'PR287_TV_API_UNAVAILABLE'}
+    $api=[int]$apiText
+    Write-Output ('PR287_TV_API='+$api) | Out-Host
+    $javaSource=@'
+import com.android.apksig.ApkVerifier;
+import java.io.File;
+import java.security.cert.X509Certificate;
+import java.util.List;
+import java.util.Arrays;
+class TtvVerify {
+    private static byte[] verify(File apk, int api) throws Exception {
+        ApkVerifier.Result full = new ApkVerifier.Builder(apk).build().verify();
+        if (!full.isVerified() || full.getSignerCertificates().size() != 1) {
+            throw new IllegalStateException("FULL_SIGNATURE_OR_SIGNER_COUNT");
+        }
+        ApkVerifier.Result target = new ApkVerifier.Builder(apk)
+            .setMinCheckedPlatformVersion(api)
+            .setMaxCheckedPlatformVersion(api)
+            .build().verify();
+        List<X509Certificate> certs = target.getSignerCertificates();
+        if (!target.isVerified() || certs.size() != 1) {
+            throw new IllegalStateException("TARGET_SIGNATURE_OR_SIGNER_COUNT");
+        }
+        return certs.get(0).getEncoded();
+    }
+    public static void main(String[] args) throws Exception {
+        int api = Integer.parseInt(args[2]);
+        byte[] oldCert = verify(new File(args[0]), api);
+        System.out.println("PR287_APKSIG_OLD_VERIFIED");
+        byte[] newCert = verify(new File(args[1]), api);
+        System.out.println("PR287_APKSIG_NEW_VERIFIED");
+        System.out.println(Arrays.equals(oldCert,newCert)
+            ? "PR287_APKSIG_CERT_MATCH" : "PR287_APKSIG_CERT_MISMATCH");
+    }
+}
+'@
+    $temp=Join-Path $env:RUNNER_TEMP ('TtvVerify-'+$nonce+'.java')
+    try {
+        [IO.File]::WriteAllText($temp,$javaSource,[Text.UTF8Encoding]::new($false))
+        $result=@(& $java --class-path $jar $temp $old $apk $api 2>&1)
+        $exit=$LASTEXITCODE
+        Write-Output ('PR287_APKSIG_EXIT='+$exit) | Out-Host
+        $codes=@($result|ForEach-Object{([string]$_).Trim()}|Where-Object{$_ -cmatch '^PR287_APKSIG_(OLD_VERIFIED|NEW_VERIFIED|CERT_MATCH|CERT_MISMATCH)$'})
+        foreach($code in $codes){Write-Output $code | Out-Host}
+        if($exit -ne 0 -or $codes.Count -ne 3 -or $codes[0] -cne 'PR287_APKSIG_OLD_VERIFIED' -or $codes[1] -cne 'PR287_APKSIG_NEW_VERIFIED' -or $codes[2] -cnotin @('PR287_APKSIG_CERT_MATCH','PR287_APKSIG_CERT_MISMATCH')){
+            $known=@($result|ForEach-Object{[string]$_}|Where-Object{$_ -match 'FULL_SIGNATURE_OR_SIGNER_COUNT|TARGET_SIGNATURE_OR_SIGNER_COUNT|error:|Exception'})
+            Write-Output ('PR287_APKSIG_DIAGNOSTIC_LINES='+$known.Count) | Out-Host
+            throw 'PR287_APKSIG_VERIFY_UNAVAILABLE'
+        }
+        return ($codes[2] -ceq 'PR287_APKSIG_CERT_MATCH')
+    }finally{
+        if(Test-Path -LiteralPath $temp){Remove-Item -LiteralPath $temp -Force}
+    }
 }
 function Version([string]$file){
     $lines=@(& $aapt dump badging $file 2>$null)
@@ -99,11 +141,11 @@ function Version([string]$file){
     if($p.Count -ne 1 -or $p[0] -notmatch "versionCode='(\d+)'"){throw 'FLOW3_DUAL_APK_PACKAGE'}
     return [long]$Matches[1]
 }
-$oldcert=Cert $old 'OLD';$newcert=Cert $apk 'NEW'
+$signerMatch=VerifySignerPair
 $oldver=Version $old;$newver=Version $apk
-$proof=@{schema='TTV-FLOW3-DUAL-TV-PREFLIGHT-V1';nonce=$nonce;candidate=$candidate;new_sha256=$sha;old_sha256=$oldsha;old_version=$oldver;new_version=$newver;signer_match=($oldcert -ceq $newcert);player_foreground=$playing;observed_utc=[DateTimeOffset]::UtcNow.ToUnixTimeSeconds()}
+$proof=@{schema='TTV-FLOW3-DUAL-TV-PREFLIGHT-V1';nonce=$nonce;candidate=$candidate;new_sha256=$sha;old_sha256=$oldsha;old_version=$oldver;new_version=$newver;signer_match=$signerMatch;player_foreground=$playing;observed_utc=[DateTimeOffset]::UtcNow.ToUnixTimeSeconds()}
 [IO.File]::WriteAllText((Join-Path $rollback 'preflight.json'),($proof|ConvertTo-Json -Compress),[Text.UTF8Encoding]::new($false))
-if($oldcert -cne $newcert){Write-Output 'FLOW3_DUAL_TV_HOLD_SIGNER_MISMATCH';return}
+if(!$signerMatch){Write-Output 'FLOW3_DUAL_TV_HOLD_SIGNER_MISMATCH';return}
 if($newver -lt $oldver){Write-Output 'FLOW3_DUAL_TV_HOLD_VERSION_DOWNGRADE';return}
 if($playing){Write-Output 'FLOW3_DUAL_TV_HOLD_ACTIVE_PLAYBACK';return}
 Write-Output 'FLOW3_DUAL_TV_PREFLIGHT_PASS_ARM32_SIGNER_VERSION_ROLLBACK'
