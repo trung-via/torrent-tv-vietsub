@@ -1,9 +1,9 @@
 {
   "schema": "TTV-LAPTOP-HOSTOPS-OPERATION-V1",
-  "operation": "owner-autostart-audit",
-  "category": "diagnostics",
+  "operation": "torrserver-autostart-apply",
+  "category": "owner-maintenance",
   "risk": "ROUTINE",
-  "script_path": "hostops/laptop-ops/operations/owner-autostart-audit.ps1",
-  "script_sha256": "2602073f800f1d9f769b0d43202a88088ee1c122dcb2d76cd04bb89111c54d07",
+  "script_path": "hostops/laptop-ops/operations/torrserver-autostart-apply.ps1",
+  "script_sha256": "17bc1ade5425cc8c1b46954ffba1fcae3ee35de24eec1107a3d3ae0953a76b3f",
   "arguments": []
 }
