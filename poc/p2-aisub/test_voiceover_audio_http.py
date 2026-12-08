@@ -139,7 +139,7 @@ class PairedAudioLaneTests(unittest.TestCase):
             self.assertTrue(json.loads(data)["more"])
             self.assertEqual(planner.call_count, 1)
             code, _, data = self._get("/p4/voice/" + self.sid,
-                {**self._auth("manifest:32", "2"*32"), "X-P4-After-Cue": "32"}, lane=lane)
+                {**self._auth("manifest:32", "2"*32), "X-P4-After-Cue": "32"}, lane=lane)
             self.assertEqual(code, 200)
             self.assertEqual([x["cue_number"] for x in json.loads(data)["offers"]], [33])
             self.assertEqual(planner.call_count, 2)
