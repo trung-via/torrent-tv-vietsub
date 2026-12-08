@@ -4,6 +4,16 @@
 **Trạng thái:** `DRAFT_FOR_PR_REVIEW`; kiến trúc nền OMP + TorrServer và nguyên tắc độc lập AIOS đã được Human chọn. Các module agent/gateway/search ranking/AI voice-over là `PROPOSED`, chưa có E2E.  
 **Đọc cùng:** PROJECT_CONTRACT.md, PRD.md, ADR-0001/0002/0006/0007/0008, RESEARCH_ALIGNMENT_2026-10-28.md, DEVELOPMENT_WORKFLOWS.md.
 
+
+## 2026-12-08 — Current production source authority (True Flat audit candidate)
+
+The 2026-10-28 research diagram below is historical, not the current production routing specification. Live PROJECT_CONTRACT, AGENTS, later Human decisions, ROADMAP and exact source/receipts control their respective scope. At audited main `7199c6268d51963a30e1544eb7839bb21ff19dd4`, current source uses OMP v0.30.4 composition (OMP `92e3122880b9b7c0dd16224e001a03e837996393`, 2160player `54ad1a13a398edfe324be1d4956424272df90d00`) via `hostops/jobs/omp-u5-p4-cursor.ps1`. It imports pinned G2/P4/P3 historical overlay sources from `a6bd7882054b2d942809502c34c25c5b9c682cd1`, then applies current G1, cursor, Flow3 and G3 overlay. This is a build recipe, not proof of installed APK. Do not treat old pinned source or branches as disposable until dependencies are traced.
+
+- F3: existing Brain/HostOps typed movie operation, Windows Owner and AGY Neon Low; existing TV preparation and exact one-shot intent; EN embedded/companion first, external EN only on reliable absence; auto VOICE only for the exact F3 request. Manual G1 remains separate.
+- Manual Embedded: prefer EN; if no usable EN, supported JA/KO/TH/ZH text tracks feed the same progressive LEAN120 and signed P4. #286 source merged; actual device/install evidence remains distinct.
+- G3: existing Vietnamese revision drives the selected VieNeu voice and signed P4 audio timeline; no additional worker, ranker, gateway or global Auto VOICE. Existing AVD targets and evidence remain in ROADMAP.
+- HostOps current trusted route is `.github/workflows/torrent-tv-hostops.yml`, inbox #196 and `hostops/owner-laptop-ops-dispatch` (audited `115016162b92556108751b159b8acceb966d8713`), not the retired movie ingress. Keep exact request and operation pin. Source audit does not authorize host or device effects.
+
 ## 1. Hai hệ thống hoàn toàn tách biệt
 
 ### A. Product runtime (không có AIOS)

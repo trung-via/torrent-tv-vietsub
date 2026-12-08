@@ -422,6 +422,23 @@ def patch_embedded_activity(text: str) -> str:
 # EF-R05C: source intent belongs to the existing P3 session and G1 per-media
 # preferences. No second transport or worker; old auto preference defaults
 # to "auto", and old cached files remain usable in their original mode.
+def patch_flow3_admission(text: str) -> str:
+    return once(text, '''        if (current.requestedByViewer) return true
+        if (!P1ProductionSubtitles.selectAutomaticSource(
+                ctx, request, selectedIndex, current.sourceMode)) return false
+        if (previous !== current) {''',
+                '''        val flow3Id = if (flow3) request.flow3Vietsub else null
+        if (flow3 && (flow3Id == null || selectedIndex != request.index)) return false
+        if (!current.requestedByViewer && !P1ProductionSubtitles.selectAutomaticSource(
+                ctx, request, selectedIndex, current.sourceMode)) return false
+        // Preserve the existing durable one-shot key. Reserve only after local
+        // admission and before any P3 enqueue; never release on transport uncertainty.
+        if (flow3Id != null && !ctx.getSharedPreferences("ttv-flow3-vietsub-v1", Context.MODE_PRIVATE)
+                .edit().putBoolean(flow3Id, true).commit()) return false
+        if (current.requestedByViewer) return true
+        if (previous !== current) {''')
+
+
 def patch_manual_publisher(text: str) -> str:
     text = once(text, '"PLAYBACK_CLOSED", "VIEWER_VIETSUB_REQUESTED",',
                 '"PLAYBACK_CLOSED", "VIEWER_VIETSUB_REQUESTED", "VIEWER_EMBEDDED_REQUESTED", "VIEWER_F3_REQUESTED",')
@@ -441,6 +458,7 @@ def patch_manual_publisher(text: str) -> str:
         if (!P1ProductionSubtitles.selectAutomaticSource(
                 ctx, request, selectedIndex, current.sourceMode)) return false
         if (previous !== current) {''')
+    text = patch_flow3_admission(text)
     text = once(text, '        if (current.requestedByViewer) return true\n        current.requestedByViewer = true',
                 '        current.requestedByViewer = true')
     old = 'enqueue(ctx.applicationContext, current, "VIEWER_VIETSUB_REQUESTED", onDelivery)'
@@ -569,9 +587,9 @@ def patch_manual_activity(text: str) -> str:
     text = once(text, '        if (allowed) {\n            p3ActivationAttempts = 0',
                 '        if (allowed) {\n            p4Flow3VoiceRequest = if (flow3 && current.flow3Vietsub != null && selectedIndex == current.index) current else null\n            clearP4Overlay()\n            engine.selectSubtitle(null)\n            p3ActivationAttempts = 0')
     text = once(text, 'if (!consumed.edit().putBoolean(id, true).commit()) return\n        requestVietsubForCurrent(current)',
-                'if (!consumed.edit().putBoolean(id, true).commit()) return\n        requestVietsubForCurrent(current, flow3 = true)')
+                '// The publisher reserves the same one-shot only after local admission.\n        requestVietsubForCurrent(current, flow3 = true)')
     text = once(text, 'showMessage("Đang gửi yêu cầu tìm Vietsub cho phim này đến PC...", false)',
-                '''showMessage(if (manualEmbedded) "Đang đọc phụ đề EN trong phim..."
+                '''showMessage(if (manualEmbedded) "Đang đọc phụ đề có sẵn trong phim..."
                 else "Đang gửi yêu cầu tìm Vietsub cho phim này đến PC...", false)''')
     text = once(text, '                beginP4Activation(expectedEmbeddedSource = restored)',
                 '''                // Before a source-specific tap's P3 receipt, the PC
@@ -583,7 +601,7 @@ def patch_manual_activity(text: str) -> str:
             P1ProductionSubtitles.automaticSourceMode(applicationContext, session.request, index()) == "embedded" &&
             (p4LanScope != null || p4ActivationInFlight || restoredEmbeddedSource() != null ||
                 P3SelectedMediaPublisher.viewerRequested(applicationContext, session.request, index(), engine is VlcEngine))
-        add(if (embeddedActive) "Tắt dịch EN trong phim" else "Dịch phụ đề EN trong phim", "AD01.26") {
+        add(if (embeddedActive) "Tắt dịch phụ đề có sẵn" else "Dịch phụ đề có sẵn trong phim", "AD01.26") {
             val current = if (::session.isInitialized) session.request else null
             if (embeddedActive) cancelP3ViewerAndP4(current)
             else requestVietsubForCurrent(current, manualEmbedded = true)
@@ -595,7 +613,7 @@ def patch_manual_activity(text: str) -> str:
         val receiver = p4SignedReceiver ?: return "P4_NOT_PAIRED"''')
     text = once(text, 'showMessage("Vietsub AI chưa sẵn sàng. Có thể bật lại.", true)',
                 '''showMessage(if (P1ProductionSubtitles.automaticSourceMode(applicationContext, playing, index()) == "embedded")
-                    "Chưa có EN nhúng phù hợp hoặc dữ liệu phim chưa đủ. Có thể thử lại."
+                    "Chưa có phụ đề nhúng phù hợp hoặc dữ liệu phim chưa đủ. Có thể thử lại."
                     else "Vietsub AI chưa sẵn sàng. Có thể bật lại.", true)''')
     return text
 
