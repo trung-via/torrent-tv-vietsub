@@ -6,7 +6,6 @@ neither operation calls AGY, TTS or creates another HTTP listener.
 """
 from __future__ import annotations
 
-import hashlib
 import json
 import re
 from threading import Lock
@@ -20,7 +19,6 @@ from voiceover_vieneu import DEFAULT_VOICE_CACHE_ID
 _KEY = re.compile(r"[0-9a-f]{64}\Z")
 _PAGE = 32
 _MAX_ENTRIES = 8192
-_MAX_WAV_BYTES = 3_000_000
 
 
 class VoiceoverAudioLane:
@@ -145,10 +143,8 @@ class VoiceoverAudioLane:
             )
             page = rows[:_PAGE]
         # Signed per-cue envelopes use exactly the EXISTING paired secret.
-        offers = [
-            vars(signer(feed, rev, receipt, selected))
-            for _number, (rev, _cue, receipt) in page
-        ]
+        entries = tuple((rev, receipt) for _number, (rev, _cue, receipt) in page)
+        offers = [vars(offer) for offer in signer(feed, entries, selected)] if entries else []
         document = {
             "schema": "TTV-P4-VOICEOVER-MANIFEST-V1",
             "session_id": feed.session_id,
@@ -183,13 +179,8 @@ class VoiceoverAudioLane:
         if selected is None:
             return None
         _rev, cue, receipt = selected
-        if self.store.read(cue) != receipt:
+        verified = self.store.read_verified(cue)
+        if verified is None or verified[0] != receipt:
             raise ValueError("P4_VOICE_WAV_NO_LONGER_VERIFIED")
-        path = self.store.root / receipt.filename
-        if path.is_symlink() or not path.is_file() \
-                or not 44 <= path.stat().st_size <= _MAX_WAV_BYTES:
-            raise ValueError("P4_VOICE_WAV_INVALID")
-        payload = path.read_bytes()
-        if hashlib.sha256(payload).hexdigest() != receipt.wav_sha256:
-            raise ValueError("P4_VOICE_WAV_CHANGED")
-        return payload, receipt.wav_sha256
+        # Serve the very bytes whose format and SHA were just verified.
+        return verified[1], receipt.wav_sha256

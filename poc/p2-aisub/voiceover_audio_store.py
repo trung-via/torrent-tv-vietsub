@@ -8,6 +8,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 import hashlib
+from io import BytesIO
 import json
 import math
 import os
@@ -68,6 +69,11 @@ class VoiceoverWavStore:
         return path.is_file()
 
     def read(self, cue: NarrationCue) -> AudioReceipt | None:
+        verified = self.read_verified(cue)
+        return None if verified is None else verified[0]
+
+    def read_verified(self, cue: NarrationCue) -> tuple[AudioReceipt, bytes] | None:
+        """Validate receipt, WAV format and digest against one bounded snapshot."""
         wav, receipt, _ = self._paths(cue)
         w, r = self._checked_file(wav), self._checked_file(receipt)
         if not w and not r:
@@ -92,19 +98,23 @@ class VoiceoverWavStore:
                     or not _KEY.fullmatch(row["wav_sha256"])
                     or not 44 <= wav.stat().st_size <= _MAX_BYTES):
                 raise ValueError("VOICEOVER_RECEIPT_MISMATCH")
-            with wave.open(str(wav), "rb") as wf:
+            with wav.open("rb") as stream:
+                payload = stream.read(_MAX_BYTES + 1)
+            if not 44 <= len(payload) <= _MAX_BYTES:
+                raise ValueError("VOICEOVER_WAV_SIZE_MISMATCH")
+            with wave.open(BytesIO(payload), "rb") as wf:
                 if (wf.getnchannels() != 1 or wf.getsampwidth() != 2
                         or wf.getframerate() != self.rate
                         or wf.getnframes() != row["samples"]
                         or wf.getcomptype() != "NONE"):
                     raise ValueError("VOICEOVER_WAV_FORMAT_MISMATCH")
-            if hashlib.sha256(wav.read_bytes()).hexdigest() != row["wav_sha256"]:
+            if hashlib.sha256(payload).hexdigest() != row["wav_sha256"]:
                 raise ValueError("VOICEOVER_WAV_HASH_MISMATCH")
-            return AudioReceipt(
+            return (AudioReceipt(
                 row["tts_key"], row["wav_sha256"], row["sample_rate"],
                 row["samples"], row["duration_ms"], row["start_ms"],
                 row["end_ms"], row["filename"]
-            )
+            ), payload)
         except (OSError, UnicodeError, KeyError, TypeError, ValueError,
                 wave.Error, json.JSONDecodeError):
             raise ValueError("VOICEOVER_CACHE_VERIFY_FAILED") from None
