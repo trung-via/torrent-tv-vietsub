@@ -116,9 +116,12 @@ class DualSubtitleVoiceConsumer:
             self._requested[key] = (selected, at_ms)
             self._preferred = key
             self._trim_history()
-            self._note("VOICEOVER_REQUESTED", media_key=media_key,
-                       source_sha256=source_sha256, voice_id=selected, at_ms=at_ms,
-                       epoch_ms=time_ns() // 1_000_000)
+            requested_ms = time_ns() // 1_000_000
+        # Private logging may block on the shared Owner console/file lock.
+        # Never hold the queue lock while calling an external status sink.
+        self._note("VOICEOVER_REQUESTED", media_key=media_key,
+                   source_sha256=source_sha256, voice_id=selected, at_ms=at_ms,
+                   epoch_ms=requested_ms)
 
     def prioritize(self, media_key: str, source_sha256: str) -> None:
         """Called only after verifying the currently selected TV film."""
@@ -135,53 +138,60 @@ class DualSubtitleVoiceConsumer:
 
     def _offer(self, revision: TranslationRevision) -> None:
         key = revision.media_key, revision.source_sha256
-        with self._lock:
-            if self._require_request and key not in self._requested:
-                return
-            if self._closed:
-                self._note("VOICEOVER_CLOSED_NO_SCHEDULE")
-                return
-            prior = self._seen.get(key)
-            if prior is not None:
-                version, digest, settled_voice = prior
-                if revision.version < version:
-                    self._note("VOICEOVER_STALE_REVISION_NOOP")
+        # Capture event identity/time at the state transition, then emit
+        # outside the lock. Concurrent log lines may arrive out of order.
+        notes = []
+        try:
+            with self._lock:
+                if self._require_request and key not in self._requested:
                     return
-                if revision.version == version:
-                    if revision.sha256 != digest:
-                        self._note("VOICEOVER_REVISION_COLLISION_HOLD")
-                        return
-                    # A complete registration does not need another scan on
-                    # a moving priority anchor. Partial revisions may resume.
-                    if (isinstance(self.voice_sink, VieNeuBatchConsumer)
-                            and settled_voice == self._selection(key)[0]):
-                        return
-                    if key in self._pending or (key == self._active_key
-                            and self._active_request == self._selection(key)):
-                        return
-            if key not in self._pending and len(self._pending) >= self.max_waiting_films:
-                if key != self._preferred:
-                    self._note("VOICEOVER_BACKLOG_FULL_SUBTITLE_UNAFFECTED")
+                if self._closed:
+                    notes.append(("VOICEOVER_CLOSED_NO_SCHEDULE", {}))
                     return
-                # A new current film may displace only an in-memory pending
-                # revision; its durable VI and WAVs remain recoverable.
-                del self._pending[next(iter(self._pending))]
-                self._note("VOICEOVER_BACKGROUND_DEFERRED")
-            self._seen.pop(key, None)
-            self._seen[key] = (revision.version, revision.sha256, None)
-            self._pending[key] = revision
-            self._trim_history()
-            self._note("VOICEOVER_REVISION_QUEUED", media_key=key[0],
-                       source_sha256=key[1], version=revision.version,
-                       revision_sha256=revision.sha256, voice_id=self._selection(key)[0],
-                       at_ms=self._selection(key)[1], epoch_ms=time_ns() // 1_000_000)
-            if self._running:
-                return
-            self._running = True
-            if self._executor is None:
-                self._executor = ThreadPoolExecutor(max_workers=1,
-                                                    thread_name_prefix="ttv-voice")
-            self._executor.submit(self._drain)
+                prior = self._seen.get(key)
+                if prior is not None:
+                    version, digest, settled_voice = prior
+                    if revision.version < version:
+                        notes.append(("VOICEOVER_STALE_REVISION_NOOP", {}))
+                        return
+                    if revision.version == version:
+                        if revision.sha256 != digest:
+                            notes.append(("VOICEOVER_REVISION_COLLISION_HOLD", {}))
+                            return
+                        # A complete registration does not need another scan on
+                        # a moving priority anchor. Partial revisions may resume.
+                        if (isinstance(self.voice_sink, VieNeuBatchConsumer)
+                                and settled_voice == self._selection(key)[0]):
+                            return
+                        if key in self._pending or (key == self._active_key
+                                and self._active_request == self._selection(key)):
+                            return
+                if key not in self._pending and len(self._pending) >= self.max_waiting_films:
+                    if key != self._preferred:
+                        notes.append(("VOICEOVER_BACKLOG_FULL_SUBTITLE_UNAFFECTED", {}))
+                        return
+                    # A new current film may displace only an in-memory pending
+                    # revision; its durable VI and WAVs remain recoverable.
+                    del self._pending[next(iter(self._pending))]
+                    notes.append(("VOICEOVER_BACKGROUND_DEFERRED", {}))
+                self._seen.pop(key, None)
+                self._seen[key] = (revision.version, revision.sha256, None)
+                self._pending[key] = revision
+                self._trim_history()
+                notes.append(("VOICEOVER_REVISION_QUEUED", dict(
+                    media_key=key[0], source_sha256=key[1], version=revision.version,
+                    revision_sha256=revision.sha256, voice_id=self._selection(key)[0],
+                    at_ms=self._selection(key)[1], epoch_ms=time_ns() // 1_000_000)))
+                if self._running:
+                    return
+                self._running = True
+                if self._executor is None:
+                    self._executor = ThreadPoolExecutor(max_workers=1,
+                                                        thread_name_prefix="ttv-voice")
+                self._executor.submit(self._drain)
+        finally:
+            for code, context in notes:
+                self._note(code, **context)
 
     def _drain(self) -> None:
         while True:
@@ -197,10 +207,11 @@ class DualSubtitleVoiceConsumer:
                 self._active_key = key
                 selection = self._selection(key)
                 self._active_request = selection
+                started_ms = time_ns() // 1_000_000
             self._note("VOICEOVER_REVISION_STARTED", media_key=key[0],
                        source_sha256=key[1], version=revision.version,
                        revision_sha256=revision.sha256, voice_id=selection[0],
-                       at_ms=selection[1], epoch_ms=time_ns() // 1_000_000)
+                       at_ms=selection[1], epoch_ms=started_ms)
             try:
                 if isinstance(self.voice_sink, VieNeuBatchConsumer):
                     receipts, interrupted = self.voice_sink.consume(

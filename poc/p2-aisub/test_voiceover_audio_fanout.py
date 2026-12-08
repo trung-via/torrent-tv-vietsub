@@ -5,7 +5,7 @@ from dataclasses import dataclass
 import hashlib
 from pathlib import Path
 import tempfile
-from threading import Event
+from threading import Event, Thread
 import unittest
 
 from cue_pipeline import Cue, render
@@ -152,15 +152,60 @@ class FanoutTests(unittest.TestCase):
         finally:
             flow.close(wait=True)
         self.assertEqual(audio, [rev])
-        self.assertEqual([code for code,_ in events],
-            ["VOICEOVER_REQUESTED", "VOICEOVER_REVISION_QUEUED", "VOICEOVER_REVISION_STARTED"])
-        times = [ctx["epoch_ms"] for _,ctx in events]
+        # Queue/dequeue notes are emitted outside the state lock. Their
+        # transition timestamps, not console line order, define causality.
+        ordered = ["VOICEOVER_REQUESTED", "VOICEOVER_REVISION_QUEUED",
+                   "VOICEOVER_REVISION_STARTED"]
+        self.assertCountEqual([code for code,_ in events], ordered)
+        by_code = dict(events)
+        times = [by_code[code]["epoch_ms"] for code in ordered]
         self.assertTrue(all(type(t) is int and t > 0 for t in times))
+        self.assertEqual(times, sorted(times))
         for _,ctx in events:
             self.assertEqual((ctx["media_key"],ctx["source_sha256"],ctx["at_ms"]),
                              (KEY,SRC,1000))
-        for _,ctx in events[1:]:
+        for code in ordered[1:]:
+            ctx = by_code[code]
             self.assertEqual((ctx["version"],ctx["revision_sha256"]),(rev.version,rev.sha256))
+
+    def test_status_sink_cannot_hold_voice_queue_lock(self):
+        for event_code in ("VOICEOVER_REQUESTED", "VOICEOVER_REVISION_QUEUED",
+                           "VOICEOVER_STALE_REVISION_NOOP"):
+            with self.subTest(event=event_code):
+                entered, release, state_accessed = Event(), Event(), Event()
+                def status(code, **_ctx):
+                    if code == event_code:
+                        entered.set()
+                        release.wait(5)
+                flow = DualSubtitleVoiceConsumer(
+                    subtitle_sink=lambda *_: None, voice_sink=lambda _: None,
+                    require_request=True, status=status)
+                writer = reader = None
+                try:
+                    if event_code == "VOICEOVER_REQUESTED":
+                        action = lambda: flow.request_media(KEY, SRC)
+                    else:
+                        flow.request_media(KEY, SRC)
+                        if event_code == "VOICEOVER_STALE_REVISION_NOOP":
+                            flow.offer(mkrev(version=2))
+                        action = lambda: flow.offer(mkrev())
+                    writer = Thread(target=action)
+                    writer.start()
+                    self.assertTrue(entered.wait(2))
+                    def access_state():
+                        flow.prioritize(KEY, SRC)
+                        state_accessed.set()
+                    reader = Thread(target=access_state)
+                    reader.start()
+                    self.assertTrue(state_accessed.wait(2),
+                                    "status sink holds voice queue lock")
+                finally:
+                    release.set()
+                    if writer is not None:
+                        writer.join(6)
+                    if reader is not None:
+                        reader.join(6)
+                    flow.close(wait=True)
 
     def test_old_voice_history_is_bounded_and_exact_request_restores_work(self):
         old = mkrev()

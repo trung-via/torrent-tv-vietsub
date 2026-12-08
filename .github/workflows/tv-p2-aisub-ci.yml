@@ -9,6 +9,9 @@ on:
       - 'poc/p3-vietsub-trigger/**'
       - 'poc/p4-auto-sub/P4Voiceover*.kt'
       - 'poc/p4-auto-sub/P4SubtitleCapsuleView.kt'
+      - 'poc/p2-source/p4_voiceover_overlay.py'
+      - 'poc/p2-source/flow3_dual_tv.json'
+      - 'poc/p2-source/p4_applied_cursor.py'
       - '.github/workflows/tv-p2-aisub-ci.yml'
 
 permissions:
@@ -97,7 +100,8 @@ jobs:
           publisher = voice.patch_manual_publisher((p4 / "P3SelectedMediaPublisher.kt").read_text())
           assert "VIEWER_EMBEDDED_REQUESTED" in publisher and "EMBEDDED_REQUESTED" in publisher
           manual = voice.patch_manual_activity(composed + '\n        add(if (p4BackgroundEnabled()) "Nền mờ phụ đề: Bật"')
-          assert "Dịch phụ đề EN trong phim" in manual and "manualEmbedded = true" in manual
+          assert "Dịch phụ đề có sẵn trong phim" in manual and "manualEmbedded = true" in manual
+          assert "Dịch phụ đề EN trong phim" not in manual
           assert "if (!explicit || p3LastDelivery == true)" in manual
 
           PY
