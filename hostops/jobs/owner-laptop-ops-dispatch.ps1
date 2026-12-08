@@ -1377,6 +1377,12 @@ for ($i=0; $i -lt $waitSeconds; $i++) {
             Write-Output ('HOSTOPS_G1_RCA_NATIVE_CLAIM_CLASS='+$v.native_claim_class)
             Write-Output ('HOSTOPS_G1_RCA_NATIVE_CLAIM_PRESERVED='+$v.native_claim_preserved)
         }
+        if($v.PSObject.Properties.Name -contains 'inflight_before'){
+            if($v.inflight_preserved -isnot [bool] -or $v.inflight_before -isnot [ValueType] -or $v.inflight_after -isnot [ValueType] -or [long]$v.inflight_before -lt -1 -or [long]$v.inflight_after -lt -1){throw 'G1_RCA_INFLIGHT_RECEIPT_INVALID'}
+            Write-Output ('HOSTOPS_G1_RCA_INFLIGHT_BEFORE='+[long]$v.inflight_before)
+            Write-Output ('HOSTOPS_G1_RCA_INFLIGHT_AFTER='+[long]$v.inflight_after)
+            Write-Output ('HOSTOPS_G1_RCA_INFLIGHT_PRESERVED='+$v.inflight_preserved)
+        }
         Write-Output ('HOSTOPS_G1_RCA_PID_CHANGED='+([long]$v.new_pid -gt 0 -and [long]$v.new_pid -ne [long]$v.old_pid))
         if($expectedSource -ceq 'edbd4fbcfa7895711619c3fb4dc22a6a3e1b94a3' -and $installed){
             if($v.profile_sha256 -cne 'ba9a7cb73da8482cb6470aaafaf1d41a2d5fa61a3b1b918ce37a6ec646700c73'){throw 'AVD07_PROFILE_INSTALL_RECEIPT_INVALID'}
