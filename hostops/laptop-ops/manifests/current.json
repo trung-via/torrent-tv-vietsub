@@ -1,9 +1,9 @@
 {
   "schema": "TTV-LAPTOP-HOSTOPS-OPERATION-V1",
-  "operation": "owner-autostart-audit",
-  "category": "diagnostics",
+  "operation": "owner-g1-rca-install",
+  "category": "owner-maintenance",
   "risk": "ROUTINE",
-  "script_path": "hostops/laptop-ops/operations/owner-autostart-audit.ps1",
-  "script_sha256": "82bfaf4f5af59ba0b69d1ed67096a66a84c8467865a7eac509a624ed03854ace",
+  "script_path": "hostops/laptop-ops/operations/owner-g1-rca-install.ps1",
+  "script_sha256": "5acf8f94b399a61055942a79af75f13c1b58c0c9c828eb2a8762f46dcc3a8cac",
   "arguments": []
 }
