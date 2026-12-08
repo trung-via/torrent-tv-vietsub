@@ -1,9 +1,9 @@
 {
   "schema": "TTV-LAPTOP-HOSTOPS-OPERATION-V1",
-  "operation": "owner-multisub-benchmark",
+  "operation": "owner-source-inventory-readonly",
   "category": "diagnostics",
   "risk": "ROUTINE",
-  "script_path": "hostops/laptop-ops/operations/owner-multisub-benchmark.ps1",
-  "script_sha256": "cfb498e97226905b82d8e5e880ff2fb2f0e84f341a29f5e039260e72f10e1eac",
+  "script_path": "hostops/laptop-ops/operations/owner-source-inventory-readonly.ps1",
+  "script_sha256": "231be7e9a33a09b98811456177676d9b0584394ed55e37f3765ab501eef9f1f6",
   "arguments": []
 }
