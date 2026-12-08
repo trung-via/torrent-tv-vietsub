@@ -1,0 +1,77 @@
+# Inspect existing autostart mechanisms; no configuration writes or process starts.
+Set-StrictMode -Version Latest
+$ErrorActionPreference='Stop'
+if($env:GITHUB_ACTIONS -eq 'true' -or -not [Environment]::UserInteractive){throw 'OWNER_CONTEXT_REQUIRED'}
+$spool=Join-Path $env:ProgramData 'TorrentTVVietsub\LaptopHostOps'
+$rq=Get-Content -LiteralPath (Join-Path $spool 'Requests\request.json') -Raw|ConvertFrom-Json
+if($rq.schema -cne 'TTV-LAPTOP-HOSTOPS-REQUEST-V1' -or $rq.nonce -cnotmatch '^[a-f0-9]{32}$'){throw 'REQUEST_INVALID'}
+$root=Join-Path $env:LOCALAPPDATA 'TorrentTVVietsub\OwnerBridge'
+$policy=Get-Content -LiteralPath (Join-Path $root 'p3-p4-policy.json') -Raw|ConvertFrom-Json
+$port=[int]$policy.torrserver_port
+if($port -lt 1024 -or $port -gt 65535){throw 'TS_PORT_INVALID'}
+$tasks=@(Get-ScheduledTask -ErrorAction Stop)
+$o=@($tasks|Where-Object{$_.TaskName -ceq 'TorrentTV-Vietsub-OwnerAgent' -and $_.TaskPath -ceq '\'})
+$ts=@($tasks|Where-Object{
+    $_.TaskName -match '(?i)torrserver' -or
+    @($_.Actions|Where-Object{([string]$_.Execute+' '+[string]$_.Arguments) -match '(?i)torrserver(?:[_.-]|\.exe|\b)'}).Count -gt 0
+})
+$listener=@(Get-NetTCPConnection -State Listen -LocalPort $port -ErrorAction SilentlyContinue)
+$ids=@($listener|Select-Object -ExpandProperty OwningProcess -Unique)
+$proc=$null
+if($ids.Count -eq 1){$proc=Get-CimInstance Win32_Process -Filter ('ProcessId='+[int]$ids[0])}
+$services=@(Get-CimInstance Win32_Service|Where-Object{$_.Name -match '(?i)torrserver' -or $_.PathName -match '(?i)torrserver(?:[_.-]|\.exe|\b)' -or ($ids.Count -eq 1 -and $_.ProcessId -eq $ids[0])})
+function TaskFacts($t){
+    $a=@($t.Actions)
+    $active=@($t.Triggers|Where-Object{$_.Enabled})
+    $logon=@($active|Where-Object{$_.CimClass.CimClassName -eq 'MSFT_TaskLogonTrigger'})
+    $boot=@($active|Where-Object{$_.CimClass.CimClassName -eq 'MSFT_TaskBootTrigger'})
+    return @{
+      state=[string]$t.State;logon_type=[string]$t.Principal.LogonType;logon=$logon.Count;boot=$boot.Count;triggers=$active.Count;actions=$a.Count
+      hidden=[int]$t.Settings.Hidden;window_hidden=[int]($a.Count -eq 1 -and [string]$a[0].Arguments -match '(?i)(?:^|\s)-WindowStyle\s+Hidden(?:\s|$)')
+      restart=[int]$t.Settings.RestartCount;unlimited=[int]([string]$t.Settings.ExecutionTimeLimit -in @('PT0S','PT0H'))
+      ignore_new=[int]([string]$t.Settings.MultipleInstances -eq 'IgnoreNew');battery_start=[int](-not $t.Settings.DisallowStartIfOnBatteries);battery_run=[int](-not $t.Settings.StopIfGoingOnBatteries)
+      enabled=[int]$t.Settings.Enabled;start_available=[int]$t.Settings.StartWhenAvailable
+    }
+}
+$ownerFacts=@{}
+if($o.Count -eq 1){$ownerFacts=TaskFacts $o[0]}
+$tsFacts=@{}
+if($ts.Count -eq 1){$tsFacts=TaskFacts $ts[0]}
+$tsExeMatch=0;$tsArgs=0;$tsWorkdir=0;$tsConfigArg=0;$tsUserMatch=0;$tsServiceAuto=0
+if($ts.Count -eq 1 -and $null -ne $proc -and @($ts[0].Actions).Count -eq 1){
+    $act=$ts[0].Actions[0]
+    $exe=[Environment]::ExpandEnvironmentVariables([string]$act.Execute).Trim('"')
+    $tsExeMatch=[int]($exe -ieq [string]$proc.ExecutablePath)
+    $tsArgs=[int](-not [string]::IsNullOrWhiteSpace([string]$act.Arguments))
+    $tsConfigArg=[int]([string]$act.Arguments -match '(?i)(?:^|\s)(?:--?path|--?dir|--?config|--?db)(?:=|\s|$)')
+    $tsWorkdir=[int](-not [string]::IsNullOrWhiteSpace([string]$act.WorkingDirectory))
+    try {
+       $uid=[string]$ts[0].Principal.UserId
+       if($uid -notmatch '^S-\d-'){$uid=([Security.Principal.NTAccount]::new($uid).Translate([Security.Principal.SecurityIdentifier])).Value}
+       $who=Invoke-CimMethod -InputObject $proc -MethodName GetOwnerSid
+       $tsUserMatch=[int]($who.ReturnValue -eq 0 -and $who.Sid -ceq $uid)
+    }catch{}
+}
+if($services.Count -eq 1){$tsServiceAuto=[int]($services[0].StartMode -eq 'Auto')}
+$runEntries=0;$startupEntries=0
+foreach($key in @('HKCU:\Software\Microsoft\Windows\CurrentVersion\Run','HKLM:\Software\Microsoft\Windows\CurrentVersion\Run','HKLM:\Software\WOW6432Node\Microsoft\Windows\CurrentVersion\Run')){
+    if(Test-Path $key){$r=Get-ItemProperty -LiteralPath $key
+       $runEntries+=@($r.PSObject.Properties|Where-Object{$_.Name -notmatch '^PS' -and ($_.Name+' '+[string]$_.Value) -match '(?i)torrserver|start-owner-session-agent'}).Count}
+}
+$w=New-Object -ComObject WScript.Shell
+foreach($folder in @([Environment]::GetFolderPath('Startup'),[Environment]::GetFolderPath('CommonStartup'))){
+ if($folder -and (Test-Path -LiteralPath $folder)){foreach($file in Get-ChildItem -LiteralPath $folder -File){
+   $match=$file.Name -match '(?i)torrserver|torrenttv.*owner'
+   if($file.Extension -ieq '.lnk'){$lnk=$w.CreateShortcut($file.FullName);$match=$match -or (($lnk.TargetPath+' '+$lnk.Arguments) -match '(?i)torrserver|start-owner-session-agent')}
+   if($match){$startupEntries++}
+ }}
+}
+$health=0
+try{$h=Get-Content -LiteralPath (Join-Path $root 'agent-health.json') -Raw|ConvertFrom-Json
+ $age=[DateTimeOffset]::UtcNow.ToUnixTimeSeconds()-[long]$h.observed_utc_epoch
+ $hp=Get-CimInstance Win32_Process -Filter ('ProcessId='+[int]$h.pid)
+ $health=[int]($h.state -ceq 'READY' -and $age -ge 0 -and $age -le 30 -and $null -ne $hp -and $hp.CommandLine -match 'owner_p3_p4_entrypoint\.py')
+}catch{}
+$out=@{schema='TTV-AUTOSTART-AUDIT-V1';nonce=$rq.nonce;owner_count=$o.Count;ts_count=$ts.Count;owner=$ownerFacts;ts=$tsFacts;ts_listeners=$ids.Count;ts_exe=[int]($null -ne $proc -and [string]$proc.Name -match '(?i)^torrserver.*\.exe$');ts_exe_match=$tsExeMatch;ts_args=$tsArgs;ts_workdir=$tsWorkdir;ts_config_arg=$tsConfigArg;ts_user_match=$tsUserMatch;ts_services=$services.Count;ts_service_auto=$tsServiceAuto;run_entries=$runEntries;startup_entries=$startupEntries;owner_ready=$health;ts_port=$port}
+[IO.File]::WriteAllText((Join-Path $spool ('Receipts\autostart-audit-'+$rq.nonce+'.json')),($out|ConvertTo-Json -Depth 5 -Compress),[Text.UTF8Encoding]::new($false))
+Write-Output 'AUTOSTART_AUDIT_DONE'
