@@ -1,9 +1,9 @@
 {
   "schema": "TTV-LAPTOP-HOSTOPS-OPERATION-V1",
-  "operation": "owner-g1-rca-install",
-  "category": "owner-maintenance",
+  "operation": "owner-multisub-benchmark",
+  "category": "diagnostics",
   "risk": "ROUTINE",
-  "script_path": "hostops/laptop-ops/operations/owner-g1-rca-install.ps1",
-  "script_sha256": "5acf8f94b399a61055942a79af75f13c1b58c0c9c828eb2a8762f46dcc3a8cac",
+  "script_path": "hostops/laptop-ops/operations/owner-multisub-benchmark.ps1",
+  "script_sha256": "cfb498e97226905b82d8e5e880ff2fb2f0e84f341a29f5e039260e72f10e1eac",
   "arguments": []
 }

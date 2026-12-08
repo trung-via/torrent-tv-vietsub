@@ -553,7 +553,7 @@ Write-Output 'HOSTOPS_OWNER_OPS=OWNER_TASK_TRIGGERED'
 # observations and rollback. The former 200 s bound expired during recovery
 # and mislabeled the completed Owner-side operation as an unknown effect.
 # Diagnostic jobs retain the short bound; no retry is issued on expiry.
-$waitSeconds = if ($manifest.script_path -ceq 'hostops/laptop-ops/operations/agy-r1b-fixture.ps1' -and $manifest.script_sha256 -ceq 'e2ba006575c47b20f4eaad79f827b32eb995c5613cb5098c0b64186c17e6e819') { 1050 } elseif ($manifest.script_path -ceq 'hostops/laptop-ops/operations/owner-ef-r04c-live.ps1' -and $manifest.script_sha256 -ceq '54c1d35d0517e0fb9fa75eb62b44d42ffabea1472133fc745995e92a5927a875') { 750 } elseif ($manifest.script_path -ceq 'hostops/laptop-ops/operations/bt09d-asr-crosscheck.ps1') { 1500 } elseif ($manifest.script_path -ceq 'hostops/laptop-ops/operations/bt09-movie-audio-qa.ps1') { 1500 } elseif ($manifest.script_path -ceq 'hostops/laptop-ops/operations/tr-ttv-06-student-v3.ps1') { 1200 } elseif ($manifest.script_path -ceq 'hostops/laptop-ops/operations/owner-breeder-checkpoint-readonly.ps1' -and $manifest.script_sha256 -ceq '9700f4cf5b2f61492b0f81f90ddfa45ffc05dfa3650e3d4575f570ca49588d17') { 450 } elseif ($manifest.category -ceq 'owner-maintenance') { 600 } else { 200 }
+$waitSeconds = if ($manifest.script_path -ceq 'hostops/laptop-ops/operations/owner-multisub-benchmark.ps1' -and $manifest.script_sha256 -ceq 'cfb498e97226905b82d8e5e880ff2fb2f0e84f341a29f5e039260e72f10e1eac') { 850 } elseif ($manifest.script_path -ceq 'hostops/laptop-ops/operations/agy-r1b-fixture.ps1' -and $manifest.script_sha256 -ceq 'e2ba006575c47b20f4eaad79f827b32eb995c5613cb5098c0b64186c17e6e819') { 1050 } elseif ($manifest.script_path -ceq 'hostops/laptop-ops/operations/owner-ef-r04c-live.ps1' -and $manifest.script_sha256 -ceq '54c1d35d0517e0fb9fa75eb62b44d42ffabea1472133fc745995e92a5927a875') { 750 } elseif ($manifest.script_path -ceq 'hostops/laptop-ops/operations/bt09d-asr-crosscheck.ps1') { 1500 } elseif ($manifest.script_path -ceq 'hostops/laptop-ops/operations/bt09-movie-audio-qa.ps1') { 1500 } elseif ($manifest.script_path -ceq 'hostops/laptop-ops/operations/tr-ttv-06-student-v3.ps1') { 1200 } elseif ($manifest.script_path -ceq 'hostops/laptop-ops/operations/owner-breeder-checkpoint-readonly.ps1' -and $manifest.script_sha256 -ceq '9700f4cf5b2f61492b0f81f90ddfa45ffc05dfa3650e3d4575f570ca49588d17') { 450 } elseif ($manifest.category -ceq 'owner-maintenance') { 600 } else { 200 }
 for ($i=0; $i -lt $waitSeconds; $i++) {
     Start-Sleep -Seconds 1
     if (-not (Test-Path -LiteralPath $receiptFile -PathType Leaf)) { continue }
@@ -1508,6 +1508,1987 @@ for ($i=0; $i -lt $waitSeconds; $i++) {
         $r=Get-Content -LiteralPath $file -Raw | ConvertFrom-Json
         if ($r.schema -cne 'TTV-SRT-INSTALL-DIAG-V1' -or $r.nonce -cne $nonce -or $r.reason -cnotmatch '^[A-Z0-9_]{3,80}$' -or $r.phase -cnotin @('UNKNOWN','BEFORE_BACKUP','PREFLIGHT_PASSED','BACKUP_CREATED','RECOVERY_ATTEMPTED','ROLLED_BACK') -or $r.parser -cnotin @('OLD','NEW','OTHER','MISSING') -or $r.brain -cnotin @('OLD','NEW','OTHER','MISSING') -or $r.task -cnotin @('Running','Ready','Disabled','Unknown','Queued') -or $r.health -cnotin @('READY_FRESH','NOT_VERIFIED')) {throw 'SRT_INSTALL_DIAG_INVALID'}
         foreach ($field in @('reason','phase','parser','brain','task','health','pending','inflight','locks')) {Write-Output ('HOSTOPS_SRT_DIAG_'+$field.ToUpperInvariant()+'='+$r.$field)}
+    }
+    if ($receipt.operation -ceq 'owner-multisub-benchmark') {
+        $file=Join-Path $outbox ('multisub-benchmark-'+$nonce+'.json')
+        $item=Get-Item -LiteralPath $file -Force
+        if($item.Length -lt 1 -or $item.Length -gt 32768 -or ($item.Attributes -band [IO.FileAttributes]::ReparsePoint)){throw 'MULTISUB_BENCHMARK_RECEIPT_INVALID'}
+        $v=Get-Content -LiteralPath $file -Raw -Encoding UTF8|ConvertFrom-Json
+        if($v.schema -cne 'TTV-MULTISUB-BENCH-V1' -or $v.nonce -cne $nonce -or $v.gateway -cne 'e5b07581421cf3d1d9146e7167ae907fde6e82fe' -or $v.model -cnotmatch '^gemini-[a-z0-9-]{3,80}
+        $f=Join-Path $outbox ('hydrogen-benchmark-'+$nonce+'.json')
+        $item=Get-Item -LiteralPath $f -Force
+        if ($item.Length -gt 16384 -or ($item.Attributes -band [IO.FileAttributes]::ReparsePoint)) {throw 'HYDROGEN_BENCHMARK_INVALID'}
+        $v=Get-Content -LiteralPath $f -Raw | ConvertFrom-Json
+        if ($v.schema -cne 'TTV-HYDROGEN-BENCH-V1' -or $v.nonce -cne $nonce -or $v.configured -cnotin @('gemini-4-hydrogen-high','gemini-4-hydrogen-medium','OTHER') -or $v.rows.Count -notin @(1,2)) {throw 'HYDROGEN_BENCHMARK_INVALID'}
+        Write-Output ('HOSTOPS_HYDROGEN_CONFIGURED='+$v.configured)
+        foreach ($row in $v.rows) {
+            if ($row.level -cnotin @('high','medium','hydrogen','neon') -or $row.status -cnotmatch '^[A-Z0-9_]{3,75}$' -or $row.ms -lt 0 -or $row.ms -gt 220000 -or $row.cues -notin @(0,50) -or $row.examples.Count -gt 8) {throw 'HYDROGEN_BENCHMARK_ROW_INVALID'}
+            Write-Output ('HOSTOPS_HYDROGEN_RESULT='+($row | ConvertTo-Json -Compress -Depth 5))
+        }
+    }
+    if ($receipt.operation -ceq 'owner-srt-parser-install') {
+        $file = Join-Path $outbox ('srt-parser-' + $nonce + '.json')
+        $item = Get-Item -LiteralPath $file -Force
+        if ($item.Length -le 0 -or $item.Length -gt 512 -or ($item.Attributes -band [IO.FileAttributes]::ReparsePoint)) { throw 'SRT_PARSER_INSTALL_RECEIPT_INVALID' }
+        $r = Get-Content -LiteralPath $file -Raw | ConvertFrom-Json
+        if ($r.schema -cne 'TTV-SRT-PARSER-INSTALL-V1' -or $r.nonce -cne $nonce -or $r.status -cne 'INSTALLED' -or $r.modules -ne 2 -or $r.owner -cne 'READY_FRESH' -or $r.source -cne 'UNCHANGED') { throw 'SRT_PARSER_INSTALL_RECEIPT_INVALID' }
+        foreach ($field in @('status','modules','owner','source')) { Write-Output ('HOSTOPS_SRT_PARSER_' + $field.ToUpperInvariant() + '=' + $r.$field) }
+    }
+    if ($receipt.operation -ceq 'owner-spiderman-en-stage') {
+        $file = Join-Path $outbox ('en-stage-' + $nonce + '.json')
+        $item = Get-Item -LiteralPath $file -Force
+        if ($item.Length -le 0 -or $item.Length -gt 1024 -or ($item.Attributes -band [IO.FileAttributes]::ReparsePoint)) { throw 'EN_STAGE_RECEIPT_INVALID' }
+        $r = Get-Content -LiteralPath $file -Raw | ConvertFrom-Json
+        if ($r.schema -cne 'TTV-OWNER-EN-STAGE-V1' -or $r.nonce -cne $nonce -or $r.status -cnotin @('READY_EXISTING','READY_EXACT_MEDIA','HOLD') -or $r.media -cnotin @('EXACT_METADATA','UNVERIFIED') -or $r.reason -cnotmatch '^[A-Z][A-Z0-9_]{2,100}$' -or [int]$r.cues -lt 0 -or [int]$r.cues -gt 50000 -or [int]$r.bytes -lt 0 -or [int]$r.bytes -gt 10000000) { throw 'EN_STAGE_RECEIPT_INVALID' }
+        foreach ($field in @('status','media','cues','bytes','reason')) { Write-Output ('HOSTOPS_EN_STAGE_' + $field.ToUpperInvariant() + '=' + $r.$field) }
+    }
+    if ($receipt.operation -ceq 'owner-lan-rebind-and-neutral-install') {
+        $file = Join-Path $outbox ('lan-rebind-' + $nonce + '.json')
+        $item = Get-Item -LiteralPath $file -Force
+        if ($item.Length -le 0 -or $item.Length -gt 768 -or ($item.Attributes -band [IO.FileAttributes]::ReparsePoint)) { throw 'LAN_REBIND_RECEIPT_INVALID' }
+        $r = Get-Content -LiteralPath $file -Raw | ConvertFrom-Json
+        if ($r.schema -cne 'TTV-LAN-REBIND-RECEIPT-V1' -or $r.nonce -cne $nonce -or $r.pc -cnotin @('REBIND_APPLIED','EXISTING_ENDPOINT') -or $r.owner -cne 'READY_FRESH' -or $r.modules -cne 'TWO_NEW_VERIFIED' -or $r.tv -cnotin @('NOT_NEEDED','ADB_NOT_READY','STAGED_PENDING_PLAYER_IMPORT','STAGE_FAILED_ROLLED_BACK','STAGE_FAILED_RECONCILE')) { throw 'LAN_REBIND_RECEIPT_INVALID' }
+        foreach ($field in @('pc','owner','modules','tv')) {
+            Write-Output ('HOSTOPS_LAN_REBIND_' + $field.ToUpperInvariant() + '=' + $r.$field)
+        }
+    }
+    if ($receipt.operation -ceq 'owner-brain-r2-startup-trace') {
+        $file = Join-Path $outbox ('owner-brain-startup-' + $nonce + '.json')
+        if (-not (Test-Path -LiteralPath $file -PathType Leaf)) {
+            throw 'HOSTOPS_BRAIN_STARTUP_RECEIPT_MISSING'
+        }
+        $item = Get-Item -LiteralPath $file -Force
+        if ($item.Length -le 0 -or $item.Length -gt 768 -or
+            ($item.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+            throw 'HOSTOPS_BRAIN_STARTUP_RECEIPT_INVALID'
+        }
+        $diag = Get-Content -LiteralPath $file -Raw -Encoding UTF8 | ConvertFrom-Json
+        $fields = @('schema','nonce','observed_utc_epoch','status',
+                    'stage','kind','code','boots','failures','worker','progressive','bind_state','listener')
+        if ($diag.schema -cne 'TTV-OWNER-BRAIN-R2-STARTUP-DIAG-V1' -or
+            $diag.nonce -cne $nonce -or
+            (@($diag.PSObject.Properties.Name | Sort-Object) -join ',') -cne
+                (@($fields | Sort-Object) -join ',') -or
+            $diag.status -cnotin @('NO_MATCHING_STARTUP','LOG_MISSING',
+                'LOG_NOT_READABLE','BOOT_OBSERVED',
+                'FAILURE_TRACE_OBSERVED','BOUNDS_INVALID') -or
+            $diag.bind_state -cnotin @('UNKNOWN','LOCAL_ADDRESS_PRESENT','LOCAL_ADDRESS_MISSING') -or
+            $diag.listener -cnotin @('UNKNOWN','NONE','OTHER','TORRENT_TV_OWNED') -or
+            $diag.stage -cnotmatch '^[A-Z][A-Z0-9_]{2,75}$' -or
+            $diag.kind -cnotmatch '^[A-Za-z][A-Za-z0-9_]{2,50}$' -or
+            $diag.code -cnotmatch '^[A-Z][A-Z0-9_]{2,90}$' -or
+            $diag.worker -cnotin @('MISSING','INVALID','SUPPORTS_FIRST50','NO_FIRST50_CONSTRUCTOR') -or
+            $diag.progressive -cnotin @('MISSING','INVALID','SUPPORTS_FIRST50','NO_FIRST50_CONSTRUCTOR') -or
+            ($diag.boots -isnot [int] -and $diag.boots -isnot [long]) -or
+            ($diag.failures -isnot [int] -and $diag.failures -isnot [long])) {
+            throw 'HOSTOPS_BRAIN_STARTUP_SCHEMA_INVALID'
+        }
+        $age = [DateTimeOffset]::UtcNow.ToUnixTimeSeconds() -
+            [long]$diag.observed_utc_epoch
+        if ($age -lt 0 -or $age -gt 180 -or
+            $diag.boots -lt 0 -or $diag.boots -gt 20 -or
+            $diag.failures -lt 0 -or $diag.failures -gt 20) {
+            throw 'HOSTOPS_BRAIN_STARTUP_BOUNDS_INVALID'
+        }
+        Write-Output ('HOSTOPS_BRAIN_STARTUP_STATUS=' + $diag.status)
+        Write-Output ('HOSTOPS_BRAIN_STARTUP_STAGE=' + $diag.stage)
+        Write-Output ('HOSTOPS_BRAIN_STARTUP_KIND=' + $diag.kind)
+        Write-Output ('HOSTOPS_BRAIN_STARTUP_CODE=' + $diag.code)
+        Write-Output ('HOSTOPS_BRAIN_BIND_STATE=' + $diag.bind_state)
+        Write-Output ('HOSTOPS_BRAIN_LISTENER=' + $diag.listener)
+        Write-Output ('HOSTOPS_BRAIN_STARTUP_BOOT_COUNT=' + $diag.boots)
+        Write-Output ('HOSTOPS_BRAIN_STARTUP_FAILURE_COUNT=' + $diag.failures)
+        Write-Output ('HOSTOPS_BRAIN_P2_WORKER_FIRST50=' + $diag.worker)
+        Write-Output ('HOSTOPS_BRAIN_P2_PROGRESSIVE_FIRST50=' + $diag.progressive)
+    }
+    if ($receipt.operation -ceq 'owner-brain-r2-diagnostic') {
+        $path = Join-Path $outbox ('owner-brain-r2-diagnostic-' + $nonce + '.json')
+        if (-not (Test-Path -LiteralPath $path -PathType Leaf)) {
+            throw 'HOSTOPS_BRAIN_DIAG_MISSING'
+        }
+        $item = Get-Item -LiteralPath $path -Force
+        if ($item.Length -le 0 -or $item.Length -gt 768 -or
+            ($item.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+            throw 'HOSTOPS_BRAIN_DIAG_RECEIPT_INVALID'
+        }
+        $result = Get-Content -LiteralPath $path -Raw -Encoding UTF8 | ConvertFrom-Json
+        $fields = @('schema','nonce','observed_utc_epoch','prior_log',
+                    'reason','phase','error_kind','source_line','overlay_status','overlay_at','overlay_error','overlay_missing','task','heartbeat','matched','missing','invalid')
+        $reasonCode = [string]$result.reason
+        if ($result.schema -cne 'TTV-OWNER-BRAIN-R2-DIAG-V1' -or
+            $result.nonce -cne $nonce -or
+            (@($result.PSObject.Properties.Name | Sort-Object) -join ',') -cne
+                (@($fields | Sort-Object) -join ',') -or
+            $result.prior_log -isnot [bool] -or
+            ($reasonCode -cnotmatch '^HOLD_[A-Z0-9_]{3,75}$' -and
+                $reasonCode -cnotin @('NO_PRIOR_BRAIN_INSTALL_LOG',
+                                     'FAILED_ROLLED_BACK','INSTALL_SUCCEEDED_IN_LOG',
+                                     'UNCLASSIFIED_PRIVATE_FAILURE')) -or
+            $result.phase -cnotin @('NOT_OBSERVED','BEFORE_PREFLIGHT',
+                                      'PREFLIGHT_COMPLETE','BACKUP_CREATED') -or
+            $result.error_kind -cnotin @('NONE','PS_MISSING_PROPERTY',
+                'PS_COMMAND_NOT_FOUND','PS_PARSE','PS_ARGUMENT',
+                'FILE_NOT_FOUND','PS_RUNTIME','OTHER_PRIVATE_EXCEPTION') -or
+            ($result.source_line -isnot [int] -and $result.source_line -isnot [long]) -or
+            $result.source_line -lt 0 -or $result.source_line -gt 999 -or
+            $result.overlay_status -cnotin @('PASS','FAIL','NO_PYTHON_RESULT',
+                'PYTHON_LAUNCH_FAILED') -or
+            $result.overlay_at -cnotmatch '^[A-Za-z0-9_]{2,80}$' -or
+            $result.overlay_error -cnotmatch '^[A-Za-z0-9_]{2,80}$' -or
+            $result.overlay_missing -cnotmatch '^[A-Za-z0-9_]{2,80}$' -or
+            $result.task -cnotin @('Running','Ready','Disabled') -or
+            $result.heartbeat -cnotin @('FRESH_PID_BOUND','NOT_VERIFIED') -or
+            ($result.matched -isnot [int] -and $result.matched -isnot [long]) -or
+            ($result.missing -isnot [int] -and $result.missing -isnot [long]) -or
+            ($result.invalid -isnot [int] -and $result.invalid -isnot [long])) {
+            throw 'HOSTOPS_BRAIN_DIAG_SCHEMA_INVALID'
+        }
+        $age = [DateTimeOffset]::UtcNow.ToUnixTimeSeconds() -
+            [long]$result.observed_utc_epoch
+        if ($age -lt 0 -or $age -gt 180 -or
+            $result.matched -lt 0 -or $result.matched -gt 14 -or
+            $result.missing -lt 0 -or $result.missing -gt 14 -or
+            $result.invalid -lt 0 -or $result.invalid -gt 14 -or
+            $result.matched + $result.missing + $result.invalid -gt 14) {
+            throw 'HOSTOPS_BRAIN_DIAG_BOUNDS_INVALID'
+        }
+        Write-Output ('HOSTOPS_BRAIN_R2_PRIOR_LOG=' + [string]$result.prior_log)
+        Write-Output ('HOSTOPS_BRAIN_R2_REASON=' + $reasonCode)
+        Write-Output ('HOSTOPS_BRAIN_R2_PHASE=' + $result.phase)
+        Write-Output ('HOSTOPS_BRAIN_R2_ERROR_KIND=' + $result.error_kind)
+        Write-Output ('HOSTOPS_BRAIN_R2_SOURCE_LINE=' + $result.source_line)
+        Write-Output ('HOSTOPS_BRAIN_R2_OVERLAY_STATUS=' + $result.overlay_status)
+        Write-Output ('HOSTOPS_BRAIN_R2_OVERLAY_AT=' + $result.overlay_at)
+        Write-Output ('HOSTOPS_BRAIN_R2_OVERLAY_ERROR=' + $result.overlay_error)
+        Write-Output ('HOSTOPS_BRAIN_R2_OVERLAY_MISSING=' + $result.overlay_missing)
+        Write-Output ('HOSTOPS_BRAIN_R2_TASK=' + $result.task)
+        Write-Output ('HOSTOPS_BRAIN_R2_HEARTBEAT=' + $result.heartbeat)
+        Write-Output ('HOSTOPS_BRAIN_R2_INSTALLED_MATCH=' + $result.matched)
+        Write-Output ('HOSTOPS_BRAIN_R2_INSTALLED_MISSING=' + $result.missing)
+        Write-Output ('HOSTOPS_BRAIN_R2_INSTALLED_INVALID=' + $result.invalid)
+    }
+    if ($receipt.operation -ceq 'owner-brain-neutral-diagnostic') {
+        $p = Join-Path $outbox ('owner-neutral-diag-' + $nonce + '.json')
+        $item = Get-Item -LiteralPath $p -Force
+        if ($item.Length -le 0 -or $item.Length -gt 1024 -or ($item.Attributes -band [IO.FileAttributes]::ReparsePoint)) { throw 'NEUTRAL_DIAG_RECEIPT_INVALID' }
+        $r = Get-Content -LiteralPath $p -Raw | ConvertFrom-Json
+        if ($r.schema -cne 'TTV-OWNER-NEUTRAL-DIAG-V1' -or $r.nonce -cne $nonce -or
+            $r.reason -cnotin @('NO_LOG',
+    'UNCLASSIFIED',
+    'NOT_FOUND',
+    'PINNED_SOURCE_HASH_MISMATCH',
+    'PINNED_SOURCE_PATH_INVALID',
+    'TRUSTED_SOURCE_BRANCH_DRIFT',
+    'NETWORK_FETCH_FAILED',
+    'PS_RUNTIME_ERROR',
+    'ROLLED_BACK',
+    'HOLD_DIRECTORY_INVALID',
+    'HOLD_FILE_INVALID',
+    'HOLD_OWNER_TASK_IDENTITY_DRIFT',
+    'HOLD_PENDING_OWNER_EVENTS',
+    'HOLD_OWNER_TASK_STATE_UNKNOWN',
+    'HOLD_RESIDUAL_WORKER_SET_UNEXPECTED',
+    'HOLD_RESIDUAL_IDENTITY_UNVERIFIED',
+    'HOLD_RESIDUAL_TASK_REENABLED',
+    'HOLD_RESIDUAL_CHANGED',
+    'HOLD_RESIDUAL_NOT_STOPPED',
+    'HOLD_INTERACTIVE_OWNER_REQUIRED',
+    'HOLD_OWNER_TASK_NOT_RUNNING_OR_READY',
+    'HOLD_OWNER_HEARTBEAT_NOT_VERIFIED',
+    'HOLD_STOPPED_TASK_RESIDUAL_WORKERS',
+    'HOLD_PINNED_DOWNLOAD_HASH_DRIFT',
+    'HOLD_INSTALLED_ENTRYPOINT_SHA_DRIFT',
+    'HOLD_STAGED_SOURCE_SHA_DRIFT',
+    'HOLD_STAGED_OVERLAY_IMPORT_FAILED_OWNER_UNCHANGED',
+    'HOLD_BACKUP_HASH_INVALID',
+    'HOLD_OWNER_NOT_STOPPED_DURING_APPLY',
+    'HOLD_SOURCE_CHANGED_DURING_APPLY',
+    'HOLD_NEW_MODULE_PATH_CONFLICT',
+    'HOLD_INSTALLED_BASELINE_CHANGED',
+    'HOLD_TEMP_COPY_DRIFT',
+    'HOLD_POST_REPLACE_HASH_CHANGED',
+    'HOLD_OFFLINE_IMPORT_FAILED',
+    'HOLD_FRESH_OWNER_NOT_VERIFIED',
+    'HOLD_ROLLBACK_NEW_FILE_DRIFT',
+    'HOLD_ROLLBACK_BACKUP_DRIFT',
+    'HOLD_ROLLBACK_INSTALLED_DRIFT',
+    'HOLD_ROLLBACK_ORIGINAL_HASH_CHANGED',
+    'HOLD_ROLLBACK_OWNER_HEARTBEAT_FAILED_TASK_HOLD') -or
+            $r.prior -cnotin @('NOT_FOUND','OTHER','FAILED_NO_RETRY','SUCCESS') -or
+            $r.task -cnotin @('Ready','Disabled','Running','Queued','Unknown') -or
+            $r.agy -cnotin @('OLD','NEW','DRIFT','MISSING') -or
+            $r.inbox -cnotin @('OLD','NEW','DRIFT','MISSING')) { throw 'NEUTRAL_DIAG_RECEIPT_INVALID' }
+        foreach ($f in @('reason','prior','task','agy','inbox')) {
+            Write-Output ('HOSTOPS_NEUTRAL_DIAG_' + $f.ToUpperInvariant() + '=' + $r.$f)
+        }
+    }
+    if ($receipt.operation -ceq 'torrserver-autostart-apply') {
+        $v=Get-Content -LiteralPath (Join-Path $outbox ('ts-autostart-'+$nonce+'.json')) -Raw|ConvertFrom-Json
+        if($v.schema -cne 'TTV-TS-AUTOSTART-V1' -or $v.nonce -cne $nonce -or $v.result -cnotin @('HOLD','CONFIGURED','TASK_CREATED_READBACK_HOLD','CONFIGURED_RUNNING_READY','CONFIGURED_RUNTIME_UNVERIFIED')){throw 'TS_AUTOSTART_RECEIPT_INVALID'}
+        foreach($key in @('result','phase','error_type')){
+            if([string]$v.$key -cnotmatch '^[A-Za-z_]{1,100}$'){throw 'TS_AUTOSTART_ENUM_INVALID'}
+            Write-Output ('TS_AUTOSTART_'+$key.ToUpperInvariant()+'='+$v.$key)
+        }
+        foreach($key in @('hash_match','data_present','task_created','boot','noninteractive','limited','restart','ignore_new','unlimited','hidden','loopback','lan','version','library','processes','error_line')){
+            if($v.$key -isnot [ValueType] -or [long]$v.$key -lt -1 -or [long]$v.$key -gt 100000){throw 'TS_AUTOSTART_COUNT_INVALID'}
+            Write-Output ('TS_AUTOSTART_'+$key.ToUpperInvariant()+'='+[long]$v.$key)
+        }
+        Write-Output ('TS_AUTOSTART_ERROR_CODE='+[long]$v.error_code)
+    }
+    if ($receipt.operation -ceq 'owner-autostart-apply') {
+        $v=Get-Content -LiteralPath (Join-Path $outbox ('autostart-apply-'+$nonce+'.json')) -Raw|ConvertFrom-Json
+        if($v.schema -cne 'TTV-AUTOSTART-APPLY-V1' -or $v.nonce -cne $nonce -or $v.owner -cnotin @('NOT_APPLIED','APPLIED','HOLD','READBACK_MISMATCH')){throw 'AUTOSTART_APPLY_RECEIPT_INVALID'}
+        foreach($key in @('owner','owner_state','error_type')){
+            if([string]$v.$key -cnotmatch '^[A-Za-z_]{1,100}$'){throw 'AUTOSTART_APPLY_ENUM_INVALID'}
+            Write-Output ('AUTOSTART_APPLY_'+$key.ToUpperInvariant()+'='+$v.$key)
+        }
+        foreach($key in @('backup','window_hidden','restart','battery_start','battery_run','ignore_new','unlimited','logon','ts_executables','ts_links','ts_config_dirs','ts_unique_link','ts_candidate_dirs','error_line')){
+            if($v.$key -isnot [ValueType] -or [long]$v.$key -lt 0 -or [long]$v.$key -gt 65535){throw 'AUTOSTART_APPLY_COUNT_INVALID'}
+            Write-Output ('AUTOSTART_APPLY_'+$key.ToUpperInvariant()+'='+[long]$v.$key)
+        }
+    }
+    if ($receipt.operation -ceq 'owner-autostart-audit') {
+        $v=Get-Content -LiteralPath (Join-Path $outbox ('autostart-audit-'+$nonce+'.json')) -Raw|ConvertFrom-Json
+        if($v.schema -cne 'TTV-AUTOSTART-AUDIT-V1' -or $v.nonce -cne $nonce){throw 'AUTOSTART_RECEIPT_INVALID'}
+        if($v.PSObject.Properties.Name -contains 'error_line'){
+            if([long]$v.error_line -lt 0 -or [long]$v.error_line -gt 1000 -or [string]$v.error_type -cnotmatch '^[A-Za-z_]{1,100}$'){throw 'AUTOSTART_ERROR_INVALID'}
+            Write-Output ('AUTOSTART_ERROR_LINE='+[long]$v.error_line)
+            Write-Output ('AUTOSTART_ERROR_TYPE='+$v.error_type)
+            return
+        }
+        foreach($key in @('owner_count','ts_count','ts_listeners','ts_exe','ts_exe_match','ts_args','ts_workdir','ts_config_arg','ts_user_match','ts_services','ts_service_auto','run_entries','startup_entries','owner_ready','ts_port','owner_elevated','ts_launcher_present')){
+            if($v.$key -isnot [ValueType] -or [long]$v.$key -lt 0 -or [long]$v.$key -gt 65535){throw 'AUTOSTART_COUNT_INVALID'}
+            Write-Output ('AUTOSTART_'+$key.ToUpperInvariant()+'='+[long]$v.$key)
+        }
+        foreach($key in @('ts_last_result','owner_last_result','ts_last_run','owner_last_run','ts_scheduler_log','ts_echo','ts_lan_echo','ts_library','ts_native_pid')){
+            if($v.$key -isnot [ValueType] -or [long]$v.$key -lt -1 -or [long]$v.$key -gt 4294967295L){throw 'AUTOSTART_RESULT_INVALID'}
+            Write-Output ('AUTOSTART_'+$key.ToUpperInvariant()+'='+[long]$v.$key)
+        }
+        foreach($e in @($v.ts_events)){
+            if($null -eq $e){continue}
+            if([int]$e.id -notin @(100,101,102,103,107,110,129,200,201,202,203) -or [long]$e.code -lt -2147483648L -or [long]$e.code -gt 4294967295L -or [long]$e.time -lt 0){throw 'AUTOSTART_EVENT_INVALID'}
+            Write-Output ('AUTOSTART_TS_EVENT='+[int]$e.id+' CODE='+[long]$e.code+' TIME='+[long]$e.time)
+        }
+        foreach($kind in @('owner','ts')){
+            if($v.($kind+'_count') -ne 1){continue}
+            $f=$v.$kind
+            foreach($key in @('state','logon_type')){
+               if([string]$f.$key -cnotmatch '^[A-Za-z0-9_]{1,40}$'){throw 'AUTOSTART_ENUM_INVALID'}
+               Write-Output ('AUTOSTART_'+$kind.ToUpperInvariant()+'_'+$key.ToUpperInvariant()+'='+$f.$key)
+            }
+            foreach($key in @('logon','boot','triggers','actions','hidden','window_hidden','restart','unlimited','ignore_new','battery_start','battery_run','enabled','start_available')){
+               if($f.$key -isnot [ValueType] -or [long]$f.$key -lt 0 -or [long]$f.$key -gt 10000){throw 'AUTOSTART_SETTING_INVALID'}
+               Write-Output ('AUTOSTART_'+$kind.ToUpperInvariant()+'_'+$key.ToUpperInvariant()+'='+[long]$f.$key)
+            }
+        }
+    }
+    if ($receipt.operation -ceq 'owner-runtime-audit') {
+        $auditPath = Join-Path $outbox ('owner-runtime-' + $nonce + '.json')
+        if (-not (Test-Path -LiteralPath $auditPath -PathType Leaf)) {
+            throw 'HOSTOPS_OWNER_AUDIT_RECEIPT_MISSING'
+        }
+        $auditItem = Get-Item -LiteralPath $auditPath -Force
+        if ($auditItem.Length -le 0 -or $auditItem.Length -gt 4096 -or
+            ($auditItem.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+            throw 'HOSTOPS_OWNER_AUDIT_RECEIPT_INVALID'
+        }
+        $audit = Get-Content -LiteralPath $auditPath -Raw -Encoding UTF8 |
+            ConvertFrom-Json
+        $names = @(
+            'owner_p3_p4_entrypoint.py',
+            'owner_p3_p4_runtime.py',
+            'p3_signed_signal_to_owner.py',
+            'owner_session_bridge.py',
+            'automatic_vietsub_flow.py',
+            'brain_english_inbox.py',
+            'owner_r2_progressive_registry.py',
+            'owner_full_flow_snapshot_v4.py',
+            'dual_subtitle_catalog.py',
+            'p3_p4_shared_https_route_r0.py'
+        )
+        if (@($audit.PSObject.Properties.Name | Sort-Object) -join ',' -cne
+                'heartbeat,inflight_count,modules,nonce,observed_utc_epoch,schema,task_state' -or
+            $audit.schema -cne 'TTV-OWNER-RUNTIME-AUDIT-V1' -or
+            $audit.nonce -cne $nonce -or
+            $audit.task_state -cnotin @('Running','Ready','Disabled','UNKNOWN') -or
+            $audit.heartbeat -cnotin @('FRESH_PID_BOUND','NOT_VERIFIED') -or
+            ($audit.inflight_count -isnot [int] -and $audit.inflight_count -isnot [long])) {
+            throw 'HOSTOPS_OWNER_AUDIT_SCHEMA_INVALID'
+        }
+        $age = [DateTimeOffset]::UtcNow.ToUnixTimeSeconds() -
+            [long]$audit.observed_utc_epoch
+        if ($age -lt 0 -or $age -gt 180 -or
+            $audit.inflight_count -lt -1 -or $audit.inflight_count -gt 10000 -or
+            (@($audit.modules.PSObject.Properties.Name | Sort-Object) -join ',') -cne
+                (@($names | Sort-Object) -join ',')) {
+            throw 'HOSTOPS_OWNER_AUDIT_BOUNDS_INVALID'
+        }
+        Write-Output ('HOSTOPS_OWNER_AUDIT_TASK=' + $audit.task_state)
+        Write-Output ('HOSTOPS_OWNER_AUDIT_HEARTBEAT=' + $audit.heartbeat)
+        Write-Output ('HOSTOPS_OWNER_AUDIT_INFLIGHT=' + $audit.inflight_count)
+        foreach ($name in $names) {
+            $value = [string]$audit.modules.$name
+            if ($value -cnotmatch '^[0-9a-f]{64}$' -and
+                $value -cnotin @('MISSING','INVALID','UNREADABLE')) {
+                throw 'HOSTOPS_OWNER_AUDIT_MODULE_RESULT_INVALID'
+            }
+            $key = ($name.Replace('.','_')).ToUpperInvariant()
+            Write-Output ("HOSTOPS_OWNER_AUDIT_$key=$value")
+        }
+    }
+    if ($receipt.operation -ceq 'agy-website-srt-diagnostic') {
+        $summaryFile = Join-Path $outbox ('agy-website-diag-' + $nonce + '.json')
+        if (-not (Test-Path -LiteralPath $summaryFile -PathType Leaf)) {
+            throw 'HOSTOPS_AGY_WEBSITE_DIAG_SUMMARY_MISSING'
+        }
+        $summaryItem = Get-Item -LiteralPath $summaryFile -Force
+        if ($summaryItem.Length -le 0 -or $summaryItem.Length -gt 1024 -or
+            ($summaryItem.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+            throw 'HOSTOPS_AGY_WEBSITE_DIAG_SUMMARY_INVALID'
+        }
+        $summary = Get-Content -LiteralPath $summaryFile -Raw -Encoding UTF8 | ConvertFrom-Json
+        $fields = @('schema','nonce','prior','owner_log','error','agy_output',
+                    'srt','bytes','cues','sha_match')
+        $allowedErrors = @('UNDETERMINED','OWNER_OPS_OPERATION_EXIT',
+            'OWNER_OPS_PINNED_SOURCE_FAILURE',
+            'AGY_WEBSITE_SMOKE_CLI_NOT_AVAILABLE',
+            'AGY_WEBSITE_SMOKE_NOT_STARTED','AGY_WEBSITE_SMOKE_TIMEOUT',
+            'AGY_WEBSITE_SMOKE_COMMAND_FAILED',
+            'AGY_WEBSITE_SMOKE_SRT_NOT_SAVED',
+            'AGY_WEBSITE_SMOKE_SRT_SIZE_INVALID',
+            'AGY_WEBSITE_SMOKE_NOT_SRT','AGY_WEBSITE_SMOKE_DIFFERENT_BYTES')
+        if ($summary.schema -cne 'TTV-AGY-WEBSITE-DIAG-V1' -or
+            $summary.nonce -cne $nonce -or
+            (@($summary.PSObject.Properties.Name | Sort-Object) -join ',') -cne
+                (@($fields | Sort-Object) -join ',') -or
+            $summary.prior -cnotin @('NOT_FOUND','FAILED_NO_RETRY','OTHER') -or
+            $summary.owner_log -cnotin @('FOUND','NOT_FOUND') -or
+            $summary.error -cnotin $allowedErrors -or
+            $summary.agy_output -cnotin @('PRESENT','EMPTY','NOT_FOUND') -or
+            $summary.srt -cnotin @('NOT_FOUND','EXACT_VALID_SRT',
+                'VALID_DIFFERENT_HASH','INVALID_SRT','INVALID_SIZE_OR_LINK') -or
+            $summary.sha_match -cnotin @('UNKNOWN','YES','NO') -or
+            $summary.bytes -isnot [ValueType] -or
+            [int]$summary.bytes -lt 0 -or [int]$summary.bytes -gt 2000000 -or
+            $summary.cues -isnot [ValueType] -or
+            [int]$summary.cues -lt 0 -or [int]$summary.cues -gt 50000) {
+            throw 'HOSTOPS_AGY_WEBSITE_DIAG_CONTRACT_INVALID'
+        }
+        foreach ($field in @('prior','owner_log','error','agy_output',
+                             'srt','bytes','cues','sha_match')) {
+            $value = [string]$summary.PSObject.Properties[$field].Value
+            Write-Output ('AGY_WEBSITE_DIAG_' + $field.ToUpperInvariant() + '=' + $value)
+        }
+    }
+    if ($receipt.operation -ceq 'owner-ef-r04a-offline') {
+        $f=Join-Path $outbox ('ef-r04a-'+$nonce+'.json')
+        $item=Get-Item -LiteralPath $f -Force -ErrorAction Stop
+        if($item.Length -le 0 -or $item.Length -gt 4096 -or ($item.Attributes -band [IO.FileAttributes]::ReparsePoint)){throw 'EF_R04_SUMMARY_INVALID'}
+        $v=Get-Content -LiteralPath $f -Raw|ConvertFrom-Json
+        $strings=@('state','scope')
+        $nums=@('checkpoint_count','window_count','start_ordinal','end_ordinal','start_ms','end_ms','source_roundtrip','initial_count','initial_batches','extension_count','total_translated','mock_calls','unique_ordinals','first_batch','last_batch','timeline_match','reopen_no_calls','segment_complete','film_complete','p4_applied','p4_duplicate_noop','changed_source_rejected','elapsed_ms','real_provider_calls','media_http_requests')
+        $expected=@('schema','nonce')+$strings+$nums
+        if($v.schema -cne 'TTV-EF-R04A-V1' -or $v.nonce -cne $nonce -or (@($v.PSObject.Properties.Name|Sort-Object)-join ',') -cne (@($expected|Sort-Object)-join ',')){throw 'EF_R04_FIELDS_INVALID'}
+        foreach($k in $strings){if([string]$v.$k -cnotmatch '^[A-Za-z0-9._+\-]{1,100}$'){throw 'EF_R04_STRING_INVALID'}}
+        foreach($k in $nums){if($v.$k -isnot [ValueType] -or [long]$v.$k -lt -1 -or [long]$v.$k -gt 1000000000000){throw 'EF_R04_METRIC_INVALID'}}
+        if($v.real_provider_calls -ne 0 -or $v.media_http_requests -ne 0 -or $v.film_complete -ne 0 -or $v.total_translated -gt 200){throw 'EF_R04_BUDGET_INVALID'}
+        foreach($k in ($strings+$nums)){Write-Output ('HOSTOPS_EF_R04A_'+$k.ToUpperInvariant()+'='+$v.$k)}
+    }
+    if ($receipt.operation -ceq 'owner-ef-r04b-offline') {
+        $f=Join-Path $outbox ('ef-r04b-'+$nonce+'.json')
+        $item=Get-Item -LiteralPath $f -Force -ErrorAction Stop
+        if($item.Length -le 0 -or $item.Length -gt 4096 -or ($item.Attributes -band [IO.FileAttributes]::ReparsePoint)){throw 'EF_R04_SUMMARY_INVALID'}
+        $v=Get-Content -LiteralPath $f -Raw|ConvertFrom-Json
+        $strings=@('state','scope')
+        $nums=@('checkpoint_count','window_count','start_ordinal','end_ordinal','start_ms','end_ms','source_roundtrip','initial_count','initial_batches','extension_count','total_translated','mock_calls','unique_ordinals','first_batch','last_batch','timeline_match','reopen_no_calls','segment_complete','film_complete','p4_applied','p4_duplicate_noop','changed_source_rejected','elapsed_ms','real_provider_calls','media_http_requests','stable_identity','overlap_reused','overlap_conflict_rejected','receiver_source_rejected','off_preserved','p4_reopen','legacy_full_srt_pass','legacy_mock_calls')
+        $expected=@('schema','nonce')+$strings+$nums
+        if($v.schema -cne 'TTV-EF-R04B-V1' -or $v.nonce -cne $nonce -or (@($v.PSObject.Properties.Name|Sort-Object)-join ',') -cne (@($expected|Sort-Object)-join ',')){throw 'EF_R04_FIELDS_INVALID'}
+        foreach($k in $strings){if([string]$v.$k -cnotmatch '^[A-Za-z0-9._+\-]{1,100}$'){throw 'EF_R04_STRING_INVALID'}}
+        foreach($k in $nums){if($v.$k -isnot [ValueType] -or [long]$v.$k -lt -1 -or [long]$v.$k -gt 1000000000000){throw 'EF_R04_METRIC_INVALID'}}
+        if($v.real_provider_calls -ne 0 -or $v.media_http_requests -ne 0 -or $v.film_complete -ne 0 -or $v.total_translated -gt 200){throw 'EF_R04_BUDGET_INVALID'}
+        foreach($k in ($strings+$nums)){Write-Output ('HOSTOPS_EF_R04B_'+$k.ToUpperInvariant()+'='+$v.$k)}
+    }
+    if ($receipt.operation -ceq 'owner-ef-r04c-live') {
+        $f=Join-Path $outbox ('ef-r04c-'+$nonce+'.json')
+        $item=Get-Item -LiteralPath $f -Force -ErrorAction Stop
+        if($item.Length -le 0 -or $item.Length -gt 4096 -or ($item.Attributes -band [IO.FileAttributes]::ReparsePoint)){throw 'EF_R04_SUMMARY_INVALID'}
+        $v=Get-Content -LiteralPath $f -Raw|ConvertFrom-Json
+        $strings=@('state','scope')
+        $nums=@('checkpoint_count','window_count','start_ordinal','end_ordinal','start_ms','end_ms','source_roundtrip','total_translated','committed_batches','existing_batches','new_committed_batches','new_provider_success_batches','ms_50','ms_120','ms_200','elapsed_ms','last_end_ms','segment_complete','film_complete','timeline_match','nonempty','over_17cps','over_42chars','over_2lines','unchanged_text','nonascii_letter_cues','max_cps_x100','mean_cps_x100','output_saved','media_http_requests','tv_publish')
+        $expected=@('schema','nonce')+$strings+$nums
+        if($v.schema -cne 'TTV-EF-R04C-V1' -or $v.nonce -cne $nonce -or (@($v.PSObject.Properties.Name|Sort-Object)-join ',') -cne (@($expected|Sort-Object)-join ',')){throw 'EF_R04_FIELDS_INVALID'}
+        foreach($k in $strings){if([string]$v.$k -cnotmatch '^[A-Za-z0-9._+\-]{1,100}$'){throw 'EF_R04_STRING_INVALID'}}
+        foreach($k in $nums){if($v.$k -isnot [ValueType] -or [long]$v.$k -lt -1 -or [long]$v.$k -gt 1000000000000){throw 'EF_R04_METRIC_INVALID'}}
+        if($v.media_http_requests -ne 0 -or $v.tv_publish -ne 0 -or $v.film_complete -ne 0 -or $v.total_translated -gt 200 -or $v.new_provider_success_batches -gt 3 -or $v.committed_batches -gt 3){throw 'EF_R04_BUDGET_INVALID'}
+        foreach($k in ($strings+$nums)){Write-Output ('HOSTOPS_EF_R04C_'+$k.ToUpperInvariant()+'='+$v.$k)}
+    }
+    if ($receipt.operation -ceq 'owner-ef-r04d-offline') {
+        $f=Join-Path $outbox ('ef-r04d-'+$nonce+'.json')
+        $item=Get-Item -LiteralPath $f -Force -ErrorAction Stop
+        if($item.Length -le 0 -or $item.Length -gt 4096 -or ($item.Attributes -band [IO.FileAttributes]::ReparsePoint)){throw 'EF_R04_SUMMARY_INVALID'}
+        $v=Get-Content -LiteralPath $f -Raw|ConvertFrom-Json
+        $strings=@('state','qa_status')
+        $nums=@('checkpoint_count','forbidden_calls','replayed_batches','replayed_segments','replay_50_ms','replay_120_ms','replay_200_ms','replay_ms','recovered_cues','merged_bytes_match','live_50_ms','live_120_ms','live_200_ms','qa_flagged','qa_speed','qa_line_long','qa_many_lines','qa_non_nfc','qa_mojibake','qa_whitespace','mean_cps_x100','max_cps_x100','unchanged_text','qa_first50','qa_next70','qa_last80','originals_unchanged','original_files','elapsed_ms','plan_10_chars','plan_10_span_ms','plan_10_batches','plan_20_chars','plan_20_span_ms','plan_20_batches','plan_30_chars','plan_30_span_ms','plan_30_batches','plan_50_chars','plan_50_span_ms','plan_50_batches')
+        $expected=@('schema','nonce')+$strings+$nums
+        if($v.schema -cne 'TTV-EF-R04D-V1' -or $v.nonce -cne $nonce -or (@($v.PSObject.Properties.Name|Sort-Object)-join ',') -cne (@($expected|Sort-Object)-join ',')){throw 'EF_R04_FIELDS_INVALID'}
+        foreach($k in $strings){if([string]$v.$k -cnotmatch '^[A-Za-z0-9._+\-]{1,100}$'){throw 'EF_R04_STRING_INVALID'}}
+        foreach($k in $nums){if($v.$k -isnot [ValueType] -or [long]$v.$k -lt -1 -or [long]$v.$k -gt 1000000000000){throw 'EF_R04_METRIC_INVALID'}}
+        if($v.forbidden_calls -ne 0 -or $v.recovered_cues -gt 200 -or $v.replayed_batches -gt 3 -or $v.qa_flagged -gt 200){throw 'EF_R04_BUDGET_INVALID'}
+        foreach($k in ($strings+$nums)){Write-Output ('HOSTOPS_EF_R04D_'+$k.ToUpperInvariant()+'='+$v.$k)}
+    }
+    if ($receipt.operation -ceq 'owner-ef-r03-readonly') {
+        $f=Join-Path $outbox ('ef-r03-'+$nonce+'.json')
+        $item=Get-Item -LiteralPath $f -Force -ErrorAction Stop
+        if($item.Length -le 0 -or $item.Length -gt 8192 -or ($item.Attributes -band [IO.FileAttributes]::ReparsePoint)){throw 'EF_R03_SUMMARY_INVALID'}
+        $v=Get-Content -LiteralPath $f -Raw|ConvertFrom-Json
+        $strings=@('state','identity','ffmpeg','ffprobe','fixture','track_choice','sub_langs','ffp_state','method','cue_cache','indexed_state','target_kind','checkpoint_state')
+        $nums=@('fixture_cues','fixture_bytes','fixture_size','fixture_ms','live_cues','first_ms','fifty_ms','one20_ms','live_ms','live_bytes','requests','clusters','piece_bytes','piece_addresses','readers_before','readers_after','torrent_data_delta','loaded_before','loaded_after','en_tracks','en_utf8_tracks','en_text_other','en_forced','en_eligible','en_default','sub_tracks','sub_utf8','sub_other_text','sub_bitmap','sub_unknown_lang','sub_default_lang','en_name_only','ffp_sub_tracks','ffp_en_tracks','ffp_en_text','ffp_en_bitmap','indexed_a','indexed_b','index_entries_a','index_entries_b','cluster_first_ms','cluster_last_ms','cluster_complete_ms','track_a_cues','track_b_cues','track_a_first_ms','track_a_50_ms','track_a_120_ms','track_b_first_ms','track_b_50_ms','track_b_120_ms','track_a_first_pts_ms','track_b_first_pts_ms','index_payload_bytes','index_requests','fixture_b_cues','cold_pieces','cold_piece_nominal','cold_payload_bytes','warm_payload_bytes','cache_refreshes','window_hits','target_last_pts_ms','target_missing_relative','target_duplicate_points','target_unique_index_points','index_first_ms','resume_loaded','resume_new','resume_saved','resume_active_ms','resume_first_ms','resume_50_ms','resume_120_ms','resume_next_index','sparse_total','sparse_prefix','sparse_holes','sparse_skipped','sparse_last_ordinal','sparse_first_missing','sparse_ready_50','sparse_ready_120','sparse_first_capture_ms','map_points','map_warm','map_partial','map_missing','map_unknown','map_first_ms','map_last_ms','map_runs','map_longest','map_longest_start_ms','map_longest_end_ms','map_first120_warm','map_reader_piece','map_reader_start','map_reader_end','map_reader_before_ms','map_reader_after_ms','map_reader_near_warm','map_snapshot_ms','map_attempted','map_capture_first_ms','map_capture_last_ms','map_saved_longest','map_saved_start_ms','map_saved_end_ms','map_ready_region50','map_ready_region120')
+        $expected=@('schema','nonce')+$strings+$nums
+        if($v.schema -cne 'TTV-EF-R03-V1' -or $v.nonce -cne $nonce -or (@($v.PSObject.Properties.Name|Sort-Object)-join ',') -cne (@($expected|Sort-Object)-join ',')){throw 'EF_R03_FIELDS_INVALID'}
+        foreach($k in $strings){if([string]$v.$k -cnotmatch '^[A-Za-z0-9._+\-]{1,100}$'){throw 'EF_R03_STRING_INVALID'}}
+        foreach($k in $nums){if($v.$k -isnot [ValueType] -or [long]$v.$k -lt -1 -or [long]$v.$k -gt 1000000000000000){throw 'EF_R03_METRIC_INVALID'}}
+        if($v.live_cues -gt 1400 -or $v.requests -gt 300 -or $v.live_bytes -gt 16777216 -or $v.cold_pieces -ne 0 -or $v.cold_payload_bytes -ne 0 -or $v.resume_saved -gt 1400 -or $v.resume_loaded -gt $v.resume_saved -or $v.sparse_total -gt 1400 -or $v.resume_new -gt 120 -or $v.map_points -gt 1400 -or $v.sparse_prefix -gt $v.sparse_total -or $v.sparse_ready_50 -ne [int]($v.sparse_prefix -ge 50) -or $v.sparse_ready_120 -ne [int]($v.sparse_prefix -ge 120)){throw 'EF_R03_BUDGET_INVALID'}
+        foreach($k in ($strings+$nums)){Write-Output ('HOSTOPS_EF_R03_'+$k.ToUpperInvariant()+'='+$v.$k)}
+    }
+    if ($receipt.operation -ceq 'owner-ts-ebml-owner-readonly') {
+        $summaryFile = Join-Path $outbox ('owner-ebml-cues-' + $nonce + '.json')
+        if (-not (Test-Path -LiteralPath $summaryFile -PathType Leaf)) {
+            throw 'HOSTOPS_OWNER_EBML_SUMMARY_MISSING'
+        }
+        $summaryItem = Get-Item -LiteralPath $summaryFile -Force
+        if ($summaryItem.Length -le 0 -or $summaryItem.Length -gt 512 -or
+            ($summaryItem.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+            throw 'HOSTOPS_OWNER_EBML_SUMMARY_INVALID'
+        }
+        $row = Get-Content -LiteralPath $summaryFile -Raw | ConvertFrom-Json
+        $metrics = @('state','identity','en_ffp','en_mkv','cues_indexed',
+                     'cues_relative','cues_verified','bytes','requests','ms','first_ten_ms')
+        $expected = @('schema','nonce') + $metrics
+        if ($row.schema -cne 'TTV-OWNER-EBML-CUES-V1' -or
+            $row.nonce -cne $nonce -or
+            (@($row.PSObject.Properties.Name | Sort-Object) -join ',') -cne
+                (@($expected | Sort-Object) -join ',') -or
+            [string]$row.state -cnotmatch '^[A-Z0-9_]{3,50}$' -or
+            $row.identity -cnotin @('UNVERIFIED','OWNER_EVENT_MATCH')) {
+            throw 'HOSTOPS_OWNER_EBML_FIELDS_INVALID'
+        }
+        $maxima = @{en_ffp=128;en_mkv=128;cues_indexed=30000;
+                    cues_relative=30000;cues_verified=120;bytes=8388608;
+                    requests=300;ms=160000;first_ten_ms=160000}
+        foreach ($field in @($metrics | Where-Object { $_ -notin @('state','identity') })) {
+            if ($row.$field -isnot [ValueType] -or
+                [long]$row.$field -lt 0 -or [long]$row.$field -gt $maxima[$field]) {
+                throw 'HOSTOPS_OWNER_EBML_COUNTER_INVALID'
+            }
+        }
+        foreach ($field in $metrics) {
+            Write-Output ('HOSTOPS_OWNER_EBML_' + $field.ToUpperInvariant() + '=' + $row.$field)
+        }
+        Write-Output 'HOSTOPS_OWNER_EBML_READONLY_PASS'
+    }
+    if ($receipt.operation -ceq 'owner-ts-en-sidecar-readonly') {
+        $summaryFile = Join-Path $outbox 'owner-ts-en-sidecar.json'
+        if (Test-Path -LiteralPath $summaryFile -PathType Leaf) {
+            $item = Get-Item -LiteralPath $summaryFile -Force
+            if ($item.Length -gt 0 -and $item.Length -le 1024 -and
+                -not ($item.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+                $row = Get-Content -LiteralPath $summaryFile -Raw | ConvertFrom-Json
+                $required = @('schema','nonce','state','metadata','endpoint',
+                              'en_tracks','installed_reader','download','cues','byte_count')
+                if ($row.schema -ceq 'TTV-OWNER-TS-EN-SIDECAR-V1' -and
+                    $row.nonce -ceq $nonce -and
+                    (@($row.PSObject.Properties.Name | Sort-Object) -join ',') -ceq
+                        (@($required | Sort-Object) -join ',') -and
+                    [string]$row.state -cmatch '^[A-Z0-9_]{3,70}$' -and
+                    $row.metadata -cin @('NOT_RUN','MATCH','MISMATCH','UNAVAILABLE') -and
+                    [string]$row.endpoint -cmatch '^[A-Z0-9_]{3,35}$' -and
+                    $row.installed_reader -cin @('NOT_RUN','MISSING','FAILED','PRESENT') -and
+                    $row.download -cin @('NOT_RUN','FAILED','VALID_SRT') -and
+                    $row.en_tracks -is [ValueType] -and [int]$row.en_tracks -ge 0 -and
+                    [int]$row.en_tracks -le 64 -and
+                    $row.cues -is [ValueType] -and [int]$row.cues -ge 0 -and
+                    [int]$row.cues -le 30000 -and
+                    $row.byte_count -is [ValueType] -and [int]$row.byte_count -ge 0 -and
+                    [int]$row.byte_count -le 262144) {
+                    foreach ($field in @('state','metadata','endpoint','en_tracks',
+                               'installed_reader','download','cues','byte_count')) {
+                        Write-Output ('HOSTOPS_TS_EN_' + $field.ToUpperInvariant() +
+                                      '=' + $row.$field)
+                    }
+                }
+            }
+        }
+    }
+    if ($receipt.operation -ceq 'owner-ts-embedded-en-readonly') {
+        $summaryFile = Join-Path $outbox 'owner-ts-embedded-en.json'
+        if (Test-Path -LiteralPath $summaryFile -PathType Leaf) {
+            $item = Get-Item -LiteralPath $summaryFile -Force
+            if ($item.Length -gt 0 -and $item.Length -le 1024 -and
+                -not ($item.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+                $row = Get-Content -LiteralPath $summaryFile -Raw | ConvertFrom-Json
+                $required = @('schema','nonce','state','metadata','ffp','en_text',
+                              'en_bitmap','unlabeled_text','other_subs','elapsed_ms','ffmpeg',
+                              'en_default','track_choice','prefix_result','prefix_cues',
+                              'prefix_elapsed_ms','prefix_bytes','en_forced',
+                              'play_status','play_elapsed_ms','play_bytes',
+                              'prefix_error','prefix_exit','prefix_progress_s')
+                if ($row.schema -ceq 'TTV-OWNER-EMBEDDED-EN-V1' -and
+                    $row.nonce -ceq $nonce -and
+                    (@($row.PSObject.Properties.Name | Sort-Object) -join ',') -ceq
+                        (@($required | Sort-Object) -join ',') -and
+                    [string]$row.state -cmatch '^[A-Z0-9_]{3,60}$' -and
+                    $row.metadata -cin @('NOT_RUN','MATCH') -and
+                    [string]$row.ffp -cmatch '^[A-Z0-9_]{3,30}$' -and
+                    $row.ffmpeg -cin @('NOT_CHECKED','AVAILABLE','MISSING') -and
+                    $row.track_choice -cin @('NOT_RUN','UNIQUE_DEFAULT','UNIQUE_NONFORCED','SAMPLE_ONLY') -and
+                    [string]$row.play_status -cmatch '^(NOT_RUN|HTTP_[0-9]{3}|HTTP_OTHER|READ_TIMEOUT|UNAVAILABLE)$' -and
+                    $row.prefix_error -cin @('NONE','HTTP_AUTH','HTTP_NOT_FOUND','TIMEOUT',
+                                            'STREAM_MAP_INVALID','INVALID_MEDIA','CONNECTION_REFUSED',
+                                            'INPUT_OPEN_FAILED','OTHER_FFMPEG_ERROR') -and
+                    $row.prefix_exit -cin @('NOT_RUN','KILLED_AT_LIMIT','ZERO','NONZERO') -and
+                    $row.prefix_result -cin @('NOT_RUN','FFMPEG_LAUNCH_FAILED',
+                                               'CUES_120_REACHED','PARTIAL_CUES',
+                                               'NO_CUES_BEFORE_DEADLINE','OUTPUT_CAP_REACHED') -and
+                    $row.en_text -is [ValueType] -and [int]$row.en_text -ge 0 -and
+                    [int]$row.en_text -le 128 -and
+                    $row.en_bitmap -is [ValueType] -and [int]$row.en_bitmap -ge 0 -and
+                    [int]$row.en_bitmap -le 128 -and
+                    $row.unlabeled_text -is [ValueType] -and [int]$row.unlabeled_text -ge 0 -and
+                    [int]$row.unlabeled_text -le 128 -and
+                    $row.other_subs -is [ValueType] -and [int]$row.other_subs -ge 0 -and
+                    [int]$row.other_subs -le 128 -and
+                    $row.elapsed_ms -is [ValueType] -and [int]$row.elapsed_ms -ge 0 -and
+                    [int]$row.elapsed_ms -le 120000 -and
+                    $row.en_default -is [ValueType] -and [int]$row.en_default -ge 0 -and
+                    [int]$row.en_default -le 128 -and
+                    $row.prefix_cues -is [ValueType] -and [int]$row.prefix_cues -ge 0 -and
+                    [int]$row.prefix_cues -le 120 -and
+                    $row.prefix_elapsed_ms -is [ValueType] -and [int]$row.prefix_elapsed_ms -ge 0 -and
+                    [int]$row.prefix_elapsed_ms -le 120000 -and
+                    $row.prefix_bytes -is [ValueType] -and [int]$row.prefix_bytes -ge 0 -and
+                    [int]$row.prefix_bytes -le 262144 -and
+                    $row.en_forced -is [ValueType] -and [int]$row.en_forced -ge 0 -and
+                    [int]$row.en_forced -le 128 -and
+                    $row.play_elapsed_ms -is [ValueType] -and [int]$row.play_elapsed_ms -ge 0 -and
+                    [int]$row.play_elapsed_ms -le 120000 -and
+                    $row.play_bytes -is [ValueType] -and [int]$row.play_bytes -ge 0 -and
+                    [int]$row.play_bytes -le 1048576 -and
+                    $row.prefix_progress_s -is [ValueType] -and [int]$row.prefix_progress_s -ge 0 -and
+                    [int]$row.prefix_progress_s -le 86400) {
+                    foreach ($field in @('state','metadata','ffp','en_text',
+                                         'en_bitmap','unlabeled_text','other_subs',
+                                         'elapsed_ms','ffmpeg','en_default',
+                                         'track_choice','prefix_result','prefix_cues',
+                                         'prefix_elapsed_ms','prefix_bytes','en_forced',
+                                         'play_status','play_elapsed_ms',
+                                         'play_bytes','prefix_error','prefix_exit','prefix_progress_s')) {
+                        Write-Output ('HOSTOPS_EMBEDDED_' + $field.ToUpperInvariant() +
+                                      '=' + $row.$field)
+                    }
+                }
+            }
+        }
+    }
+    if ($receipt.operation -ceq 'owner-en406-recovery-diagnostic') {
+        $summaryFile = Join-Path $outbox 'en406-recovery-diag.json'
+        if (Test-Path -LiteralPath $summaryFile -PathType Leaf) {
+            $item = Get-Item -LiteralPath $summaryFile -Force
+            if ($item.Length -gt 0 -and $item.Length -le 512 -and
+                -not ($item.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+                $summary = Get-Content -LiteralPath $summaryFile -Raw | ConvertFrom-Json
+                $fields = @('schema','nonce','quarantine','restore','task','marker','p2')
+                $causes = @('RECEIPT_NOT_UNIQUE','PRIVATE_LOG_MISSING','PRIVATE_LOG_INVALID',
+                    'UNCLASSIFIED_PRIVATE_ERROR','MARKER_ARCHIVED_THEN_FAILED',
+                    'TASK_DISABLED_MARKER_ORIGINAL','INTERACTIVE_OWNER_REQUIRED',
+                    'ROOT_MISSING','ROOT_REPARSE_POINT','OWNER_TASK_IDENTITY_DRIFT',
+                    'OWNER_TASK_NOT_RUNNING','PENDING_OWNER_EVENT',
+                    'P2_UNKNOWN_OR_ACTIVE_EFFECT','MARKER_NOT_UNIQUE','FILE_MISSING',
+                    'FILE_UNTRUSTED','MARKER_CONTENT_CHANGED','BLOCKED_EVENT_NOT_FOUND',
+                    'BLOCKED_EVENT_NOT_RECENT','MULTIPLE_RECENT_BLOCKED_EVENTS',
+                    'LATEST_BLOCKED_EVENT_NOT_BOUND','OWNER_EVENT_CLAIM_INVALID',
+                    'MARKER_NEWER_THAN_EVENT','CURRENT_AI_EN_ALREADY_CACHED',
+                    'CURRENT_LEGACY_EN_ALREADY_CACHED','CURRENT_FAILURE_TRACE_NOT_PROVEN',
+                    'HEALTH_NOT_READABLE','UNEXPECTED_WORKER_COUNT',
+                    'OWNER_WORKER_IDENTITY_UNVERIFIED','WORKERS_STILL_RUNNING',
+                    'PREMOVE_CLAIM_DRIFT','ARCHIVED_BYTES_MISMATCH',
+                    'RESTART_NEW_OWNER_NOT_VERIFIED','OWNER_INTERACTIVE_REQUIRED',
+                    'OWNER_INSTALL_ROOT_INVALID','POST_QUARANTINE_TASK_NOT_DISABLED',
+                    'OWNER_WORKERS_PRESENT','P2_STATE_MISSING',
+                    'EXACT_B11_ARCHIVE_NOT_VERIFIED','REPARSE_PATH',
+                    'B11_NO_RETRY_LEDGER_INVALID','P2_INFLIGHT_OR_ACTIVE_LOCK',
+                    'PREVIOUS_HEALTH_UNREADABLE','INSTALLED_SOURCE_DRIFT',
+                    'SOURCE_HASH_MISMATCH','POST_QUARANTINE_CONCURRENCY_DRIFT',
+                    'BACKUP_HASH_MISMATCH','INSTALLED_HASH_MISMATCH',
+                    'OFFLINE_IMPORT_FAILED','FRESH_OWNER_HEALTH_NOT_VERIFIED',
+                    'POST_RESTART_SOURCE_HASH_DRIFT')
+                if ($summary.schema -ceq 'TTV-OWNER-EN406-RECOVERY-DIAG-V1' -and
+                    $summary.nonce -ceq $nonce -and
+                    (@($summary.PSObject.Properties.Name | Sort-Object) -join ',') -ceq
+                        (@($fields | Sort-Object) -join ',') -and
+                    $summary.quarantine -cin $causes -and
+                    $summary.restore -cin $causes -and
+                    $summary.task -cin @('Running','Ready','Disabled','OTHER') -and
+                    $summary.marker -cin @('UNKNOWN','ONE_ARCHIVED_NONE_ACTIVE',
+                        'ONE_ACTIVE_NONE_ARCHIVED','MULTIPLE_ACTIVE','NO_MARKER_SEEN',
+                        'MIXED_MARKER_STATE') -and
+                    $summary.p2 -cin @('UNKNOWN','CLEAR','BUSY_OR_UNCERTAIN')) {
+                    Write-Output ('HOSTOPS_EN406_DIAG_QUARANTINE=' + $summary.quarantine)
+                    Write-Output ('HOSTOPS_EN406_DIAG_RESTORE=' + $summary.restore)
+                    Write-Output ('HOSTOPS_EN406_DIAG_TASK=' + $summary.task)
+                    Write-Output ('HOSTOPS_EN406_DIAG_MARKER=' + $summary.marker)
+                    Write-Output ('HOSTOPS_EN406_DIAG_P2=' + $summary.p2)
+                }
+            }
+        }
+    }
+    if ($receipt.operation -ceq 'owner-title178-diagnostic') {
+        # Strictly bounded Owner-produced enum. Never print private log text.
+        $summaryFile = Join-Path $outbox 'title178-diag.json'
+        if (Test-Path -LiteralPath $summaryFile -PathType Leaf) {
+            $item = Get-Item -LiteralPath $summaryFile -Force
+            if ($item.Length -gt 0 -and $item.Length -le 512 -and
+                -not ($item.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+                $summary = Get-Content -LiteralPath $summaryFile -Raw | ConvertFrom-Json
+                if ($summary.schema -ceq 'TTV-OWNER-TITLE178-DIAG-V4' -and
+                    $summary.nonce -ceq $nonce -and
+                    $summary.code -cmatch '^[A-Z0-9_]{3,80}$' -and
+                    $summary.primary -cmatch '^[A-Z0-9_]{3,80}$' -and
+                    [int]$summary.new_count -ge 0 -and [int]$summary.new_count -le 6 -and
+                    $summary.backup -cin @('NOT_PROVEN','ORIGINAL_SIX_MATCH','BACKUP_DIFFERS') -and
+                    $summary.task -cin @('UNKNOWN','RUNNING','READY','NOT_RUNNING') -and
+                    $summary.health -cin @('NOT_VERIFIED','READY_FRESH','READY_STALE') -and
+                    $summary.import_issue -cmatch '^[A-Z0-9_]{3,90}$' -and
+                    $summary.health_identity -cin @('NOT_VERIFIED','PID_NOT_FOUND',
+                        'CMDLINE_MISMATCH','PID_SID_MATCH','PID_SID_MISMATCH')) {
+                    Write-Output ('HOSTOPS_OWNER_TITLE178_DIAG=' + $summary.code)
+                    Write-Output ('HOSTOPS_OWNER_TITLE178_PRIMARY=' + $summary.primary)
+                    Write-Output ('HOSTOPS_OWNER_TITLE178_NEW_MODULES=' + [int]$summary.new_count + '/6')
+                    Write-Output ('HOSTOPS_OWNER_TITLE178_BACKUP=' + $summary.backup)
+                    Write-Output ('HOSTOPS_OWNER_TITLE178_TASK=' + $summary.task)
+                    Write-Output ('HOSTOPS_OWNER_TITLE178_HEALTH=' + $summary.health)
+                    Write-Output ('HOSTOPS_OWNER_TITLE178_IMPORT_ISSUE=' + $summary.import_issue)
+                    Write-Output ('HOSTOPS_OWNER_TITLE178_HEALTH_IDENTITY=' + $summary.health_identity)
+                }
+            }
+        }
+    }
+    if ($receipt.operation -ceq 'owner-p2-source-trace-readonly') {
+        $summaryFile = Join-Path $outbox 'source-trace.json'
+        if (Test-Path -LiteralPath $summaryFile -PathType Leaf) {
+            $item = Get-Item -LiteralPath $summaryFile -Force
+            if ($item.Length -gt 0 -and $item.Length -le 512 -and
+                -not ($item.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+                $summary = Get-Content -LiteralPath $summaryFile -Raw | ConvertFrom-Json
+                $expected = @('schema','nonce','scope','title_source','search',
+                    'route','download','cached','en_source','p2_outcome','p4_reject')
+                $safeP4Rejects = @('NOT_OBSERVED','OTHER','UNCLASSIFIED',
+                    'P4_ACTIVATE_SCHEMA_INVALID','P4_ACTIVATE_AUTH_INVALID',
+                    'P4_ACTIVATE_REPLAY','P4_TOO_MANY_SESSIONS',
+                    'P4_ASSUMED_SOURCE_MISSING','P4_PROGRESSIVE_FEED_BIND_FAILED',
+                    'P4_READY_FEED_PUBLISH_FAILED','P4_TRANSLATION_START_FAILED',
+                    'P3_READY_NO_CURRENT_ACCEPTED_SOURCE',
+                    'P3_READY_CURRENT_MEDIA_OR_CONSENT_CHANGED',
+                    'P3_READY_PRIVATE_SOURCE_NOT_READY',
+                    'P4_ROLLING_CURRENT_TV_UNAVAILABLE','P4_ROLLING_TV_SESSION_CHANGED',
+                    'P4_ROLLING_CHECKPOINT_INVALID','P4_ROLLING_CHECKPOINT_NOT_VERIFIED',
+                    'P4_ROLLING_CHECKPOINT_HASH_CHANGED','P4_ROLLING_CHECKPOINT_GAP',
+                    'P4_ROLLING_SOURCE_NOT_VERIFIED','P4_ROLLING_SOURCE_RECEIPT_INVALID',
+                    'P4_ROLLING_SOURCE_INDEX_INVALID','P4_ROLLING_ABANDONED_JOB_HOLD',
+                    'P4_ROLLING_SOURCE_CHANGED','P4_ROLLING_REVISION_IDENTITY_INVALID')
+                if ($summary.schema -ceq 'TTV-OWNER-SOURCE-TRACE-V1' -and
+                    $summary.nonce -ceq $nonce -and
+                    (@($summary.PSObject.Properties.Name | Sort-Object) -join ',') -ceq
+                        (@($expected | Sort-Object) -join ',') -and
+                    $summary.scope -cin @('NOT_OBSERVED','CURRENT_OWNER_REQUEST',
+                        'SESSION_NOT_IN_TAIL','OWNER_HEALTH_UNVERIFIED') -and
+                    $summary.title_source -cin @('NOT_OBSERVED','TORRENT_ALIAS','VIDEO_FILENAME') -and
+                    $summary.search -cin @('NOT_OBSERVED','NO_TITLE','ROUTE_EVALUATED') -and
+                    $summary.route -cin @('NOT_OBSERVED','VI_READY','EN_TRANSLATE',
+                        'REVIEW_REQUIRED','NO_MATCH') -and
+                    $summary.download -cin @('YES','NO') -and
+                    $summary.cached -cin @('YES','NO') -and
+                    $summary.en_source -cin @('NOT_OBSERVED','LOCAL_DIRECT',
+                        'TORRENT_SIDECAR','CACHED') -and
+                    $summary.p2_outcome -cin @('NOT_OBSERVED','VI_READY',
+                        'VIETSUB_READY','REVIEW_REQUIRED') -and
+                    $summary.p4_reject -cin $safeP4Rejects) {
+                    Write-Output ('HOSTOPS_OWNER_SOURCE_SCOPE=' + $summary.scope)
+                    Write-Output ('HOSTOPS_OWNER_SOURCE_TITLE=' + $summary.title_source)
+                    Write-Output ('HOSTOPS_OWNER_SOURCE_SEARCH=' + $summary.search)
+                    Write-Output ('HOSTOPS_OWNER_SOURCE_ROUTE=' + $summary.route)
+                    Write-Output ('HOSTOPS_OWNER_SOURCE_DOWNLOAD=' + $summary.download)
+                    Write-Output ('HOSTOPS_OWNER_SOURCE_CACHED=' + $summary.cached)
+                    Write-Output ('HOSTOPS_OWNER_SOURCE_EN_SOURCE=' + $summary.en_source)
+                    Write-Output ('HOSTOPS_OWNER_SOURCE_P2_OUTCOME=' + $summary.p2_outcome)
+                    Write-Output ('HOSTOPS_OWNER_SOURCE_P4_REJECT=' + $summary.p4_reject)
+                }
+            }
+        }
+    }
+    if ($receipt.operation -ceq 'owner-p2-live-candidates-readonly') {
+        $summaryFile = Join-Path $outbox 'live-candidates.json'
+        if (Test-Path -LiteralPath $summaryFile -PathType Leaf) {
+            $item = Get-Item -LiteralPath $summaryFile -Force
+            if ($item.Length -gt 0 -and $item.Length -le 1024 -and
+                -not ($item.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+                $summary = Get-Content -LiteralPath $summaryFile -Raw | ConvertFrom-Json
+                $expected = @('schema','nonce','scope','p3','route','reason',
+                    'vi_rows','vi_ranked','vi_confident','en_rows','en_total',
+                    'en_ranked','en_confident','en_top_score','en_top_confident',
+                    'en_top_source','en_top_year','en_top_group',
+                    'en_top_resolution','en_top_codec','download','cached','p2','p4')
+                $countFields = @('vi_rows','vi_ranked','vi_confident',
+                    'en_rows','en_total','en_ranked','en_confident','en_top_score')
+                $matchFields = @('en_top_source','en_top_year','en_top_group',
+                    'en_top_resolution','en_top_codec')
+                $valid = $summary.schema -ceq 'TTV-OWNER-P2-LIVE-CANDIDATES-V1' -and
+                    $summary.nonce -ceq $nonce -and
+                    (@($summary.PSObject.Properties.Name | Sort-Object) -join ',') -ceq
+                        (@($expected | Sort-Object) -join ',') -and
+                    $summary.scope -cin @('NOT_OBSERVED','PRIVATE_LOG_UNAVAILABLE',
+                        'OWNER_HEALTH_NOT_FRESH','SESSION_NOT_IN_TAIL',
+                        'NO_DISPATCH_SINCE_RESTART','CURRENT_OWNER_SESSION','LOCAL_READ_ERROR') -and
+                    $summary.p3 -cin @('NOT_OBSERVED','DISPATCHED') -and
+                    $summary.route -cin @('NOT_OBSERVED','VI_READY','EN_TRANSLATE',
+                        'REVIEW_REQUIRED','NO_MATCH') -and
+                    $summary.reason -cin @('NOT_OBSERVED','CONFIDENT_VI_RELEASE',
+                        'CONFIDENT_EN_RELEASE','EN_COVERAGE_INCOMPLETE',
+                        'NO_CONFIDENT_UNAMBIGUOUS_RELEASE','NO_RANKABLE_SUBTITLES',
+                        'VI_COVERAGE_INCOMPLETE') -and
+                    $summary.en_top_confident -cin @('NOT_OBSERVED','YES','NO') -and
+                    $summary.download -cin @('YES','NO') -and
+                    $summary.cached -cin @('YES','NO') -and
+                    $summary.p2 -cin @('NOT_OBSERVED','CLAIMED','BLOCKED',
+                        'VI_READY','VIETSUB_READY','REVIEW_REQUIRED') -and
+                    $summary.p4 -cin @('NOT_OBSERVED','REVISION_READY')
+                foreach ($field in $matchFields) {
+                    if ($summary.$field -cnotin @('NOT_OBSERVED','MATCH',
+                            'MISSING','CONFLICT')) { $valid = $false }
+                }
+                foreach ($field in $countFields) {
+                    if ($summary.$field -isnot [ValueType] -or
+                        [int]$summary.$field -lt -1 -or
+                        [int]$summary.$field -gt 10000000) { $valid = $false }
+                }
+                if ($valid) {
+                    foreach ($field in @('scope','p3','route','reason')) {
+                        Write-Output ('HOSTOPS_LIVE_CANDIDATE_' +
+                            $field.ToUpperInvariant() + '=' + $summary.$field)
+                    }
+                    foreach ($field in $countFields) {
+                        Write-Output ('HOSTOPS_LIVE_CANDIDATE_' +
+                            $field.ToUpperInvariant() + '=' + [int]$summary.$field)
+                    }
+                    foreach ($field in (@('en_top_confident') + $matchFields +
+                        @('download','cached','p2','p4'))) {
+                        Write-Output ('HOSTOPS_LIVE_CANDIDATE_' +
+                            $field.ToUpperInvariant() + '=' + $summary.$field)
+                    }
+                } else { throw 'HOSTOPS_LIVE_CANDIDATE_RECEIPT_INVALID' }
+            }
+        }
+    }
+    if ($receipt.operation -ceq 'owner-p2-installed-hashes-readonly') {
+        $summaryFile = Join-Path $outbox 'p2-baseline.json'
+        if (Test-Path -LiteralPath $summaryFile -PathType Leaf) {
+            $item = Get-Item -LiteralPath $summaryFile -Force
+            if ($item.Length -gt 0 -and $item.Length -le 512 -and
+                -not ($item.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+                $summary = Get-Content -LiteralPath $summaryFile -Raw | ConvertFrom-Json
+                $fields = @('schema','nonce','opensubtitles','owner_bridge','p4_registry','owner')
+                if ($summary.schema -cne 'TTV-P2-BASELINE-HASH-V1' -or
+                    $summary.nonce -cne $nonce -or
+                    (@($summary.PSObject.Properties.Name | Sort-Object) -join ',') -cne
+                        (@($fields | Sort-Object) -join ',') -or
+                    $summary.opensubtitles -cnotmatch '^(NOT_OBSERVED|[0-9a-f]{64})$' -or
+                    $summary.owner_bridge -cnotmatch '^(NOT_OBSERVED|[0-9a-f]{64})$' -or
+                    $summary.p4_registry -cnotmatch '^(NOT_OBSERVED|[0-9a-f]{64})$' -or
+                    $summary.owner -cnotin @('NOT_OBSERVED','RUNNING','READY','OTHER')) {
+                    throw 'HOSTOPS_P2_BASELINE_INVALID'
+                }
+                Write-Output ('HOSTOPS_P2_BASELINE_OPENSUBTITLES=' + $summary.opensubtitles)
+                Write-Output ('HOSTOPS_P2_BASELINE_OWNER_BRIDGE=' + $summary.owner_bridge)
+                Write-Output ('HOSTOPS_P2_BASELINE_P4_REGISTRY=' + $summary.p4_registry)
+                Write-Output ('HOSTOPS_P2_BASELINE_OWNER=' + $summary.owner)
+            }
+        }
+    }
+    if ($receipt.operation -ceq 'owner-p2-block-trace-readonly') {
+        $summaryFile = Join-Path $outbox 'block-trace.json'
+        if (Test-Path -LiteralPath $summaryFile -PathType Leaf) {
+            $item = Get-Item -LiteralPath $summaryFile -Force
+            if ($item.Length -gt 0 -and $item.Length -le 1024 -and
+                -not ($item.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+                $summary = Get-Content -LiteralPath $summaryFile -Raw | ConvertFrom-Json
+                $fields = @('schema','nonce','scope','p3','route','claimed',
+                    'blocked','reason','exception_type','exception_code',
+                    'fault_site','provider_claim','cache','p4')
+                $valid = $summary.schema -ceq 'TTV-OWNER-P2-BLOCK-TRACE-V1' -and
+                    $summary.nonce -ceq $nonce -and
+                    (@($summary.PSObject.Properties.Name | Sort-Object) -join ',') -ceq
+                        (@($fields | Sort-Object) -join ',') -and
+                    $summary.scope -cin @('NOT_OBSERVED','LOG_UNAVAILABLE','HEALTH_STALE',
+                        'SESSION_NOT_IN_TAIL','NO_DISPATCH','CURRENT_OWNER_SESSION','LOCAL_READ_ERROR') -and
+                    $summary.p3 -cin @('NOT_OBSERVED','DISPATCHED') -and
+                    $summary.route -cin @('NOT_OBSERVED','VI_READY','EN_TRANSLATE',
+                        'REVIEW_REQUIRED','NO_MATCH') -and
+                    $summary.claimed -cin @('YES','NO') -and
+                    $summary.blocked -cin @('YES','NO') -and
+                    $summary.provider_claim -cin @('YES','NO') -and
+                    $summary.cache -cin @('YES','NO') -and
+                    $summary.p4 -cin @('NOT_OBSERVED','REVISION_READY','P4_ACTIVATE_HTTP_200','P4_ACTIVATE_REJECTED_P4_ACTIVATE_AUTH_INVALID','P4_ACTIVATE_REJECTED_P4_ACTIVATE_HTTP_200','P4_ACTIVATE_REJECTED_P4_ACTIVATE_REJECTED_','P4_ACTIVATE_REJECTED_P4_ACTIVATE_REPLAY','P4_ACTIVATE_REJECTED_P4_ACTIVATE_SCHEMA_INVALID','P4_ACTIVATE_REJECTED_P4_ACTIVATION_REQUEST_INVALID','P4_ACTIVATE_REJECTED_P4_ASSUMED_SOURCE_MAP_INVALID','P4_ACTIVATE_REJECTED_P4_ASSUMED_SOURCE_MISSING','P4_ACTIVATE_REJECTED_P4_DERIVATION_SCOPE_INVALID','P4_ACTIVATE_REJECTED_P4_DEVICE_SECRET_INVALID','P4_ACTIVATE_REJECTED_P4_EVENT_CALLBACK_INVALID','P4_ACTIVATE_REJECTED_P4_HTTPS_TLS_CONTEXT_REQUIRED','P4_ACTIVATE_REJECTED_P4_MOCK_FACTORY_MEDIA_MISMATCH','P4_ACTIVATE_REJECTED_P4_MOCK_ONE_MEDIA_ONLY','P4_ACTIVATE_REJECTED_P4_MOCK_SOURCE_FACTORY_SCOPE_INVALID','P4_ACTIVATE_REJECTED_P4_PAIRED_PORT_INVALID','P4_ACTIVATE_REJECTED_P4_PROGRESSIVE_FACTORY_SCOPE_INVALID','P4_ACTIVATE_REJECTED_P4_PROGRESSIVE_FEED_BIND_FAILED','P4_ACTIVATE_REJECTED_P4_PROGRESSIVE_SOURCE_MISMATCH','P4_ACTIVATE_REJECTED_P4_READY_FACTORY_MEDIA_MISMATCH','P4_ACTIVATE_REJECTED_P4_READY_FEED_PUBLISH_FAILED','P4_ACTIVATE_REJECTED_P4_REVISION_CURRENT_SOURCE_HOLD','P4_ACTIVATE_REJECTED_P4_REVISION_HTTP_200','P4_ACTIVATE_REJECTED_P4_REVISION_HTTP_204','P4_ACTIVATE_REJECTED_P4_ROLLING_ABANDONED_JOB_HOLD','P4_ACTIVATE_REJECTED_P4_ROLLING_CHECKPOINT_GAP','P4_ACTIVATE_REJECTED_P4_ROLLING_CHECKPOINT_HASH_CHANGED','P4_ACTIVATE_REJECTED_P4_ROLLING_CHECKPOINT_INVALID','P4_ACTIVATE_REJECTED_P4_ROLLING_CHECKPOINT_NOT_VERIFIED','P4_ACTIVATE_REJECTED_P4_ROLLING_CURRENT_TV_UNAVAILABLE','P4_ACTIVATE_REJECTED_P4_ROLLING_REVISION_IDENTITY_INVALID','P4_ACTIVATE_REJECTED_P4_ROLLING_SELECTED_MEDIA_CHANGED','P4_ACTIVATE_REJECTED_P4_ROLLING_SOURCE_CHANGED','P4_ACTIVATE_REJECTED_P4_ROLLING_SOURCE_INDEX_INVALID','P4_ACTIVATE_REJECTED_P4_ROLLING_SOURCE_NOT_VERIFIED','P4_ACTIVATE_REJECTED_P4_ROLLING_SOURCE_RECEIPT_INVALID','P4_ACTIVATE_REJECTED_P4_ROLLING_TORRSERVER_FILE_CHANGED','P4_ACTIVATE_REJECTED_P4_ROLLING_TV_SESSION_CHANGED','P4_ACTIVATE_REJECTED_P4_SOURCE_FACTORY_INVALID','P4_ACTIVATE_REJECTED_P4_SOURCE_FACTORY_MEDIA_MISMATCH','P4_ACTIVATE_REJECTED_P4_TOO_MANY_SESSIONS','P4_ACTIVATE_REJECTED_P4_TOO_MANY_SOURCES','P4_ACTIVATE_REJECTED_P4_TRANSLATION_START_FAILED','P4_ACTIVATE_REJECTED_P4_VARIANT_FACTORY_SCOPE_INVALID','P4_ACTIVATE_REJECTED_P4_VARIANT_SOURCE_MISMATCH','P4_ACTIVATE_REJECTED_P4_VARIANT_UNSUPPORTED','P4_ACTIVATE_REJECTED_P4_VERIFIED_VI_FACTORY_SCOPE_INVALID','P4_ACTIVATE_REJECTED_UNCLASSIFIED','P4_ACTIVATE_REJECTED_OTHER','P4_REVISION_CURRENT_SOURCE_HOLD') -and
+                    $summary.exception_type -cmatch '^(NOT_OBSERVED|OTHER|SubtitleApiError|ValueError|OSError|RuntimeError|FileNotFoundError|TimeoutError)$' -and
+                    $summary.exception_code -cmatch '^[A-Z0-9_]{3,100}$' -and
+                    $summary.reason -cmatch '^[A-Z0-9_]{3,100}$' -and
+                    $summary.fault_site -cmatch '^[a-zA-Z0-9_]{3,80}$'
+                if (-not $valid) { throw 'HOSTOPS_BLOCK_TRACE_INVALID' }
+                foreach ($field in @('scope','p3','route','claimed','blocked',
+                    'reason','exception_type','exception_code','fault_site',
+                    'provider_claim','cache','p4')) {
+                    Write-Output ('HOSTOPS_BLOCK_TRACE_' +
+                        $field.ToUpperInvariant() + '=' + $summary.$field)
+                }
+            }
+        }
+    }
+    if ($receipt.operation -ceq 'owner-p2-candidate-audit-readonly') {
+        $summaryFile = Join-Path $outbox 'candidate-audit.json'
+        if (Test-Path -LiteralPath $summaryFile -PathType Leaf) {
+            $item = Get-Item -LiteralPath $summaryFile -Force
+            if ($item.Length -gt 0 -and $item.Length -le 1024 -and
+                -not ($item.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+                $summary = Get-Content -LiteralPath $summaryFile -Raw | ConvertFrom-Json
+                $expected = @('schema','nonce','state','route','reason','title',
+                    'vi_rows','vi_ranked','vi_confident','en_rows','en_ranked',
+                    'en_confident','en_total','top_score','top_source','top_year',
+                    'top_group','top_resolution','gap')
+                if ($summary.schema -ceq 'TTV-OWNER-CANDIDATE-AUDIT-V1' -and
+                    $summary.nonce -ceq $nonce -and
+                    (@($summary.PSObject.Properties.Name | Sort-Object) -join ',') -ceq
+                        (@($expected | Sort-Object) -join ',') -and
+                    $summary.state -cmatch '^[A-Z0-9_]{3,60}$' -and
+                    $summary.route -cin @('UNKNOWN','VI_READY','EN_TRANSLATE','REVIEW_REQUIRED','NO_MATCH') -and
+                    $summary.reason -cmatch '^[A-Z0-9_]{3,60}$' -and
+                    $summary.title -cin @('UNKNOWN','TORRENT_ALIAS','FILENAME') -and
+                    $summary.top_source -cin @('UNKNOWN','MATCH','MISSING','CONFLICT') -and
+                    $summary.top_year -cin @('UNKNOWN','MATCH','MISSING','CONFLICT') -and
+                    $summary.top_group -cin @('UNKNOWN','MATCH','MISSING','CONFLICT') -and
+                    $summary.top_resolution -cin @('UNKNOWN','MATCH','MISSING','CONFLICT')) {
+                    Write-Output ('HOSTOPS_CANDIDATE_STATE=' + $summary.state)
+                    Write-Output ('HOSTOPS_CANDIDATE_ROUTE=' + $summary.route)
+                    Write-Output ('HOSTOPS_CANDIDATE_REASON=' + $summary.reason)
+                    Write-Output ('HOSTOPS_CANDIDATE_TITLE=' + $summary.title)
+                    foreach ($field in @('vi_rows','vi_ranked','vi_confident',
+                          'en_rows','en_ranked','en_confident','en_total',
+                          'top_score','gap')) {
+                        if ($summary.$field -is [ValueType] -and
+                            [int]$summary.$field -ge -1 -and
+                            [int]$summary.$field -le 10000000) {
+                            Write-Output ('HOSTOPS_CANDIDATE_' +
+                                $field.ToUpperInvariant() + '=' + [int]$summary.$field)
+                        }
+                    }
+                    foreach ($field in @('top_source','top_year','top_group','top_resolution')) {
+                        Write-Output ('HOSTOPS_CANDIDATE_' +
+                            $field.ToUpperInvariant() + '=' + $summary.$field)
+                    }
+                }
+            }
+        }
+    }
+    if ($receipt.operation -cin @('owner-g1-year-fix-install', 'owner-u5-p4-cursor-install', 'owner-p2-selector-178-install',
+                                 'owner-p2-coverage-178-install')) {
+        $summaryFile = Join-Path $outbox 'selector-install.json'
+        if (Test-Path -LiteralPath $summaryFile -PathType Leaf) {
+            $item = Get-Item -LiteralPath $summaryFile -Force
+            if ($item.Length -gt 0 -and $item.Length -le 512 -and
+                -not ($item.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+                $summary = Get-Content -LiteralPath $summaryFile -Raw | ConvertFrom-Json
+                $expected = @('schema','nonce','result','installed_modules','owner')
+                $moduleCount = if ($receipt.operation -ceq 'owner-u5-p4-cursor-install' -and $manifest.script_sha256 -ceq '39e6a9cb4386d3e60a0b2d4fca8cafb1d0bb78aff2b1ab8a7e21c3a6026fca74') { 3 } elseif ($receipt.operation -cin @('owner-g1-year-fix-install','owner-p2-coverage-178-install')) { 1 } else { 2 }
+                $codes = @('PREFLIGHT_PASS_NO_STOP','ALREADY_INSTALLED',
+                    'INSTALLED_OWNER_READY','ROLLED_BACK_OWNER_READY',
+                    'SELECTOR_PENDING_OWNER_EVENT','SELECTOR_P2_ACTIVE_OR_UNCERTAIN',
+                    'SELECTOR_INSTALLED_BASELINE_DRIFT',
+                    'SELECTOR_PARTIAL_INSTALL_NEEDS_RECONCILIATION',
+                    'SELECTOR_OWNER_TASK_NOT_RUNNABLE',
+                    'SELECTOR_READY_TASK_WITHOUT_OWNER',
+                    'SELECTOR_READY_OWNER_IDENTITY_DRIFT',
+                    'SELECTOR_STAGED_IMPORT_FAILED','SELECTOR_SOURCE_HASH_DRIFT',
+                    'SELECTOR_PRESTOP_PREFLIGHT','SELECTOR_PRESTOP_TASK','SELECTOR_PRESTOP_BASELINE',
+                    'SELECTOR_PRESTOP_STAGE','SELECTOR_PRESTOP_IMPORT','SELECTOR_PRESTOP_BACKUP')
+                if ($summary.schema -ceq 'TTV-OWNER-SELECTOR-INSTALL-V1' -and
+                    $summary.nonce -ceq $nonce -and
+                    (@($summary.PSObject.Properties.Name | Sort-Object) -join ',') -ceq
+                        (@($expected | Sort-Object) -join ',') -and
+                    $summary.result -cin $codes -and
+                    [int]$summary.installed_modules -in @(0,$moduleCount) -and
+                    $summary.owner -cin @('RUNNING_READY','NOT_PROVEN')) {
+                    Write-Output ('HOSTOPS_OWNER_SELECTOR_INSTALL=' + $summary.result)
+                    Write-Output ('HOSTOPS_OWNER_SELECTOR_MODULES=' + [int]$summary.installed_modules + '/' + $moduleCount)
+                    Write-Output ('HOSTOPS_OWNER_SELECTOR_OWNER=' + $summary.owner)
+                }
+            }
+        }
+    }
+    if ($receipt.operation -ceq 'owner-p2-selector-install-diagnostic') {
+        $summaryFile = Join-Path $outbox 'selector-diag.json'
+        if (Test-Path -LiteralPath $summaryFile -PathType Leaf) {
+            $item = Get-Item -LiteralPath $summaryFile -Force
+            if ($item.Length -gt 0 -and $item.Length -le 512 -and
+                -not ($item.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+                $summary = Get-Content -LiteralPath $summaryFile -Raw | ConvertFrom-Json
+                $expected = @('schema','nonce','flow','matcher','backup','task',
+                    'health','p2_busy','failure')
+                if ($summary.schema -ceq 'TTV-OWNER-SELECTOR-DIAG-V1' -and
+                    $summary.nonce -ceq $nonce -and
+                    (@($summary.PSObject.Properties.Name | Sort-Object) -join ',') -ceq
+                        (@($expected | Sort-Object) -join ',') -and
+                    $summary.flow -cin @('OLD','NEW','MISSING_OR_OTHER') -and
+                    $summary.matcher -cin @('OLD','NEW','MISSING_OR_OTHER') -and
+                    $summary.backup -cin @('NOT_OBSERVED','INCOMPLETE','ORIGINAL_TWO_MATCH') -and
+                    $summary.task -cin @('Running','Ready','Disabled','OTHER') -and
+                    $summary.health -cin @('NOT_PROVEN','STALE','READY_PID_SID_MATCH') -and
+                    $summary.p2_busy -cin @('YES','NO','UNKNOWN') -and
+                    $summary.failure -cin @('NOT_OBSERVED','ROLLBACK_UNCERTAIN',
+                        'FAILED_BEFORE_STOP','ROLLED_BACK','FILE_REPLACE_ERROR',
+                        'OWNER_FAILURE_UNCLASSIFIED','PRIVATE_LOG_MISSING')) {
+                    Write-Output ('HOSTOPS_SELECTOR_DIAG_FLOW=' + $summary.flow)
+                    Write-Output ('HOSTOPS_SELECTOR_DIAG_MATCHER=' + $summary.matcher)
+                    Write-Output ('HOSTOPS_SELECTOR_DIAG_BACKUP=' + $summary.backup)
+                    Write-Output ('HOSTOPS_SELECTOR_DIAG_TASK=' + $summary.task)
+                    Write-Output ('HOSTOPS_SELECTOR_DIAG_HEALTH=' + $summary.health)
+                    Write-Output ('HOSTOPS_SELECTOR_DIAG_P2_BUSY=' + $summary.p2_busy)
+                    Write-Output ('HOSTOPS_SELECTOR_DIAG_FAILURE=' + $summary.failure)
+                }
+            }
+        }
+    }
+    if ($receipt.operation -ceq 'owner-selector-task-enable-recovery') {
+        $summaryFile = Join-Path $outbox 'selector-recovery.json'
+        if (Test-Path -LiteralPath $summaryFile -PathType Leaf) {
+            $item = Get-Item -LiteralPath $summaryFile -Force
+            if ($item.Length -gt 0 -and $item.Length -le 512 -and
+                -not ($item.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+                $summary = Get-Content -LiteralPath $summaryFile -Raw | ConvertFrom-Json
+                $expected = @('schema','nonce','task','owner','version')
+                if ($summary.schema -ceq 'TTV-OWNER-SELECTOR-RECOVERY-V1' -and
+                    $summary.nonce -ceq $nonce -and
+                    (@($summary.PSObject.Properties.Name | Sort-Object) -join ',') -ceq
+                        (@($expected | Sort-Object) -join ',') -and
+                    $summary.task -ceq 'ENABLED' -and
+                    $summary.owner -ceq 'PRESERVED_RUNNING_VERIFIED' -and
+                    $summary.version -ceq 'OLD_TWO') {
+                    Write-Output 'HOSTOPS_SELECTOR_RECOVERY_TASK=ENABLED'
+                    Write-Output 'HOSTOPS_SELECTOR_RECOVERY_OWNER=PRESERVED_RUNNING_VERIFIED'
+                    Write-Output 'HOSTOPS_SELECTOR_RECOVERY_VERSION=OLD_TWO'
+                }
+            }
+        }
+    }
+    return
+}
+# A Teacher wait is only an observation window. Keep the original request/nonce.
+if ($manifest.operation -ceq 'agy-native-browser-readout-1124' -and
+    $manifest.script_path -cin @('hostops/laptop-ops/operations/tr-ttv-04b-teacher-no-deadline.ps1','hostops/laptop-ops/operations/tr-ttv-06-student-v3.ps1')) {
+    Write-Output ('HOSTOPS_TEACHER_SOURCE=' + $commit)
+    Write-Output ('HOSTOPS_TEACHER_NONCE=' + $nonce)
+    Write-Output 'HOSTOPS_TEACHER_STATE=PENDING_RECEIPT_NO_RETRY'
+    return
+}
+throw 'HOSTOPS_OWNER_OPS_TIMEOUT_UNKNOWN_EFFECT_NO_RETRY'
+ -or $v.thinking -cnotin @('low','medium','high') -or @($v.rows).Count -notin @(1,2,3,4)){throw 'MULTISUB_BENCHMARK_RECEIPT_INVALID'}
+        Write-Output ('HOSTOPS_MULTISUB_MODEL='+$v.model)
+        $langs=@('ja','ko','th','zh-Hans')
+        for($j=0;$j -lt @($v.rows).Count;$j++){
+            $row=$v.rows[$j]
+            if($row.lang -cne $langs[$j] -or $row.status -cnotmatch '^[A-Z0-9_]{3,90}
+        $f=Join-Path $outbox ('hydrogen-benchmark-'+$nonce+'.json')
+        $item=Get-Item -LiteralPath $f -Force
+        if ($item.Length -gt 16384 -or ($item.Attributes -band [IO.FileAttributes]::ReparsePoint)) {throw 'HYDROGEN_BENCHMARK_INVALID'}
+        $v=Get-Content -LiteralPath $f -Raw | ConvertFrom-Json
+        if ($v.schema -cne 'TTV-HYDROGEN-BENCH-V1' -or $v.nonce -cne $nonce -or $v.configured -cnotin @('gemini-4-hydrogen-high','gemini-4-hydrogen-medium','OTHER') -or $v.rows.Count -notin @(1,2)) {throw 'HYDROGEN_BENCHMARK_INVALID'}
+        Write-Output ('HOSTOPS_HYDROGEN_CONFIGURED='+$v.configured)
+        foreach ($row in $v.rows) {
+            if ($row.level -cnotin @('high','medium','hydrogen','neon') -or $row.status -cnotmatch '^[A-Z0-9_]{3,75}$' -or $row.ms -lt 0 -or $row.ms -gt 220000 -or $row.cues -notin @(0,50) -or $row.examples.Count -gt 8) {throw 'HYDROGEN_BENCHMARK_ROW_INVALID'}
+            Write-Output ('HOSTOPS_HYDROGEN_RESULT='+($row | ConvertTo-Json -Compress -Depth 5))
+        }
+    }
+    if ($receipt.operation -ceq 'owner-srt-parser-install') {
+        $file = Join-Path $outbox ('srt-parser-' + $nonce + '.json')
+        $item = Get-Item -LiteralPath $file -Force
+        if ($item.Length -le 0 -or $item.Length -gt 512 -or ($item.Attributes -band [IO.FileAttributes]::ReparsePoint)) { throw 'SRT_PARSER_INSTALL_RECEIPT_INVALID' }
+        $r = Get-Content -LiteralPath $file -Raw | ConvertFrom-Json
+        if ($r.schema -cne 'TTV-SRT-PARSER-INSTALL-V1' -or $r.nonce -cne $nonce -or $r.status -cne 'INSTALLED' -or $r.modules -ne 2 -or $r.owner -cne 'READY_FRESH' -or $r.source -cne 'UNCHANGED') { throw 'SRT_PARSER_INSTALL_RECEIPT_INVALID' }
+        foreach ($field in @('status','modules','owner','source')) { Write-Output ('HOSTOPS_SRT_PARSER_' + $field.ToUpperInvariant() + '=' + $r.$field) }
+    }
+    if ($receipt.operation -ceq 'owner-spiderman-en-stage') {
+        $file = Join-Path $outbox ('en-stage-' + $nonce + '.json')
+        $item = Get-Item -LiteralPath $file -Force
+        if ($item.Length -le 0 -or $item.Length -gt 1024 -or ($item.Attributes -band [IO.FileAttributes]::ReparsePoint)) { throw 'EN_STAGE_RECEIPT_INVALID' }
+        $r = Get-Content -LiteralPath $file -Raw | ConvertFrom-Json
+        if ($r.schema -cne 'TTV-OWNER-EN-STAGE-V1' -or $r.nonce -cne $nonce -or $r.status -cnotin @('READY_EXISTING','READY_EXACT_MEDIA','HOLD') -or $r.media -cnotin @('EXACT_METADATA','UNVERIFIED') -or $r.reason -cnotmatch '^[A-Z][A-Z0-9_]{2,100}$' -or [int]$r.cues -lt 0 -or [int]$r.cues -gt 50000 -or [int]$r.bytes -lt 0 -or [int]$r.bytes -gt 10000000) { throw 'EN_STAGE_RECEIPT_INVALID' }
+        foreach ($field in @('status','media','cues','bytes','reason')) { Write-Output ('HOSTOPS_EN_STAGE_' + $field.ToUpperInvariant() + '=' + $r.$field) }
+    }
+    if ($receipt.operation -ceq 'owner-lan-rebind-and-neutral-install') {
+        $file = Join-Path $outbox ('lan-rebind-' + $nonce + '.json')
+        $item = Get-Item -LiteralPath $file -Force
+        if ($item.Length -le 0 -or $item.Length -gt 768 -or ($item.Attributes -band [IO.FileAttributes]::ReparsePoint)) { throw 'LAN_REBIND_RECEIPT_INVALID' }
+        $r = Get-Content -LiteralPath $file -Raw | ConvertFrom-Json
+        if ($r.schema -cne 'TTV-LAN-REBIND-RECEIPT-V1' -or $r.nonce -cne $nonce -or $r.pc -cnotin @('REBIND_APPLIED','EXISTING_ENDPOINT') -or $r.owner -cne 'READY_FRESH' -or $r.modules -cne 'TWO_NEW_VERIFIED' -or $r.tv -cnotin @('NOT_NEEDED','ADB_NOT_READY','STAGED_PENDING_PLAYER_IMPORT','STAGE_FAILED_ROLLED_BACK','STAGE_FAILED_RECONCILE')) { throw 'LAN_REBIND_RECEIPT_INVALID' }
+        foreach ($field in @('pc','owner','modules','tv')) {
+            Write-Output ('HOSTOPS_LAN_REBIND_' + $field.ToUpperInvariant() + '=' + $r.$field)
+        }
+    }
+    if ($receipt.operation -ceq 'owner-brain-r2-startup-trace') {
+        $file = Join-Path $outbox ('owner-brain-startup-' + $nonce + '.json')
+        if (-not (Test-Path -LiteralPath $file -PathType Leaf)) {
+            throw 'HOSTOPS_BRAIN_STARTUP_RECEIPT_MISSING'
+        }
+        $item = Get-Item -LiteralPath $file -Force
+        if ($item.Length -le 0 -or $item.Length -gt 768 -or
+            ($item.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+            throw 'HOSTOPS_BRAIN_STARTUP_RECEIPT_INVALID'
+        }
+        $diag = Get-Content -LiteralPath $file -Raw -Encoding UTF8 | ConvertFrom-Json
+        $fields = @('schema','nonce','observed_utc_epoch','status',
+                    'stage','kind','code','boots','failures','worker','progressive','bind_state','listener')
+        if ($diag.schema -cne 'TTV-OWNER-BRAIN-R2-STARTUP-DIAG-V1' -or
+            $diag.nonce -cne $nonce -or
+            (@($diag.PSObject.Properties.Name | Sort-Object) -join ',') -cne
+                (@($fields | Sort-Object) -join ',') -or
+            $diag.status -cnotin @('NO_MATCHING_STARTUP','LOG_MISSING',
+                'LOG_NOT_READABLE','BOOT_OBSERVED',
+                'FAILURE_TRACE_OBSERVED','BOUNDS_INVALID') -or
+            $diag.bind_state -cnotin @('UNKNOWN','LOCAL_ADDRESS_PRESENT','LOCAL_ADDRESS_MISSING') -or
+            $diag.listener -cnotin @('UNKNOWN','NONE','OTHER','TORRENT_TV_OWNED') -or
+            $diag.stage -cnotmatch '^[A-Z][A-Z0-9_]{2,75}$' -or
+            $diag.kind -cnotmatch '^[A-Za-z][A-Za-z0-9_]{2,50}$' -or
+            $diag.code -cnotmatch '^[A-Z][A-Z0-9_]{2,90}$' -or
+            $diag.worker -cnotin @('MISSING','INVALID','SUPPORTS_FIRST50','NO_FIRST50_CONSTRUCTOR') -or
+            $diag.progressive -cnotin @('MISSING','INVALID','SUPPORTS_FIRST50','NO_FIRST50_CONSTRUCTOR') -or
+            ($diag.boots -isnot [int] -and $diag.boots -isnot [long]) -or
+            ($diag.failures -isnot [int] -and $diag.failures -isnot [long])) {
+            throw 'HOSTOPS_BRAIN_STARTUP_SCHEMA_INVALID'
+        }
+        $age = [DateTimeOffset]::UtcNow.ToUnixTimeSeconds() -
+            [long]$diag.observed_utc_epoch
+        if ($age -lt 0 -or $age -gt 180 -or
+            $diag.boots -lt 0 -or $diag.boots -gt 20 -or
+            $diag.failures -lt 0 -or $diag.failures -gt 20) {
+            throw 'HOSTOPS_BRAIN_STARTUP_BOUNDS_INVALID'
+        }
+        Write-Output ('HOSTOPS_BRAIN_STARTUP_STATUS=' + $diag.status)
+        Write-Output ('HOSTOPS_BRAIN_STARTUP_STAGE=' + $diag.stage)
+        Write-Output ('HOSTOPS_BRAIN_STARTUP_KIND=' + $diag.kind)
+        Write-Output ('HOSTOPS_BRAIN_STARTUP_CODE=' + $diag.code)
+        Write-Output ('HOSTOPS_BRAIN_BIND_STATE=' + $diag.bind_state)
+        Write-Output ('HOSTOPS_BRAIN_LISTENER=' + $diag.listener)
+        Write-Output ('HOSTOPS_BRAIN_STARTUP_BOOT_COUNT=' + $diag.boots)
+        Write-Output ('HOSTOPS_BRAIN_STARTUP_FAILURE_COUNT=' + $diag.failures)
+        Write-Output ('HOSTOPS_BRAIN_P2_WORKER_FIRST50=' + $diag.worker)
+        Write-Output ('HOSTOPS_BRAIN_P2_PROGRESSIVE_FIRST50=' + $diag.progressive)
+    }
+    if ($receipt.operation -ceq 'owner-brain-r2-diagnostic') {
+        $path = Join-Path $outbox ('owner-brain-r2-diagnostic-' + $nonce + '.json')
+        if (-not (Test-Path -LiteralPath $path -PathType Leaf)) {
+            throw 'HOSTOPS_BRAIN_DIAG_MISSING'
+        }
+        $item = Get-Item -LiteralPath $path -Force
+        if ($item.Length -le 0 -or $item.Length -gt 768 -or
+            ($item.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+            throw 'HOSTOPS_BRAIN_DIAG_RECEIPT_INVALID'
+        }
+        $result = Get-Content -LiteralPath $path -Raw -Encoding UTF8 | ConvertFrom-Json
+        $fields = @('schema','nonce','observed_utc_epoch','prior_log',
+                    'reason','phase','error_kind','source_line','overlay_status','overlay_at','overlay_error','overlay_missing','task','heartbeat','matched','missing','invalid')
+        $reasonCode = [string]$result.reason
+        if ($result.schema -cne 'TTV-OWNER-BRAIN-R2-DIAG-V1' -or
+            $result.nonce -cne $nonce -or
+            (@($result.PSObject.Properties.Name | Sort-Object) -join ',') -cne
+                (@($fields | Sort-Object) -join ',') -or
+            $result.prior_log -isnot [bool] -or
+            ($reasonCode -cnotmatch '^HOLD_[A-Z0-9_]{3,75}$' -and
+                $reasonCode -cnotin @('NO_PRIOR_BRAIN_INSTALL_LOG',
+                                     'FAILED_ROLLED_BACK','INSTALL_SUCCEEDED_IN_LOG',
+                                     'UNCLASSIFIED_PRIVATE_FAILURE')) -or
+            $result.phase -cnotin @('NOT_OBSERVED','BEFORE_PREFLIGHT',
+                                      'PREFLIGHT_COMPLETE','BACKUP_CREATED') -or
+            $result.error_kind -cnotin @('NONE','PS_MISSING_PROPERTY',
+                'PS_COMMAND_NOT_FOUND','PS_PARSE','PS_ARGUMENT',
+                'FILE_NOT_FOUND','PS_RUNTIME','OTHER_PRIVATE_EXCEPTION') -or
+            ($result.source_line -isnot [int] -and $result.source_line -isnot [long]) -or
+            $result.source_line -lt 0 -or $result.source_line -gt 999 -or
+            $result.overlay_status -cnotin @('PASS','FAIL','NO_PYTHON_RESULT',
+                'PYTHON_LAUNCH_FAILED') -or
+            $result.overlay_at -cnotmatch '^[A-Za-z0-9_]{2,80}$' -or
+            $result.overlay_error -cnotmatch '^[A-Za-z0-9_]{2,80}$' -or
+            $result.overlay_missing -cnotmatch '^[A-Za-z0-9_]{2,80}$' -or
+            $result.task -cnotin @('Running','Ready','Disabled') -or
+            $result.heartbeat -cnotin @('FRESH_PID_BOUND','NOT_VERIFIED') -or
+            ($result.matched -isnot [int] -and $result.matched -isnot [long]) -or
+            ($result.missing -isnot [int] -and $result.missing -isnot [long]) -or
+            ($result.invalid -isnot [int] -and $result.invalid -isnot [long])) {
+            throw 'HOSTOPS_BRAIN_DIAG_SCHEMA_INVALID'
+        }
+        $age = [DateTimeOffset]::UtcNow.ToUnixTimeSeconds() -
+            [long]$result.observed_utc_epoch
+        if ($age -lt 0 -or $age -gt 180 -or
+            $result.matched -lt 0 -or $result.matched -gt 14 -or
+            $result.missing -lt 0 -or $result.missing -gt 14 -or
+            $result.invalid -lt 0 -or $result.invalid -gt 14 -or
+            $result.matched + $result.missing + $result.invalid -gt 14) {
+            throw 'HOSTOPS_BRAIN_DIAG_BOUNDS_INVALID'
+        }
+        Write-Output ('HOSTOPS_BRAIN_R2_PRIOR_LOG=' + [string]$result.prior_log)
+        Write-Output ('HOSTOPS_BRAIN_R2_REASON=' + $reasonCode)
+        Write-Output ('HOSTOPS_BRAIN_R2_PHASE=' + $result.phase)
+        Write-Output ('HOSTOPS_BRAIN_R2_ERROR_KIND=' + $result.error_kind)
+        Write-Output ('HOSTOPS_BRAIN_R2_SOURCE_LINE=' + $result.source_line)
+        Write-Output ('HOSTOPS_BRAIN_R2_OVERLAY_STATUS=' + $result.overlay_status)
+        Write-Output ('HOSTOPS_BRAIN_R2_OVERLAY_AT=' + $result.overlay_at)
+        Write-Output ('HOSTOPS_BRAIN_R2_OVERLAY_ERROR=' + $result.overlay_error)
+        Write-Output ('HOSTOPS_BRAIN_R2_OVERLAY_MISSING=' + $result.overlay_missing)
+        Write-Output ('HOSTOPS_BRAIN_R2_TASK=' + $result.task)
+        Write-Output ('HOSTOPS_BRAIN_R2_HEARTBEAT=' + $result.heartbeat)
+        Write-Output ('HOSTOPS_BRAIN_R2_INSTALLED_MATCH=' + $result.matched)
+        Write-Output ('HOSTOPS_BRAIN_R2_INSTALLED_MISSING=' + $result.missing)
+        Write-Output ('HOSTOPS_BRAIN_R2_INSTALLED_INVALID=' + $result.invalid)
+    }
+    if ($receipt.operation -ceq 'owner-brain-neutral-diagnostic') {
+        $p = Join-Path $outbox ('owner-neutral-diag-' + $nonce + '.json')
+        $item = Get-Item -LiteralPath $p -Force
+        if ($item.Length -le 0 -or $item.Length -gt 1024 -or ($item.Attributes -band [IO.FileAttributes]::ReparsePoint)) { throw 'NEUTRAL_DIAG_RECEIPT_INVALID' }
+        $r = Get-Content -LiteralPath $p -Raw | ConvertFrom-Json
+        if ($r.schema -cne 'TTV-OWNER-NEUTRAL-DIAG-V1' -or $r.nonce -cne $nonce -or
+            $r.reason -cnotin @('NO_LOG',
+    'UNCLASSIFIED',
+    'NOT_FOUND',
+    'PINNED_SOURCE_HASH_MISMATCH',
+    'PINNED_SOURCE_PATH_INVALID',
+    'TRUSTED_SOURCE_BRANCH_DRIFT',
+    'NETWORK_FETCH_FAILED',
+    'PS_RUNTIME_ERROR',
+    'ROLLED_BACK',
+    'HOLD_DIRECTORY_INVALID',
+    'HOLD_FILE_INVALID',
+    'HOLD_OWNER_TASK_IDENTITY_DRIFT',
+    'HOLD_PENDING_OWNER_EVENTS',
+    'HOLD_OWNER_TASK_STATE_UNKNOWN',
+    'HOLD_RESIDUAL_WORKER_SET_UNEXPECTED',
+    'HOLD_RESIDUAL_IDENTITY_UNVERIFIED',
+    'HOLD_RESIDUAL_TASK_REENABLED',
+    'HOLD_RESIDUAL_CHANGED',
+    'HOLD_RESIDUAL_NOT_STOPPED',
+    'HOLD_INTERACTIVE_OWNER_REQUIRED',
+    'HOLD_OWNER_TASK_NOT_RUNNING_OR_READY',
+    'HOLD_OWNER_HEARTBEAT_NOT_VERIFIED',
+    'HOLD_STOPPED_TASK_RESIDUAL_WORKERS',
+    'HOLD_PINNED_DOWNLOAD_HASH_DRIFT',
+    'HOLD_INSTALLED_ENTRYPOINT_SHA_DRIFT',
+    'HOLD_STAGED_SOURCE_SHA_DRIFT',
+    'HOLD_STAGED_OVERLAY_IMPORT_FAILED_OWNER_UNCHANGED',
+    'HOLD_BACKUP_HASH_INVALID',
+    'HOLD_OWNER_NOT_STOPPED_DURING_APPLY',
+    'HOLD_SOURCE_CHANGED_DURING_APPLY',
+    'HOLD_NEW_MODULE_PATH_CONFLICT',
+    'HOLD_INSTALLED_BASELINE_CHANGED',
+    'HOLD_TEMP_COPY_DRIFT',
+    'HOLD_POST_REPLACE_HASH_CHANGED',
+    'HOLD_OFFLINE_IMPORT_FAILED',
+    'HOLD_FRESH_OWNER_NOT_VERIFIED',
+    'HOLD_ROLLBACK_NEW_FILE_DRIFT',
+    'HOLD_ROLLBACK_BACKUP_DRIFT',
+    'HOLD_ROLLBACK_INSTALLED_DRIFT',
+    'HOLD_ROLLBACK_ORIGINAL_HASH_CHANGED',
+    'HOLD_ROLLBACK_OWNER_HEARTBEAT_FAILED_TASK_HOLD') -or
+            $r.prior -cnotin @('NOT_FOUND','OTHER','FAILED_NO_RETRY','SUCCESS') -or
+            $r.task -cnotin @('Ready','Disabled','Running','Queued','Unknown') -or
+            $r.agy -cnotin @('OLD','NEW','DRIFT','MISSING') -or
+            $r.inbox -cnotin @('OLD','NEW','DRIFT','MISSING')) { throw 'NEUTRAL_DIAG_RECEIPT_INVALID' }
+        foreach ($f in @('reason','prior','task','agy','inbox')) {
+            Write-Output ('HOSTOPS_NEUTRAL_DIAG_' + $f.ToUpperInvariant() + '=' + $r.$f)
+        }
+    }
+    if ($receipt.operation -ceq 'torrserver-autostart-apply') {
+        $v=Get-Content -LiteralPath (Join-Path $outbox ('ts-autostart-'+$nonce+'.json')) -Raw|ConvertFrom-Json
+        if($v.schema -cne 'TTV-TS-AUTOSTART-V1' -or $v.nonce -cne $nonce -or $v.result -cnotin @('HOLD','CONFIGURED','TASK_CREATED_READBACK_HOLD','CONFIGURED_RUNNING_READY','CONFIGURED_RUNTIME_UNVERIFIED')){throw 'TS_AUTOSTART_RECEIPT_INVALID'}
+        foreach($key in @('result','phase','error_type')){
+            if([string]$v.$key -cnotmatch '^[A-Za-z_]{1,100}$'){throw 'TS_AUTOSTART_ENUM_INVALID'}
+            Write-Output ('TS_AUTOSTART_'+$key.ToUpperInvariant()+'='+$v.$key)
+        }
+        foreach($key in @('hash_match','data_present','task_created','boot','noninteractive','limited','restart','ignore_new','unlimited','hidden','loopback','lan','version','library','processes','error_line')){
+            if($v.$key -isnot [ValueType] -or [long]$v.$key -lt -1 -or [long]$v.$key -gt 100000){throw 'TS_AUTOSTART_COUNT_INVALID'}
+            Write-Output ('TS_AUTOSTART_'+$key.ToUpperInvariant()+'='+[long]$v.$key)
+        }
+        Write-Output ('TS_AUTOSTART_ERROR_CODE='+[long]$v.error_code)
+    }
+    if ($receipt.operation -ceq 'owner-autostart-apply') {
+        $v=Get-Content -LiteralPath (Join-Path $outbox ('autostart-apply-'+$nonce+'.json')) -Raw|ConvertFrom-Json
+        if($v.schema -cne 'TTV-AUTOSTART-APPLY-V1' -or $v.nonce -cne $nonce -or $v.owner -cnotin @('NOT_APPLIED','APPLIED','HOLD','READBACK_MISMATCH')){throw 'AUTOSTART_APPLY_RECEIPT_INVALID'}
+        foreach($key in @('owner','owner_state','error_type')){
+            if([string]$v.$key -cnotmatch '^[A-Za-z_]{1,100}$'){throw 'AUTOSTART_APPLY_ENUM_INVALID'}
+            Write-Output ('AUTOSTART_APPLY_'+$key.ToUpperInvariant()+'='+$v.$key)
+        }
+        foreach($key in @('backup','window_hidden','restart','battery_start','battery_run','ignore_new','unlimited','logon','ts_executables','ts_links','ts_config_dirs','ts_unique_link','ts_candidate_dirs','error_line')){
+            if($v.$key -isnot [ValueType] -or [long]$v.$key -lt 0 -or [long]$v.$key -gt 65535){throw 'AUTOSTART_APPLY_COUNT_INVALID'}
+            Write-Output ('AUTOSTART_APPLY_'+$key.ToUpperInvariant()+'='+[long]$v.$key)
+        }
+    }
+    if ($receipt.operation -ceq 'owner-autostart-audit') {
+        $v=Get-Content -LiteralPath (Join-Path $outbox ('autostart-audit-'+$nonce+'.json')) -Raw|ConvertFrom-Json
+        if($v.schema -cne 'TTV-AUTOSTART-AUDIT-V1' -or $v.nonce -cne $nonce){throw 'AUTOSTART_RECEIPT_INVALID'}
+        if($v.PSObject.Properties.Name -contains 'error_line'){
+            if([long]$v.error_line -lt 0 -or [long]$v.error_line -gt 1000 -or [string]$v.error_type -cnotmatch '^[A-Za-z_]{1,100}$'){throw 'AUTOSTART_ERROR_INVALID'}
+            Write-Output ('AUTOSTART_ERROR_LINE='+[long]$v.error_line)
+            Write-Output ('AUTOSTART_ERROR_TYPE='+$v.error_type)
+            return
+        }
+        foreach($key in @('owner_count','ts_count','ts_listeners','ts_exe','ts_exe_match','ts_args','ts_workdir','ts_config_arg','ts_user_match','ts_services','ts_service_auto','run_entries','startup_entries','owner_ready','ts_port','owner_elevated','ts_launcher_present')){
+            if($v.$key -isnot [ValueType] -or [long]$v.$key -lt 0 -or [long]$v.$key -gt 65535){throw 'AUTOSTART_COUNT_INVALID'}
+            Write-Output ('AUTOSTART_'+$key.ToUpperInvariant()+'='+[long]$v.$key)
+        }
+        foreach($key in @('ts_last_result','owner_last_result','ts_last_run','owner_last_run','ts_scheduler_log','ts_echo','ts_lan_echo','ts_library','ts_native_pid')){
+            if($v.$key -isnot [ValueType] -or [long]$v.$key -lt -1 -or [long]$v.$key -gt 4294967295L){throw 'AUTOSTART_RESULT_INVALID'}
+            Write-Output ('AUTOSTART_'+$key.ToUpperInvariant()+'='+[long]$v.$key)
+        }
+        foreach($e in @($v.ts_events)){
+            if($null -eq $e){continue}
+            if([int]$e.id -notin @(100,101,102,103,107,110,129,200,201,202,203) -or [long]$e.code -lt -2147483648L -or [long]$e.code -gt 4294967295L -or [long]$e.time -lt 0){throw 'AUTOSTART_EVENT_INVALID'}
+            Write-Output ('AUTOSTART_TS_EVENT='+[int]$e.id+' CODE='+[long]$e.code+' TIME='+[long]$e.time)
+        }
+        foreach($kind in @('owner','ts')){
+            if($v.($kind+'_count') -ne 1){continue}
+            $f=$v.$kind
+            foreach($key in @('state','logon_type')){
+               if([string]$f.$key -cnotmatch '^[A-Za-z0-9_]{1,40}$'){throw 'AUTOSTART_ENUM_INVALID'}
+               Write-Output ('AUTOSTART_'+$kind.ToUpperInvariant()+'_'+$key.ToUpperInvariant()+'='+$f.$key)
+            }
+            foreach($key in @('logon','boot','triggers','actions','hidden','window_hidden','restart','unlimited','ignore_new','battery_start','battery_run','enabled','start_available')){
+               if($f.$key -isnot [ValueType] -or [long]$f.$key -lt 0 -or [long]$f.$key -gt 10000){throw 'AUTOSTART_SETTING_INVALID'}
+               Write-Output ('AUTOSTART_'+$kind.ToUpperInvariant()+'_'+$key.ToUpperInvariant()+'='+[long]$f.$key)
+            }
+        }
+    }
+    if ($receipt.operation -ceq 'owner-runtime-audit') {
+        $auditPath = Join-Path $outbox ('owner-runtime-' + $nonce + '.json')
+        if (-not (Test-Path -LiteralPath $auditPath -PathType Leaf)) {
+            throw 'HOSTOPS_OWNER_AUDIT_RECEIPT_MISSING'
+        }
+        $auditItem = Get-Item -LiteralPath $auditPath -Force
+        if ($auditItem.Length -le 0 -or $auditItem.Length -gt 4096 -or
+            ($auditItem.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+            throw 'HOSTOPS_OWNER_AUDIT_RECEIPT_INVALID'
+        }
+        $audit = Get-Content -LiteralPath $auditPath -Raw -Encoding UTF8 |
+            ConvertFrom-Json
+        $names = @(
+            'owner_p3_p4_entrypoint.py',
+            'owner_p3_p4_runtime.py',
+            'p3_signed_signal_to_owner.py',
+            'owner_session_bridge.py',
+            'automatic_vietsub_flow.py',
+            'brain_english_inbox.py',
+            'owner_r2_progressive_registry.py',
+            'owner_full_flow_snapshot_v4.py',
+            'dual_subtitle_catalog.py',
+            'p3_p4_shared_https_route_r0.py'
+        )
+        if (@($audit.PSObject.Properties.Name | Sort-Object) -join ',' -cne
+                'heartbeat,inflight_count,modules,nonce,observed_utc_epoch,schema,task_state' -or
+            $audit.schema -cne 'TTV-OWNER-RUNTIME-AUDIT-V1' -or
+            $audit.nonce -cne $nonce -or
+            $audit.task_state -cnotin @('Running','Ready','Disabled','UNKNOWN') -or
+            $audit.heartbeat -cnotin @('FRESH_PID_BOUND','NOT_VERIFIED') -or
+            ($audit.inflight_count -isnot [int] -and $audit.inflight_count -isnot [long])) {
+            throw 'HOSTOPS_OWNER_AUDIT_SCHEMA_INVALID'
+        }
+        $age = [DateTimeOffset]::UtcNow.ToUnixTimeSeconds() -
+            [long]$audit.observed_utc_epoch
+        if ($age -lt 0 -or $age -gt 180 -or
+            $audit.inflight_count -lt -1 -or $audit.inflight_count -gt 10000 -or
+            (@($audit.modules.PSObject.Properties.Name | Sort-Object) -join ',') -cne
+                (@($names | Sort-Object) -join ',')) {
+            throw 'HOSTOPS_OWNER_AUDIT_BOUNDS_INVALID'
+        }
+        Write-Output ('HOSTOPS_OWNER_AUDIT_TASK=' + $audit.task_state)
+        Write-Output ('HOSTOPS_OWNER_AUDIT_HEARTBEAT=' + $audit.heartbeat)
+        Write-Output ('HOSTOPS_OWNER_AUDIT_INFLIGHT=' + $audit.inflight_count)
+        foreach ($name in $names) {
+            $value = [string]$audit.modules.$name
+            if ($value -cnotmatch '^[0-9a-f]{64}$' -and
+                $value -cnotin @('MISSING','INVALID','UNREADABLE')) {
+                throw 'HOSTOPS_OWNER_AUDIT_MODULE_RESULT_INVALID'
+            }
+            $key = ($name.Replace('.','_')).ToUpperInvariant()
+            Write-Output ("HOSTOPS_OWNER_AUDIT_$key=$value")
+        }
+    }
+    if ($receipt.operation -ceq 'agy-website-srt-diagnostic') {
+        $summaryFile = Join-Path $outbox ('agy-website-diag-' + $nonce + '.json')
+        if (-not (Test-Path -LiteralPath $summaryFile -PathType Leaf)) {
+            throw 'HOSTOPS_AGY_WEBSITE_DIAG_SUMMARY_MISSING'
+        }
+        $summaryItem = Get-Item -LiteralPath $summaryFile -Force
+        if ($summaryItem.Length -le 0 -or $summaryItem.Length -gt 1024 -or
+            ($summaryItem.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+            throw 'HOSTOPS_AGY_WEBSITE_DIAG_SUMMARY_INVALID'
+        }
+        $summary = Get-Content -LiteralPath $summaryFile -Raw -Encoding UTF8 | ConvertFrom-Json
+        $fields = @('schema','nonce','prior','owner_log','error','agy_output',
+                    'srt','bytes','cues','sha_match')
+        $allowedErrors = @('UNDETERMINED','OWNER_OPS_OPERATION_EXIT',
+            'OWNER_OPS_PINNED_SOURCE_FAILURE',
+            'AGY_WEBSITE_SMOKE_CLI_NOT_AVAILABLE',
+            'AGY_WEBSITE_SMOKE_NOT_STARTED','AGY_WEBSITE_SMOKE_TIMEOUT',
+            'AGY_WEBSITE_SMOKE_COMMAND_FAILED',
+            'AGY_WEBSITE_SMOKE_SRT_NOT_SAVED',
+            'AGY_WEBSITE_SMOKE_SRT_SIZE_INVALID',
+            'AGY_WEBSITE_SMOKE_NOT_SRT','AGY_WEBSITE_SMOKE_DIFFERENT_BYTES')
+        if ($summary.schema -cne 'TTV-AGY-WEBSITE-DIAG-V1' -or
+            $summary.nonce -cne $nonce -or
+            (@($summary.PSObject.Properties.Name | Sort-Object) -join ',') -cne
+                (@($fields | Sort-Object) -join ',') -or
+            $summary.prior -cnotin @('NOT_FOUND','FAILED_NO_RETRY','OTHER') -or
+            $summary.owner_log -cnotin @('FOUND','NOT_FOUND') -or
+            $summary.error -cnotin $allowedErrors -or
+            $summary.agy_output -cnotin @('PRESENT','EMPTY','NOT_FOUND') -or
+            $summary.srt -cnotin @('NOT_FOUND','EXACT_VALID_SRT',
+                'VALID_DIFFERENT_HASH','INVALID_SRT','INVALID_SIZE_OR_LINK') -or
+            $summary.sha_match -cnotin @('UNKNOWN','YES','NO') -or
+            $summary.bytes -isnot [ValueType] -or
+            [int]$summary.bytes -lt 0 -or [int]$summary.bytes -gt 2000000 -or
+            $summary.cues -isnot [ValueType] -or
+            [int]$summary.cues -lt 0 -or [int]$summary.cues -gt 50000) {
+            throw 'HOSTOPS_AGY_WEBSITE_DIAG_CONTRACT_INVALID'
+        }
+        foreach ($field in @('prior','owner_log','error','agy_output',
+                             'srt','bytes','cues','sha_match')) {
+            $value = [string]$summary.PSObject.Properties[$field].Value
+            Write-Output ('AGY_WEBSITE_DIAG_' + $field.ToUpperInvariant() + '=' + $value)
+        }
+    }
+    if ($receipt.operation -ceq 'owner-ef-r04a-offline') {
+        $f=Join-Path $outbox ('ef-r04a-'+$nonce+'.json')
+        $item=Get-Item -LiteralPath $f -Force -ErrorAction Stop
+        if($item.Length -le 0 -or $item.Length -gt 4096 -or ($item.Attributes -band [IO.FileAttributes]::ReparsePoint)){throw 'EF_R04_SUMMARY_INVALID'}
+        $v=Get-Content -LiteralPath $f -Raw|ConvertFrom-Json
+        $strings=@('state','scope')
+        $nums=@('checkpoint_count','window_count','start_ordinal','end_ordinal','start_ms','end_ms','source_roundtrip','initial_count','initial_batches','extension_count','total_translated','mock_calls','unique_ordinals','first_batch','last_batch','timeline_match','reopen_no_calls','segment_complete','film_complete','p4_applied','p4_duplicate_noop','changed_source_rejected','elapsed_ms','real_provider_calls','media_http_requests')
+        $expected=@('schema','nonce')+$strings+$nums
+        if($v.schema -cne 'TTV-EF-R04A-V1' -or $v.nonce -cne $nonce -or (@($v.PSObject.Properties.Name|Sort-Object)-join ',') -cne (@($expected|Sort-Object)-join ',')){throw 'EF_R04_FIELDS_INVALID'}
+        foreach($k in $strings){if([string]$v.$k -cnotmatch '^[A-Za-z0-9._+\-]{1,100}$'){throw 'EF_R04_STRING_INVALID'}}
+        foreach($k in $nums){if($v.$k -isnot [ValueType] -or [long]$v.$k -lt -1 -or [long]$v.$k -gt 1000000000000){throw 'EF_R04_METRIC_INVALID'}}
+        if($v.real_provider_calls -ne 0 -or $v.media_http_requests -ne 0 -or $v.film_complete -ne 0 -or $v.total_translated -gt 200){throw 'EF_R04_BUDGET_INVALID'}
+        foreach($k in ($strings+$nums)){Write-Output ('HOSTOPS_EF_R04A_'+$k.ToUpperInvariant()+'='+$v.$k)}
+    }
+    if ($receipt.operation -ceq 'owner-ef-r04b-offline') {
+        $f=Join-Path $outbox ('ef-r04b-'+$nonce+'.json')
+        $item=Get-Item -LiteralPath $f -Force -ErrorAction Stop
+        if($item.Length -le 0 -or $item.Length -gt 4096 -or ($item.Attributes -band [IO.FileAttributes]::ReparsePoint)){throw 'EF_R04_SUMMARY_INVALID'}
+        $v=Get-Content -LiteralPath $f -Raw|ConvertFrom-Json
+        $strings=@('state','scope')
+        $nums=@('checkpoint_count','window_count','start_ordinal','end_ordinal','start_ms','end_ms','source_roundtrip','initial_count','initial_batches','extension_count','total_translated','mock_calls','unique_ordinals','first_batch','last_batch','timeline_match','reopen_no_calls','segment_complete','film_complete','p4_applied','p4_duplicate_noop','changed_source_rejected','elapsed_ms','real_provider_calls','media_http_requests','stable_identity','overlap_reused','overlap_conflict_rejected','receiver_source_rejected','off_preserved','p4_reopen','legacy_full_srt_pass','legacy_mock_calls')
+        $expected=@('schema','nonce')+$strings+$nums
+        if($v.schema -cne 'TTV-EF-R04B-V1' -or $v.nonce -cne $nonce -or (@($v.PSObject.Properties.Name|Sort-Object)-join ',') -cne (@($expected|Sort-Object)-join ',')){throw 'EF_R04_FIELDS_INVALID'}
+        foreach($k in $strings){if([string]$v.$k -cnotmatch '^[A-Za-z0-9._+\-]{1,100}$'){throw 'EF_R04_STRING_INVALID'}}
+        foreach($k in $nums){if($v.$k -isnot [ValueType] -or [long]$v.$k -lt -1 -or [long]$v.$k -gt 1000000000000){throw 'EF_R04_METRIC_INVALID'}}
+        if($v.real_provider_calls -ne 0 -or $v.media_http_requests -ne 0 -or $v.film_complete -ne 0 -or $v.total_translated -gt 200){throw 'EF_R04_BUDGET_INVALID'}
+        foreach($k in ($strings+$nums)){Write-Output ('HOSTOPS_EF_R04B_'+$k.ToUpperInvariant()+'='+$v.$k)}
+    }
+    if ($receipt.operation -ceq 'owner-ef-r04c-live') {
+        $f=Join-Path $outbox ('ef-r04c-'+$nonce+'.json')
+        $item=Get-Item -LiteralPath $f -Force -ErrorAction Stop
+        if($item.Length -le 0 -or $item.Length -gt 4096 -or ($item.Attributes -band [IO.FileAttributes]::ReparsePoint)){throw 'EF_R04_SUMMARY_INVALID'}
+        $v=Get-Content -LiteralPath $f -Raw|ConvertFrom-Json
+        $strings=@('state','scope')
+        $nums=@('checkpoint_count','window_count','start_ordinal','end_ordinal','start_ms','end_ms','source_roundtrip','total_translated','committed_batches','existing_batches','new_committed_batches','new_provider_success_batches','ms_50','ms_120','ms_200','elapsed_ms','last_end_ms','segment_complete','film_complete','timeline_match','nonempty','over_17cps','over_42chars','over_2lines','unchanged_text','nonascii_letter_cues','max_cps_x100','mean_cps_x100','output_saved','media_http_requests','tv_publish')
+        $expected=@('schema','nonce')+$strings+$nums
+        if($v.schema -cne 'TTV-EF-R04C-V1' -or $v.nonce -cne $nonce -or (@($v.PSObject.Properties.Name|Sort-Object)-join ',') -cne (@($expected|Sort-Object)-join ',')){throw 'EF_R04_FIELDS_INVALID'}
+        foreach($k in $strings){if([string]$v.$k -cnotmatch '^[A-Za-z0-9._+\-]{1,100}$'){throw 'EF_R04_STRING_INVALID'}}
+        foreach($k in $nums){if($v.$k -isnot [ValueType] -or [long]$v.$k -lt -1 -or [long]$v.$k -gt 1000000000000){throw 'EF_R04_METRIC_INVALID'}}
+        if($v.media_http_requests -ne 0 -or $v.tv_publish -ne 0 -or $v.film_complete -ne 0 -or $v.total_translated -gt 200 -or $v.new_provider_success_batches -gt 3 -or $v.committed_batches -gt 3){throw 'EF_R04_BUDGET_INVALID'}
+        foreach($k in ($strings+$nums)){Write-Output ('HOSTOPS_EF_R04C_'+$k.ToUpperInvariant()+'='+$v.$k)}
+    }
+    if ($receipt.operation -ceq 'owner-ef-r04d-offline') {
+        $f=Join-Path $outbox ('ef-r04d-'+$nonce+'.json')
+        $item=Get-Item -LiteralPath $f -Force -ErrorAction Stop
+        if($item.Length -le 0 -or $item.Length -gt 4096 -or ($item.Attributes -band [IO.FileAttributes]::ReparsePoint)){throw 'EF_R04_SUMMARY_INVALID'}
+        $v=Get-Content -LiteralPath $f -Raw|ConvertFrom-Json
+        $strings=@('state','qa_status')
+        $nums=@('checkpoint_count','forbidden_calls','replayed_batches','replayed_segments','replay_50_ms','replay_120_ms','replay_200_ms','replay_ms','recovered_cues','merged_bytes_match','live_50_ms','live_120_ms','live_200_ms','qa_flagged','qa_speed','qa_line_long','qa_many_lines','qa_non_nfc','qa_mojibake','qa_whitespace','mean_cps_x100','max_cps_x100','unchanged_text','qa_first50','qa_next70','qa_last80','originals_unchanged','original_files','elapsed_ms','plan_10_chars','plan_10_span_ms','plan_10_batches','plan_20_chars','plan_20_span_ms','plan_20_batches','plan_30_chars','plan_30_span_ms','plan_30_batches','plan_50_chars','plan_50_span_ms','plan_50_batches')
+        $expected=@('schema','nonce')+$strings+$nums
+        if($v.schema -cne 'TTV-EF-R04D-V1' -or $v.nonce -cne $nonce -or (@($v.PSObject.Properties.Name|Sort-Object)-join ',') -cne (@($expected|Sort-Object)-join ',')){throw 'EF_R04_FIELDS_INVALID'}
+        foreach($k in $strings){if([string]$v.$k -cnotmatch '^[A-Za-z0-9._+\-]{1,100}$'){throw 'EF_R04_STRING_INVALID'}}
+        foreach($k in $nums){if($v.$k -isnot [ValueType] -or [long]$v.$k -lt -1 -or [long]$v.$k -gt 1000000000000){throw 'EF_R04_METRIC_INVALID'}}
+        if($v.forbidden_calls -ne 0 -or $v.recovered_cues -gt 200 -or $v.replayed_batches -gt 3 -or $v.qa_flagged -gt 200){throw 'EF_R04_BUDGET_INVALID'}
+        foreach($k in ($strings+$nums)){Write-Output ('HOSTOPS_EF_R04D_'+$k.ToUpperInvariant()+'='+$v.$k)}
+    }
+    if ($receipt.operation -ceq 'owner-ef-r03-readonly') {
+        $f=Join-Path $outbox ('ef-r03-'+$nonce+'.json')
+        $item=Get-Item -LiteralPath $f -Force -ErrorAction Stop
+        if($item.Length -le 0 -or $item.Length -gt 8192 -or ($item.Attributes -band [IO.FileAttributes]::ReparsePoint)){throw 'EF_R03_SUMMARY_INVALID'}
+        $v=Get-Content -LiteralPath $f -Raw|ConvertFrom-Json
+        $strings=@('state','identity','ffmpeg','ffprobe','fixture','track_choice','sub_langs','ffp_state','method','cue_cache','indexed_state','target_kind','checkpoint_state')
+        $nums=@('fixture_cues','fixture_bytes','fixture_size','fixture_ms','live_cues','first_ms','fifty_ms','one20_ms','live_ms','live_bytes','requests','clusters','piece_bytes','piece_addresses','readers_before','readers_after','torrent_data_delta','loaded_before','loaded_after','en_tracks','en_utf8_tracks','en_text_other','en_forced','en_eligible','en_default','sub_tracks','sub_utf8','sub_other_text','sub_bitmap','sub_unknown_lang','sub_default_lang','en_name_only','ffp_sub_tracks','ffp_en_tracks','ffp_en_text','ffp_en_bitmap','indexed_a','indexed_b','index_entries_a','index_entries_b','cluster_first_ms','cluster_last_ms','cluster_complete_ms','track_a_cues','track_b_cues','track_a_first_ms','track_a_50_ms','track_a_120_ms','track_b_first_ms','track_b_50_ms','track_b_120_ms','track_a_first_pts_ms','track_b_first_pts_ms','index_payload_bytes','index_requests','fixture_b_cues','cold_pieces','cold_piece_nominal','cold_payload_bytes','warm_payload_bytes','cache_refreshes','window_hits','target_last_pts_ms','target_missing_relative','target_duplicate_points','target_unique_index_points','index_first_ms','resume_loaded','resume_new','resume_saved','resume_active_ms','resume_first_ms','resume_50_ms','resume_120_ms','resume_next_index','sparse_total','sparse_prefix','sparse_holes','sparse_skipped','sparse_last_ordinal','sparse_first_missing','sparse_ready_50','sparse_ready_120','sparse_first_capture_ms','map_points','map_warm','map_partial','map_missing','map_unknown','map_first_ms','map_last_ms','map_runs','map_longest','map_longest_start_ms','map_longest_end_ms','map_first120_warm','map_reader_piece','map_reader_start','map_reader_end','map_reader_before_ms','map_reader_after_ms','map_reader_near_warm','map_snapshot_ms','map_attempted','map_capture_first_ms','map_capture_last_ms','map_saved_longest','map_saved_start_ms','map_saved_end_ms','map_ready_region50','map_ready_region120')
+        $expected=@('schema','nonce')+$strings+$nums
+        if($v.schema -cne 'TTV-EF-R03-V1' -or $v.nonce -cne $nonce -or (@($v.PSObject.Properties.Name|Sort-Object)-join ',') -cne (@($expected|Sort-Object)-join ',')){throw 'EF_R03_FIELDS_INVALID'}
+        foreach($k in $strings){if([string]$v.$k -cnotmatch '^[A-Za-z0-9._+\-]{1,100}$'){throw 'EF_R03_STRING_INVALID'}}
+        foreach($k in $nums){if($v.$k -isnot [ValueType] -or [long]$v.$k -lt -1 -or [long]$v.$k -gt 1000000000000000){throw 'EF_R03_METRIC_INVALID'}}
+        if($v.live_cues -gt 1400 -or $v.requests -gt 300 -or $v.live_bytes -gt 16777216 -or $v.cold_pieces -ne 0 -or $v.cold_payload_bytes -ne 0 -or $v.resume_saved -gt 1400 -or $v.resume_loaded -gt $v.resume_saved -or $v.sparse_total -gt 1400 -or $v.resume_new -gt 120 -or $v.map_points -gt 1400 -or $v.sparse_prefix -gt $v.sparse_total -or $v.sparse_ready_50 -ne [int]($v.sparse_prefix -ge 50) -or $v.sparse_ready_120 -ne [int]($v.sparse_prefix -ge 120)){throw 'EF_R03_BUDGET_INVALID'}
+        foreach($k in ($strings+$nums)){Write-Output ('HOSTOPS_EF_R03_'+$k.ToUpperInvariant()+'='+$v.$k)}
+    }
+    if ($receipt.operation -ceq 'owner-ts-ebml-owner-readonly') {
+        $summaryFile = Join-Path $outbox ('owner-ebml-cues-' + $nonce + '.json')
+        if (-not (Test-Path -LiteralPath $summaryFile -PathType Leaf)) {
+            throw 'HOSTOPS_OWNER_EBML_SUMMARY_MISSING'
+        }
+        $summaryItem = Get-Item -LiteralPath $summaryFile -Force
+        if ($summaryItem.Length -le 0 -or $summaryItem.Length -gt 512 -or
+            ($summaryItem.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+            throw 'HOSTOPS_OWNER_EBML_SUMMARY_INVALID'
+        }
+        $row = Get-Content -LiteralPath $summaryFile -Raw | ConvertFrom-Json
+        $metrics = @('state','identity','en_ffp','en_mkv','cues_indexed',
+                     'cues_relative','cues_verified','bytes','requests','ms','first_ten_ms')
+        $expected = @('schema','nonce') + $metrics
+        if ($row.schema -cne 'TTV-OWNER-EBML-CUES-V1' -or
+            $row.nonce -cne $nonce -or
+            (@($row.PSObject.Properties.Name | Sort-Object) -join ',') -cne
+                (@($expected | Sort-Object) -join ',') -or
+            [string]$row.state -cnotmatch '^[A-Z0-9_]{3,50}$' -or
+            $row.identity -cnotin @('UNVERIFIED','OWNER_EVENT_MATCH')) {
+            throw 'HOSTOPS_OWNER_EBML_FIELDS_INVALID'
+        }
+        $maxima = @{en_ffp=128;en_mkv=128;cues_indexed=30000;
+                    cues_relative=30000;cues_verified=120;bytes=8388608;
+                    requests=300;ms=160000;first_ten_ms=160000}
+        foreach ($field in @($metrics | Where-Object { $_ -notin @('state','identity') })) {
+            if ($row.$field -isnot [ValueType] -or
+                [long]$row.$field -lt 0 -or [long]$row.$field -gt $maxima[$field]) {
+                throw 'HOSTOPS_OWNER_EBML_COUNTER_INVALID'
+            }
+        }
+        foreach ($field in $metrics) {
+            Write-Output ('HOSTOPS_OWNER_EBML_' + $field.ToUpperInvariant() + '=' + $row.$field)
+        }
+        Write-Output 'HOSTOPS_OWNER_EBML_READONLY_PASS'
+    }
+    if ($receipt.operation -ceq 'owner-ts-en-sidecar-readonly') {
+        $summaryFile = Join-Path $outbox 'owner-ts-en-sidecar.json'
+        if (Test-Path -LiteralPath $summaryFile -PathType Leaf) {
+            $item = Get-Item -LiteralPath $summaryFile -Force
+            if ($item.Length -gt 0 -and $item.Length -le 1024 -and
+                -not ($item.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+                $row = Get-Content -LiteralPath $summaryFile -Raw | ConvertFrom-Json
+                $required = @('schema','nonce','state','metadata','endpoint',
+                              'en_tracks','installed_reader','download','cues','byte_count')
+                if ($row.schema -ceq 'TTV-OWNER-TS-EN-SIDECAR-V1' -and
+                    $row.nonce -ceq $nonce -and
+                    (@($row.PSObject.Properties.Name | Sort-Object) -join ',') -ceq
+                        (@($required | Sort-Object) -join ',') -and
+                    [string]$row.state -cmatch '^[A-Z0-9_]{3,70}$' -and
+                    $row.metadata -cin @('NOT_RUN','MATCH','MISMATCH','UNAVAILABLE') -and
+                    [string]$row.endpoint -cmatch '^[A-Z0-9_]{3,35}$' -and
+                    $row.installed_reader -cin @('NOT_RUN','MISSING','FAILED','PRESENT') -and
+                    $row.download -cin @('NOT_RUN','FAILED','VALID_SRT') -and
+                    $row.en_tracks -is [ValueType] -and [int]$row.en_tracks -ge 0 -and
+                    [int]$row.en_tracks -le 64 -and
+                    $row.cues -is [ValueType] -and [int]$row.cues -ge 0 -and
+                    [int]$row.cues -le 30000 -and
+                    $row.byte_count -is [ValueType] -and [int]$row.byte_count -ge 0 -and
+                    [int]$row.byte_count -le 262144) {
+                    foreach ($field in @('state','metadata','endpoint','en_tracks',
+                               'installed_reader','download','cues','byte_count')) {
+                        Write-Output ('HOSTOPS_TS_EN_' + $field.ToUpperInvariant() +
+                                      '=' + $row.$field)
+                    }
+                }
+            }
+        }
+    }
+    if ($receipt.operation -ceq 'owner-ts-embedded-en-readonly') {
+        $summaryFile = Join-Path $outbox 'owner-ts-embedded-en.json'
+        if (Test-Path -LiteralPath $summaryFile -PathType Leaf) {
+            $item = Get-Item -LiteralPath $summaryFile -Force
+            if ($item.Length -gt 0 -and $item.Length -le 1024 -and
+                -not ($item.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+                $row = Get-Content -LiteralPath $summaryFile -Raw | ConvertFrom-Json
+                $required = @('schema','nonce','state','metadata','ffp','en_text',
+                              'en_bitmap','unlabeled_text','other_subs','elapsed_ms','ffmpeg',
+                              'en_default','track_choice','prefix_result','prefix_cues',
+                              'prefix_elapsed_ms','prefix_bytes','en_forced',
+                              'play_status','play_elapsed_ms','play_bytes',
+                              'prefix_error','prefix_exit','prefix_progress_s')
+                if ($row.schema -ceq 'TTV-OWNER-EMBEDDED-EN-V1' -and
+                    $row.nonce -ceq $nonce -and
+                    (@($row.PSObject.Properties.Name | Sort-Object) -join ',') -ceq
+                        (@($required | Sort-Object) -join ',') -and
+                    [string]$row.state -cmatch '^[A-Z0-9_]{3,60}$' -and
+                    $row.metadata -cin @('NOT_RUN','MATCH') -and
+                    [string]$row.ffp -cmatch '^[A-Z0-9_]{3,30}$' -and
+                    $row.ffmpeg -cin @('NOT_CHECKED','AVAILABLE','MISSING') -and
+                    $row.track_choice -cin @('NOT_RUN','UNIQUE_DEFAULT','UNIQUE_NONFORCED','SAMPLE_ONLY') -and
+                    [string]$row.play_status -cmatch '^(NOT_RUN|HTTP_[0-9]{3}|HTTP_OTHER|READ_TIMEOUT|UNAVAILABLE)$' -and
+                    $row.prefix_error -cin @('NONE','HTTP_AUTH','HTTP_NOT_FOUND','TIMEOUT',
+                                            'STREAM_MAP_INVALID','INVALID_MEDIA','CONNECTION_REFUSED',
+                                            'INPUT_OPEN_FAILED','OTHER_FFMPEG_ERROR') -and
+                    $row.prefix_exit -cin @('NOT_RUN','KILLED_AT_LIMIT','ZERO','NONZERO') -and
+                    $row.prefix_result -cin @('NOT_RUN','FFMPEG_LAUNCH_FAILED',
+                                               'CUES_120_REACHED','PARTIAL_CUES',
+                                               'NO_CUES_BEFORE_DEADLINE','OUTPUT_CAP_REACHED') -and
+                    $row.en_text -is [ValueType] -and [int]$row.en_text -ge 0 -and
+                    [int]$row.en_text -le 128 -and
+                    $row.en_bitmap -is [ValueType] -and [int]$row.en_bitmap -ge 0 -and
+                    [int]$row.en_bitmap -le 128 -and
+                    $row.unlabeled_text -is [ValueType] -and [int]$row.unlabeled_text -ge 0 -and
+                    [int]$row.unlabeled_text -le 128 -and
+                    $row.other_subs -is [ValueType] -and [int]$row.other_subs -ge 0 -and
+                    [int]$row.other_subs -le 128 -and
+                    $row.elapsed_ms -is [ValueType] -and [int]$row.elapsed_ms -ge 0 -and
+                    [int]$row.elapsed_ms -le 120000 -and
+                    $row.en_default -is [ValueType] -and [int]$row.en_default -ge 0 -and
+                    [int]$row.en_default -le 128 -and
+                    $row.prefix_cues -is [ValueType] -and [int]$row.prefix_cues -ge 0 -and
+                    [int]$row.prefix_cues -le 120 -and
+                    $row.prefix_elapsed_ms -is [ValueType] -and [int]$row.prefix_elapsed_ms -ge 0 -and
+                    [int]$row.prefix_elapsed_ms -le 120000 -and
+                    $row.prefix_bytes -is [ValueType] -and [int]$row.prefix_bytes -ge 0 -and
+                    [int]$row.prefix_bytes -le 262144 -and
+                    $row.en_forced -is [ValueType] -and [int]$row.en_forced -ge 0 -and
+                    [int]$row.en_forced -le 128 -and
+                    $row.play_elapsed_ms -is [ValueType] -and [int]$row.play_elapsed_ms -ge 0 -and
+                    [int]$row.play_elapsed_ms -le 120000 -and
+                    $row.play_bytes -is [ValueType] -and [int]$row.play_bytes -ge 0 -and
+                    [int]$row.play_bytes -le 1048576 -and
+                    $row.prefix_progress_s -is [ValueType] -and [int]$row.prefix_progress_s -ge 0 -and
+                    [int]$row.prefix_progress_s -le 86400) {
+                    foreach ($field in @('state','metadata','ffp','en_text',
+                                         'en_bitmap','unlabeled_text','other_subs',
+                                         'elapsed_ms','ffmpeg','en_default',
+                                         'track_choice','prefix_result','prefix_cues',
+                                         'prefix_elapsed_ms','prefix_bytes','en_forced',
+                                         'play_status','play_elapsed_ms',
+                                         'play_bytes','prefix_error','prefix_exit','prefix_progress_s')) {
+                        Write-Output ('HOSTOPS_EMBEDDED_' + $field.ToUpperInvariant() +
+                                      '=' + $row.$field)
+                    }
+                }
+            }
+        }
+    }
+    if ($receipt.operation -ceq 'owner-en406-recovery-diagnostic') {
+        $summaryFile = Join-Path $outbox 'en406-recovery-diag.json'
+        if (Test-Path -LiteralPath $summaryFile -PathType Leaf) {
+            $item = Get-Item -LiteralPath $summaryFile -Force
+            if ($item.Length -gt 0 -and $item.Length -le 512 -and
+                -not ($item.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+                $summary = Get-Content -LiteralPath $summaryFile -Raw | ConvertFrom-Json
+                $fields = @('schema','nonce','quarantine','restore','task','marker','p2')
+                $causes = @('RECEIPT_NOT_UNIQUE','PRIVATE_LOG_MISSING','PRIVATE_LOG_INVALID',
+                    'UNCLASSIFIED_PRIVATE_ERROR','MARKER_ARCHIVED_THEN_FAILED',
+                    'TASK_DISABLED_MARKER_ORIGINAL','INTERACTIVE_OWNER_REQUIRED',
+                    'ROOT_MISSING','ROOT_REPARSE_POINT','OWNER_TASK_IDENTITY_DRIFT',
+                    'OWNER_TASK_NOT_RUNNING','PENDING_OWNER_EVENT',
+                    'P2_UNKNOWN_OR_ACTIVE_EFFECT','MARKER_NOT_UNIQUE','FILE_MISSING',
+                    'FILE_UNTRUSTED','MARKER_CONTENT_CHANGED','BLOCKED_EVENT_NOT_FOUND',
+                    'BLOCKED_EVENT_NOT_RECENT','MULTIPLE_RECENT_BLOCKED_EVENTS',
+                    'LATEST_BLOCKED_EVENT_NOT_BOUND','OWNER_EVENT_CLAIM_INVALID',
+                    'MARKER_NEWER_THAN_EVENT','CURRENT_AI_EN_ALREADY_CACHED',
+                    'CURRENT_LEGACY_EN_ALREADY_CACHED','CURRENT_FAILURE_TRACE_NOT_PROVEN',
+                    'HEALTH_NOT_READABLE','UNEXPECTED_WORKER_COUNT',
+                    'OWNER_WORKER_IDENTITY_UNVERIFIED','WORKERS_STILL_RUNNING',
+                    'PREMOVE_CLAIM_DRIFT','ARCHIVED_BYTES_MISMATCH',
+                    'RESTART_NEW_OWNER_NOT_VERIFIED','OWNER_INTERACTIVE_REQUIRED',
+                    'OWNER_INSTALL_ROOT_INVALID','POST_QUARANTINE_TASK_NOT_DISABLED',
+                    'OWNER_WORKERS_PRESENT','P2_STATE_MISSING',
+                    'EXACT_B11_ARCHIVE_NOT_VERIFIED','REPARSE_PATH',
+                    'B11_NO_RETRY_LEDGER_INVALID','P2_INFLIGHT_OR_ACTIVE_LOCK',
+                    'PREVIOUS_HEALTH_UNREADABLE','INSTALLED_SOURCE_DRIFT',
+                    'SOURCE_HASH_MISMATCH','POST_QUARANTINE_CONCURRENCY_DRIFT',
+                    'BACKUP_HASH_MISMATCH','INSTALLED_HASH_MISMATCH',
+                    'OFFLINE_IMPORT_FAILED','FRESH_OWNER_HEALTH_NOT_VERIFIED',
+                    'POST_RESTART_SOURCE_HASH_DRIFT')
+                if ($summary.schema -ceq 'TTV-OWNER-EN406-RECOVERY-DIAG-V1' -and
+                    $summary.nonce -ceq $nonce -and
+                    (@($summary.PSObject.Properties.Name | Sort-Object) -join ',') -ceq
+                        (@($fields | Sort-Object) -join ',') -and
+                    $summary.quarantine -cin $causes -and
+                    $summary.restore -cin $causes -and
+                    $summary.task -cin @('Running','Ready','Disabled','OTHER') -and
+                    $summary.marker -cin @('UNKNOWN','ONE_ARCHIVED_NONE_ACTIVE',
+                        'ONE_ACTIVE_NONE_ARCHIVED','MULTIPLE_ACTIVE','NO_MARKER_SEEN',
+                        'MIXED_MARKER_STATE') -and
+                    $summary.p2 -cin @('UNKNOWN','CLEAR','BUSY_OR_UNCERTAIN')) {
+                    Write-Output ('HOSTOPS_EN406_DIAG_QUARANTINE=' + $summary.quarantine)
+                    Write-Output ('HOSTOPS_EN406_DIAG_RESTORE=' + $summary.restore)
+                    Write-Output ('HOSTOPS_EN406_DIAG_TASK=' + $summary.task)
+                    Write-Output ('HOSTOPS_EN406_DIAG_MARKER=' + $summary.marker)
+                    Write-Output ('HOSTOPS_EN406_DIAG_P2=' + $summary.p2)
+                }
+            }
+        }
+    }
+    if ($receipt.operation -ceq 'owner-title178-diagnostic') {
+        # Strictly bounded Owner-produced enum. Never print private log text.
+        $summaryFile = Join-Path $outbox 'title178-diag.json'
+        if (Test-Path -LiteralPath $summaryFile -PathType Leaf) {
+            $item = Get-Item -LiteralPath $summaryFile -Force
+            if ($item.Length -gt 0 -and $item.Length -le 512 -and
+                -not ($item.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+                $summary = Get-Content -LiteralPath $summaryFile -Raw | ConvertFrom-Json
+                if ($summary.schema -ceq 'TTV-OWNER-TITLE178-DIAG-V4' -and
+                    $summary.nonce -ceq $nonce -and
+                    $summary.code -cmatch '^[A-Z0-9_]{3,80}$' -and
+                    $summary.primary -cmatch '^[A-Z0-9_]{3,80}$' -and
+                    [int]$summary.new_count -ge 0 -and [int]$summary.new_count -le 6 -and
+                    $summary.backup -cin @('NOT_PROVEN','ORIGINAL_SIX_MATCH','BACKUP_DIFFERS') -and
+                    $summary.task -cin @('UNKNOWN','RUNNING','READY','NOT_RUNNING') -and
+                    $summary.health -cin @('NOT_VERIFIED','READY_FRESH','READY_STALE') -and
+                    $summary.import_issue -cmatch '^[A-Z0-9_]{3,90}$' -and
+                    $summary.health_identity -cin @('NOT_VERIFIED','PID_NOT_FOUND',
+                        'CMDLINE_MISMATCH','PID_SID_MATCH','PID_SID_MISMATCH')) {
+                    Write-Output ('HOSTOPS_OWNER_TITLE178_DIAG=' + $summary.code)
+                    Write-Output ('HOSTOPS_OWNER_TITLE178_PRIMARY=' + $summary.primary)
+                    Write-Output ('HOSTOPS_OWNER_TITLE178_NEW_MODULES=' + [int]$summary.new_count + '/6')
+                    Write-Output ('HOSTOPS_OWNER_TITLE178_BACKUP=' + $summary.backup)
+                    Write-Output ('HOSTOPS_OWNER_TITLE178_TASK=' + $summary.task)
+                    Write-Output ('HOSTOPS_OWNER_TITLE178_HEALTH=' + $summary.health)
+                    Write-Output ('HOSTOPS_OWNER_TITLE178_IMPORT_ISSUE=' + $summary.import_issue)
+                    Write-Output ('HOSTOPS_OWNER_TITLE178_HEALTH_IDENTITY=' + $summary.health_identity)
+                }
+            }
+        }
+    }
+    if ($receipt.operation -ceq 'owner-p2-source-trace-readonly') {
+        $summaryFile = Join-Path $outbox 'source-trace.json'
+        if (Test-Path -LiteralPath $summaryFile -PathType Leaf) {
+            $item = Get-Item -LiteralPath $summaryFile -Force
+            if ($item.Length -gt 0 -and $item.Length -le 512 -and
+                -not ($item.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+                $summary = Get-Content -LiteralPath $summaryFile -Raw | ConvertFrom-Json
+                $expected = @('schema','nonce','scope','title_source','search',
+                    'route','download','cached','en_source','p2_outcome','p4_reject')
+                $safeP4Rejects = @('NOT_OBSERVED','OTHER','UNCLASSIFIED',
+                    'P4_ACTIVATE_SCHEMA_INVALID','P4_ACTIVATE_AUTH_INVALID',
+                    'P4_ACTIVATE_REPLAY','P4_TOO_MANY_SESSIONS',
+                    'P4_ASSUMED_SOURCE_MISSING','P4_PROGRESSIVE_FEED_BIND_FAILED',
+                    'P4_READY_FEED_PUBLISH_FAILED','P4_TRANSLATION_START_FAILED',
+                    'P3_READY_NO_CURRENT_ACCEPTED_SOURCE',
+                    'P3_READY_CURRENT_MEDIA_OR_CONSENT_CHANGED',
+                    'P3_READY_PRIVATE_SOURCE_NOT_READY',
+                    'P4_ROLLING_CURRENT_TV_UNAVAILABLE','P4_ROLLING_TV_SESSION_CHANGED',
+                    'P4_ROLLING_CHECKPOINT_INVALID','P4_ROLLING_CHECKPOINT_NOT_VERIFIED',
+                    'P4_ROLLING_CHECKPOINT_HASH_CHANGED','P4_ROLLING_CHECKPOINT_GAP',
+                    'P4_ROLLING_SOURCE_NOT_VERIFIED','P4_ROLLING_SOURCE_RECEIPT_INVALID',
+                    'P4_ROLLING_SOURCE_INDEX_INVALID','P4_ROLLING_ABANDONED_JOB_HOLD',
+                    'P4_ROLLING_SOURCE_CHANGED','P4_ROLLING_REVISION_IDENTITY_INVALID')
+                if ($summary.schema -ceq 'TTV-OWNER-SOURCE-TRACE-V1' -and
+                    $summary.nonce -ceq $nonce -and
+                    (@($summary.PSObject.Properties.Name | Sort-Object) -join ',') -ceq
+                        (@($expected | Sort-Object) -join ',') -and
+                    $summary.scope -cin @('NOT_OBSERVED','CURRENT_OWNER_REQUEST',
+                        'SESSION_NOT_IN_TAIL','OWNER_HEALTH_UNVERIFIED') -and
+                    $summary.title_source -cin @('NOT_OBSERVED','TORRENT_ALIAS','VIDEO_FILENAME') -and
+                    $summary.search -cin @('NOT_OBSERVED','NO_TITLE','ROUTE_EVALUATED') -and
+                    $summary.route -cin @('NOT_OBSERVED','VI_READY','EN_TRANSLATE',
+                        'REVIEW_REQUIRED','NO_MATCH') -and
+                    $summary.download -cin @('YES','NO') -and
+                    $summary.cached -cin @('YES','NO') -and
+                    $summary.en_source -cin @('NOT_OBSERVED','LOCAL_DIRECT',
+                        'TORRENT_SIDECAR','CACHED') -and
+                    $summary.p2_outcome -cin @('NOT_OBSERVED','VI_READY',
+                        'VIETSUB_READY','REVIEW_REQUIRED') -and
+                    $summary.p4_reject -cin $safeP4Rejects) {
+                    Write-Output ('HOSTOPS_OWNER_SOURCE_SCOPE=' + $summary.scope)
+                    Write-Output ('HOSTOPS_OWNER_SOURCE_TITLE=' + $summary.title_source)
+                    Write-Output ('HOSTOPS_OWNER_SOURCE_SEARCH=' + $summary.search)
+                    Write-Output ('HOSTOPS_OWNER_SOURCE_ROUTE=' + $summary.route)
+                    Write-Output ('HOSTOPS_OWNER_SOURCE_DOWNLOAD=' + $summary.download)
+                    Write-Output ('HOSTOPS_OWNER_SOURCE_CACHED=' + $summary.cached)
+                    Write-Output ('HOSTOPS_OWNER_SOURCE_EN_SOURCE=' + $summary.en_source)
+                    Write-Output ('HOSTOPS_OWNER_SOURCE_P2_OUTCOME=' + $summary.p2_outcome)
+                    Write-Output ('HOSTOPS_OWNER_SOURCE_P4_REJECT=' + $summary.p4_reject)
+                }
+            }
+        }
+    }
+    if ($receipt.operation -ceq 'owner-p2-live-candidates-readonly') {
+        $summaryFile = Join-Path $outbox 'live-candidates.json'
+        if (Test-Path -LiteralPath $summaryFile -PathType Leaf) {
+            $item = Get-Item -LiteralPath $summaryFile -Force
+            if ($item.Length -gt 0 -and $item.Length -le 1024 -and
+                -not ($item.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+                $summary = Get-Content -LiteralPath $summaryFile -Raw | ConvertFrom-Json
+                $expected = @('schema','nonce','scope','p3','route','reason',
+                    'vi_rows','vi_ranked','vi_confident','en_rows','en_total',
+                    'en_ranked','en_confident','en_top_score','en_top_confident',
+                    'en_top_source','en_top_year','en_top_group',
+                    'en_top_resolution','en_top_codec','download','cached','p2','p4')
+                $countFields = @('vi_rows','vi_ranked','vi_confident',
+                    'en_rows','en_total','en_ranked','en_confident','en_top_score')
+                $matchFields = @('en_top_source','en_top_year','en_top_group',
+                    'en_top_resolution','en_top_codec')
+                $valid = $summary.schema -ceq 'TTV-OWNER-P2-LIVE-CANDIDATES-V1' -and
+                    $summary.nonce -ceq $nonce -and
+                    (@($summary.PSObject.Properties.Name | Sort-Object) -join ',') -ceq
+                        (@($expected | Sort-Object) -join ',') -and
+                    $summary.scope -cin @('NOT_OBSERVED','PRIVATE_LOG_UNAVAILABLE',
+                        'OWNER_HEALTH_NOT_FRESH','SESSION_NOT_IN_TAIL',
+                        'NO_DISPATCH_SINCE_RESTART','CURRENT_OWNER_SESSION','LOCAL_READ_ERROR') -and
+                    $summary.p3 -cin @('NOT_OBSERVED','DISPATCHED') -and
+                    $summary.route -cin @('NOT_OBSERVED','VI_READY','EN_TRANSLATE',
+                        'REVIEW_REQUIRED','NO_MATCH') -and
+                    $summary.reason -cin @('NOT_OBSERVED','CONFIDENT_VI_RELEASE',
+                        'CONFIDENT_EN_RELEASE','EN_COVERAGE_INCOMPLETE',
+                        'NO_CONFIDENT_UNAMBIGUOUS_RELEASE','NO_RANKABLE_SUBTITLES',
+                        'VI_COVERAGE_INCOMPLETE') -and
+                    $summary.en_top_confident -cin @('NOT_OBSERVED','YES','NO') -and
+                    $summary.download -cin @('YES','NO') -and
+                    $summary.cached -cin @('YES','NO') -and
+                    $summary.p2 -cin @('NOT_OBSERVED','CLAIMED','BLOCKED',
+                        'VI_READY','VIETSUB_READY','REVIEW_REQUIRED') -and
+                    $summary.p4 -cin @('NOT_OBSERVED','REVISION_READY')
+                foreach ($field in $matchFields) {
+                    if ($summary.$field -cnotin @('NOT_OBSERVED','MATCH',
+                            'MISSING','CONFLICT')) { $valid = $false }
+                }
+                foreach ($field in $countFields) {
+                    if ($summary.$field -isnot [ValueType] -or
+                        [int]$summary.$field -lt -1 -or
+                        [int]$summary.$field -gt 10000000) { $valid = $false }
+                }
+                if ($valid) {
+                    foreach ($field in @('scope','p3','route','reason')) {
+                        Write-Output ('HOSTOPS_LIVE_CANDIDATE_' +
+                            $field.ToUpperInvariant() + '=' + $summary.$field)
+                    }
+                    foreach ($field in $countFields) {
+                        Write-Output ('HOSTOPS_LIVE_CANDIDATE_' +
+                            $field.ToUpperInvariant() + '=' + [int]$summary.$field)
+                    }
+                    foreach ($field in (@('en_top_confident') + $matchFields +
+                        @('download','cached','p2','p4'))) {
+                        Write-Output ('HOSTOPS_LIVE_CANDIDATE_' +
+                            $field.ToUpperInvariant() + '=' + $summary.$field)
+                    }
+                } else { throw 'HOSTOPS_LIVE_CANDIDATE_RECEIPT_INVALID' }
+            }
+        }
+    }
+    if ($receipt.operation -ceq 'owner-p2-installed-hashes-readonly') {
+        $summaryFile = Join-Path $outbox 'p2-baseline.json'
+        if (Test-Path -LiteralPath $summaryFile -PathType Leaf) {
+            $item = Get-Item -LiteralPath $summaryFile -Force
+            if ($item.Length -gt 0 -and $item.Length -le 512 -and
+                -not ($item.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+                $summary = Get-Content -LiteralPath $summaryFile -Raw | ConvertFrom-Json
+                $fields = @('schema','nonce','opensubtitles','owner_bridge','p4_registry','owner')
+                if ($summary.schema -cne 'TTV-P2-BASELINE-HASH-V1' -or
+                    $summary.nonce -cne $nonce -or
+                    (@($summary.PSObject.Properties.Name | Sort-Object) -join ',') -cne
+                        (@($fields | Sort-Object) -join ',') -or
+                    $summary.opensubtitles -cnotmatch '^(NOT_OBSERVED|[0-9a-f]{64})$' -or
+                    $summary.owner_bridge -cnotmatch '^(NOT_OBSERVED|[0-9a-f]{64})$' -or
+                    $summary.p4_registry -cnotmatch '^(NOT_OBSERVED|[0-9a-f]{64})$' -or
+                    $summary.owner -cnotin @('NOT_OBSERVED','RUNNING','READY','OTHER')) {
+                    throw 'HOSTOPS_P2_BASELINE_INVALID'
+                }
+                Write-Output ('HOSTOPS_P2_BASELINE_OPENSUBTITLES=' + $summary.opensubtitles)
+                Write-Output ('HOSTOPS_P2_BASELINE_OWNER_BRIDGE=' + $summary.owner_bridge)
+                Write-Output ('HOSTOPS_P2_BASELINE_P4_REGISTRY=' + $summary.p4_registry)
+                Write-Output ('HOSTOPS_P2_BASELINE_OWNER=' + $summary.owner)
+            }
+        }
+    }
+    if ($receipt.operation -ceq 'owner-p2-block-trace-readonly') {
+        $summaryFile = Join-Path $outbox 'block-trace.json'
+        if (Test-Path -LiteralPath $summaryFile -PathType Leaf) {
+            $item = Get-Item -LiteralPath $summaryFile -Force
+            if ($item.Length -gt 0 -and $item.Length -le 1024 -and
+                -not ($item.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+                $summary = Get-Content -LiteralPath $summaryFile -Raw | ConvertFrom-Json
+                $fields = @('schema','nonce','scope','p3','route','claimed',
+                    'blocked','reason','exception_type','exception_code',
+                    'fault_site','provider_claim','cache','p4')
+                $valid = $summary.schema -ceq 'TTV-OWNER-P2-BLOCK-TRACE-V1' -and
+                    $summary.nonce -ceq $nonce -and
+                    (@($summary.PSObject.Properties.Name | Sort-Object) -join ',') -ceq
+                        (@($fields | Sort-Object) -join ',') -and
+                    $summary.scope -cin @('NOT_OBSERVED','LOG_UNAVAILABLE','HEALTH_STALE',
+                        'SESSION_NOT_IN_TAIL','NO_DISPATCH','CURRENT_OWNER_SESSION','LOCAL_READ_ERROR') -and
+                    $summary.p3 -cin @('NOT_OBSERVED','DISPATCHED') -and
+                    $summary.route -cin @('NOT_OBSERVED','VI_READY','EN_TRANSLATE',
+                        'REVIEW_REQUIRED','NO_MATCH') -and
+                    $summary.claimed -cin @('YES','NO') -and
+                    $summary.blocked -cin @('YES','NO') -and
+                    $summary.provider_claim -cin @('YES','NO') -and
+                    $summary.cache -cin @('YES','NO') -and
+                    $summary.p4 -cin @('NOT_OBSERVED','REVISION_READY','P4_ACTIVATE_HTTP_200','P4_ACTIVATE_REJECTED_P4_ACTIVATE_AUTH_INVALID','P4_ACTIVATE_REJECTED_P4_ACTIVATE_HTTP_200','P4_ACTIVATE_REJECTED_P4_ACTIVATE_REJECTED_','P4_ACTIVATE_REJECTED_P4_ACTIVATE_REPLAY','P4_ACTIVATE_REJECTED_P4_ACTIVATE_SCHEMA_INVALID','P4_ACTIVATE_REJECTED_P4_ACTIVATION_REQUEST_INVALID','P4_ACTIVATE_REJECTED_P4_ASSUMED_SOURCE_MAP_INVALID','P4_ACTIVATE_REJECTED_P4_ASSUMED_SOURCE_MISSING','P4_ACTIVATE_REJECTED_P4_DERIVATION_SCOPE_INVALID','P4_ACTIVATE_REJECTED_P4_DEVICE_SECRET_INVALID','P4_ACTIVATE_REJECTED_P4_EVENT_CALLBACK_INVALID','P4_ACTIVATE_REJECTED_P4_HTTPS_TLS_CONTEXT_REQUIRED','P4_ACTIVATE_REJECTED_P4_MOCK_FACTORY_MEDIA_MISMATCH','P4_ACTIVATE_REJECTED_P4_MOCK_ONE_MEDIA_ONLY','P4_ACTIVATE_REJECTED_P4_MOCK_SOURCE_FACTORY_SCOPE_INVALID','P4_ACTIVATE_REJECTED_P4_PAIRED_PORT_INVALID','P4_ACTIVATE_REJECTED_P4_PROGRESSIVE_FACTORY_SCOPE_INVALID','P4_ACTIVATE_REJECTED_P4_PROGRESSIVE_FEED_BIND_FAILED','P4_ACTIVATE_REJECTED_P4_PROGRESSIVE_SOURCE_MISMATCH','P4_ACTIVATE_REJECTED_P4_READY_FACTORY_MEDIA_MISMATCH','P4_ACTIVATE_REJECTED_P4_READY_FEED_PUBLISH_FAILED','P4_ACTIVATE_REJECTED_P4_REVISION_CURRENT_SOURCE_HOLD','P4_ACTIVATE_REJECTED_P4_REVISION_HTTP_200','P4_ACTIVATE_REJECTED_P4_REVISION_HTTP_204','P4_ACTIVATE_REJECTED_P4_ROLLING_ABANDONED_JOB_HOLD','P4_ACTIVATE_REJECTED_P4_ROLLING_CHECKPOINT_GAP','P4_ACTIVATE_REJECTED_P4_ROLLING_CHECKPOINT_HASH_CHANGED','P4_ACTIVATE_REJECTED_P4_ROLLING_CHECKPOINT_INVALID','P4_ACTIVATE_REJECTED_P4_ROLLING_CHECKPOINT_NOT_VERIFIED','P4_ACTIVATE_REJECTED_P4_ROLLING_CURRENT_TV_UNAVAILABLE','P4_ACTIVATE_REJECTED_P4_ROLLING_REVISION_IDENTITY_INVALID','P4_ACTIVATE_REJECTED_P4_ROLLING_SELECTED_MEDIA_CHANGED','P4_ACTIVATE_REJECTED_P4_ROLLING_SOURCE_CHANGED','P4_ACTIVATE_REJECTED_P4_ROLLING_SOURCE_INDEX_INVALID','P4_ACTIVATE_REJECTED_P4_ROLLING_SOURCE_NOT_VERIFIED','P4_ACTIVATE_REJECTED_P4_ROLLING_SOURCE_RECEIPT_INVALID','P4_ACTIVATE_REJECTED_P4_ROLLING_TORRSERVER_FILE_CHANGED','P4_ACTIVATE_REJECTED_P4_ROLLING_TV_SESSION_CHANGED','P4_ACTIVATE_REJECTED_P4_SOURCE_FACTORY_INVALID','P4_ACTIVATE_REJECTED_P4_SOURCE_FACTORY_MEDIA_MISMATCH','P4_ACTIVATE_REJECTED_P4_TOO_MANY_SESSIONS','P4_ACTIVATE_REJECTED_P4_TOO_MANY_SOURCES','P4_ACTIVATE_REJECTED_P4_TRANSLATION_START_FAILED','P4_ACTIVATE_REJECTED_P4_VARIANT_FACTORY_SCOPE_INVALID','P4_ACTIVATE_REJECTED_P4_VARIANT_SOURCE_MISMATCH','P4_ACTIVATE_REJECTED_P4_VARIANT_UNSUPPORTED','P4_ACTIVATE_REJECTED_P4_VERIFIED_VI_FACTORY_SCOPE_INVALID','P4_ACTIVATE_REJECTED_UNCLASSIFIED','P4_ACTIVATE_REJECTED_OTHER','P4_REVISION_CURRENT_SOURCE_HOLD') -and
+                    $summary.exception_type -cmatch '^(NOT_OBSERVED|OTHER|SubtitleApiError|ValueError|OSError|RuntimeError|FileNotFoundError|TimeoutError)$' -and
+                    $summary.exception_code -cmatch '^[A-Z0-9_]{3,100}$' -and
+                    $summary.reason -cmatch '^[A-Z0-9_]{3,100}$' -and
+                    $summary.fault_site -cmatch '^[a-zA-Z0-9_]{3,80}$'
+                if (-not $valid) { throw 'HOSTOPS_BLOCK_TRACE_INVALID' }
+                foreach ($field in @('scope','p3','route','claimed','blocked',
+                    'reason','exception_type','exception_code','fault_site',
+                    'provider_claim','cache','p4')) {
+                    Write-Output ('HOSTOPS_BLOCK_TRACE_' +
+                        $field.ToUpperInvariant() + '=' + $summary.$field)
+                }
+            }
+        }
+    }
+    if ($receipt.operation -ceq 'owner-p2-candidate-audit-readonly') {
+        $summaryFile = Join-Path $outbox 'candidate-audit.json'
+        if (Test-Path -LiteralPath $summaryFile -PathType Leaf) {
+            $item = Get-Item -LiteralPath $summaryFile -Force
+            if ($item.Length -gt 0 -and $item.Length -le 1024 -and
+                -not ($item.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+                $summary = Get-Content -LiteralPath $summaryFile -Raw | ConvertFrom-Json
+                $expected = @('schema','nonce','state','route','reason','title',
+                    'vi_rows','vi_ranked','vi_confident','en_rows','en_ranked',
+                    'en_confident','en_total','top_score','top_source','top_year',
+                    'top_group','top_resolution','gap')
+                if ($summary.schema -ceq 'TTV-OWNER-CANDIDATE-AUDIT-V1' -and
+                    $summary.nonce -ceq $nonce -and
+                    (@($summary.PSObject.Properties.Name | Sort-Object) -join ',') -ceq
+                        (@($expected | Sort-Object) -join ',') -and
+                    $summary.state -cmatch '^[A-Z0-9_]{3,60}$' -and
+                    $summary.route -cin @('UNKNOWN','VI_READY','EN_TRANSLATE','REVIEW_REQUIRED','NO_MATCH') -and
+                    $summary.reason -cmatch '^[A-Z0-9_]{3,60}$' -and
+                    $summary.title -cin @('UNKNOWN','TORRENT_ALIAS','FILENAME') -and
+                    $summary.top_source -cin @('UNKNOWN','MATCH','MISSING','CONFLICT') -and
+                    $summary.top_year -cin @('UNKNOWN','MATCH','MISSING','CONFLICT') -and
+                    $summary.top_group -cin @('UNKNOWN','MATCH','MISSING','CONFLICT') -and
+                    $summary.top_resolution -cin @('UNKNOWN','MATCH','MISSING','CONFLICT')) {
+                    Write-Output ('HOSTOPS_CANDIDATE_STATE=' + $summary.state)
+                    Write-Output ('HOSTOPS_CANDIDATE_ROUTE=' + $summary.route)
+                    Write-Output ('HOSTOPS_CANDIDATE_REASON=' + $summary.reason)
+                    Write-Output ('HOSTOPS_CANDIDATE_TITLE=' + $summary.title)
+                    foreach ($field in @('vi_rows','vi_ranked','vi_confident',
+                          'en_rows','en_ranked','en_confident','en_total',
+                          'top_score','gap')) {
+                        if ($summary.$field -is [ValueType] -and
+                            [int]$summary.$field -ge -1 -and
+                            [int]$summary.$field -le 10000000) {
+                            Write-Output ('HOSTOPS_CANDIDATE_' +
+                                $field.ToUpperInvariant() + '=' + [int]$summary.$field)
+                        }
+                    }
+                    foreach ($field in @('top_source','top_year','top_group','top_resolution')) {
+                        Write-Output ('HOSTOPS_CANDIDATE_' +
+                            $field.ToUpperInvariant() + '=' + $summary.$field)
+                    }
+                }
+            }
+        }
+    }
+    if ($receipt.operation -cin @('owner-g1-year-fix-install', 'owner-u5-p4-cursor-install', 'owner-p2-selector-178-install',
+                                 'owner-p2-coverage-178-install')) {
+        $summaryFile = Join-Path $outbox 'selector-install.json'
+        if (Test-Path -LiteralPath $summaryFile -PathType Leaf) {
+            $item = Get-Item -LiteralPath $summaryFile -Force
+            if ($item.Length -gt 0 -and $item.Length -le 512 -and
+                -not ($item.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+                $summary = Get-Content -LiteralPath $summaryFile -Raw | ConvertFrom-Json
+                $expected = @('schema','nonce','result','installed_modules','owner')
+                $moduleCount = if ($receipt.operation -ceq 'owner-u5-p4-cursor-install' -and $manifest.script_sha256 -ceq '39e6a9cb4386d3e60a0b2d4fca8cafb1d0bb78aff2b1ab8a7e21c3a6026fca74') { 3 } elseif ($receipt.operation -cin @('owner-g1-year-fix-install','owner-p2-coverage-178-install')) { 1 } else { 2 }
+                $codes = @('PREFLIGHT_PASS_NO_STOP','ALREADY_INSTALLED',
+                    'INSTALLED_OWNER_READY','ROLLED_BACK_OWNER_READY',
+                    'SELECTOR_PENDING_OWNER_EVENT','SELECTOR_P2_ACTIVE_OR_UNCERTAIN',
+                    'SELECTOR_INSTALLED_BASELINE_DRIFT',
+                    'SELECTOR_PARTIAL_INSTALL_NEEDS_RECONCILIATION',
+                    'SELECTOR_OWNER_TASK_NOT_RUNNABLE',
+                    'SELECTOR_READY_TASK_WITHOUT_OWNER',
+                    'SELECTOR_READY_OWNER_IDENTITY_DRIFT',
+                    'SELECTOR_STAGED_IMPORT_FAILED','SELECTOR_SOURCE_HASH_DRIFT',
+                    'SELECTOR_PRESTOP_PREFLIGHT','SELECTOR_PRESTOP_TASK','SELECTOR_PRESTOP_BASELINE',
+                    'SELECTOR_PRESTOP_STAGE','SELECTOR_PRESTOP_IMPORT','SELECTOR_PRESTOP_BACKUP')
+                if ($summary.schema -ceq 'TTV-OWNER-SELECTOR-INSTALL-V1' -and
+                    $summary.nonce -ceq $nonce -and
+                    (@($summary.PSObject.Properties.Name | Sort-Object) -join ',') -ceq
+                        (@($expected | Sort-Object) -join ',') -and
+                    $summary.result -cin $codes -and
+                    [int]$summary.installed_modules -in @(0,$moduleCount) -and
+                    $summary.owner -cin @('RUNNING_READY','NOT_PROVEN')) {
+                    Write-Output ('HOSTOPS_OWNER_SELECTOR_INSTALL=' + $summary.result)
+                    Write-Output ('HOSTOPS_OWNER_SELECTOR_MODULES=' + [int]$summary.installed_modules + '/' + $moduleCount)
+                    Write-Output ('HOSTOPS_OWNER_SELECTOR_OWNER=' + $summary.owner)
+                }
+            }
+        }
+    }
+    if ($receipt.operation -ceq 'owner-p2-selector-install-diagnostic') {
+        $summaryFile = Join-Path $outbox 'selector-diag.json'
+        if (Test-Path -LiteralPath $summaryFile -PathType Leaf) {
+            $item = Get-Item -LiteralPath $summaryFile -Force
+            if ($item.Length -gt 0 -and $item.Length -le 512 -and
+                -not ($item.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+                $summary = Get-Content -LiteralPath $summaryFile -Raw | ConvertFrom-Json
+                $expected = @('schema','nonce','flow','matcher','backup','task',
+                    'health','p2_busy','failure')
+                if ($summary.schema -ceq 'TTV-OWNER-SELECTOR-DIAG-V1' -and
+                    $summary.nonce -ceq $nonce -and
+                    (@($summary.PSObject.Properties.Name | Sort-Object) -join ',') -ceq
+                        (@($expected | Sort-Object) -join ',') -and
+                    $summary.flow -cin @('OLD','NEW','MISSING_OR_OTHER') -and
+                    $summary.matcher -cin @('OLD','NEW','MISSING_OR_OTHER') -and
+                    $summary.backup -cin @('NOT_OBSERVED','INCOMPLETE','ORIGINAL_TWO_MATCH') -and
+                    $summary.task -cin @('Running','Ready','Disabled','OTHER') -and
+                    $summary.health -cin @('NOT_PROVEN','STALE','READY_PID_SID_MATCH') -and
+                    $summary.p2_busy -cin @('YES','NO','UNKNOWN') -and
+                    $summary.failure -cin @('NOT_OBSERVED','ROLLBACK_UNCERTAIN',
+                        'FAILED_BEFORE_STOP','ROLLED_BACK','FILE_REPLACE_ERROR',
+                        'OWNER_FAILURE_UNCLASSIFIED','PRIVATE_LOG_MISSING')) {
+                    Write-Output ('HOSTOPS_SELECTOR_DIAG_FLOW=' + $summary.flow)
+                    Write-Output ('HOSTOPS_SELECTOR_DIAG_MATCHER=' + $summary.matcher)
+                    Write-Output ('HOSTOPS_SELECTOR_DIAG_BACKUP=' + $summary.backup)
+                    Write-Output ('HOSTOPS_SELECTOR_DIAG_TASK=' + $summary.task)
+                    Write-Output ('HOSTOPS_SELECTOR_DIAG_HEALTH=' + $summary.health)
+                    Write-Output ('HOSTOPS_SELECTOR_DIAG_P2_BUSY=' + $summary.p2_busy)
+                    Write-Output ('HOSTOPS_SELECTOR_DIAG_FAILURE=' + $summary.failure)
+                }
+            }
+        }
+    }
+    if ($receipt.operation -ceq 'owner-selector-task-enable-recovery') {
+        $summaryFile = Join-Path $outbox 'selector-recovery.json'
+        if (Test-Path -LiteralPath $summaryFile -PathType Leaf) {
+            $item = Get-Item -LiteralPath $summaryFile -Force
+            if ($item.Length -gt 0 -and $item.Length -le 512 -and
+                -not ($item.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+                $summary = Get-Content -LiteralPath $summaryFile -Raw | ConvertFrom-Json
+                $expected = @('schema','nonce','task','owner','version')
+                if ($summary.schema -ceq 'TTV-OWNER-SELECTOR-RECOVERY-V1' -and
+                    $summary.nonce -ceq $nonce -and
+                    (@($summary.PSObject.Properties.Name | Sort-Object) -join ',') -ceq
+                        (@($expected | Sort-Object) -join ',') -and
+                    $summary.task -ceq 'ENABLED' -and
+                    $summary.owner -ceq 'PRESERVED_RUNNING_VERIFIED' -and
+                    $summary.version -ceq 'OLD_TWO') {
+                    Write-Output 'HOSTOPS_SELECTOR_RECOVERY_TASK=ENABLED'
+                    Write-Output 'HOSTOPS_SELECTOR_RECOVERY_OWNER=PRESERVED_RUNNING_VERIFIED'
+                    Write-Output 'HOSTOPS_SELECTOR_RECOVERY_VERSION=OLD_TWO'
+                }
+            }
+        }
+    }
+    return
+}
+# A Teacher wait is only an observation window. Keep the original request/nonce.
+if ($manifest.operation -ceq 'agy-native-browser-readout-1124' -and
+    $manifest.script_path -cin @('hostops/laptop-ops/operations/tr-ttv-04b-teacher-no-deadline.ps1','hostops/laptop-ops/operations/tr-ttv-06-student-v3.ps1')) {
+    Write-Output ('HOSTOPS_TEACHER_SOURCE=' + $commit)
+    Write-Output ('HOSTOPS_TEACHER_NONCE=' + $nonce)
+    Write-Output 'HOSTOPS_TEACHER_STATE=PENDING_RECEIPT_NO_RETRY'
+    return
+}
+throw 'HOSTOPS_OWNER_OPS_TIMEOUT_UNKNOWN_EFFECT_NO_RETRY'
+ -or $row.ms -lt 0 -or $row.ms -gt 220000 -or $row.cues -notin @(0,10) -or @($row.examples).Count -ne $row.cues){throw 'MULTISUB_BENCHMARK_ROW_INVALID'}
+            foreach($example in $row.examples){if($example.id -notin (1..10) -or $example.vi -isnot [string] -or $example.vi.Length -gt 400){throw 'MULTISUB_BENCHMARK_TEXT_INVALID'}}
+            Write-Output ('HOSTOPS_MULTISUB_RESULT='+($row|ConvertTo-Json -Compress -Depth 5))
+        }
     }
     if ($receipt.operation -ceq 'owner-hydrogen-benchmark') {
         $f=Join-Path $outbox ('hydrogen-benchmark-'+$nonce+'.json')
