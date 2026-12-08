@@ -1,9 +1,9 @@
 {
   "schema": "TTV-LAPTOP-HOSTOPS-OPERATION-V1",
-  "operation": "owner-g1-rca-install",
+  "operation": "owner-ts-lan-restart",
   "category": "owner-maintenance",
   "risk": "ROUTINE",
-  "script_path": "hostops/laptop-ops/operations/owner-g1-rca-install.ps1",
-  "script_sha256": "f347f991bc71806d59d65b1ea6928f2eb8d71f5acc0fdd8505f2fcbde1564971",
+  "script_path": "hostops/laptop-ops/operations/owner-ts-lan-restart.ps1",
+  "script_sha256": "a1e3739951bab60841f213e7b217872a2bd0b2dd3bfd8b4bd2d76936e51bf022",
   "arguments": []
 }
