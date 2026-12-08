@@ -1751,7 +1751,7 @@ for ($i=0; $i -lt $waitSeconds; $i++) {
             Write-Output ('AUTOSTART_ERROR_TYPE='+$v.error_type)
             return
         }
-        foreach($key in @('owner_count','ts_count','ts_listeners','ts_exe','ts_exe_match','ts_args','ts_workdir','ts_config_arg','ts_user_match','ts_services','ts_service_auto','run_entries','startup_entries','owner_ready','ts_port')){
+        foreach($key in @('owner_count','ts_count','ts_listeners','ts_exe','ts_exe_match','ts_args','ts_workdir','ts_config_arg','ts_user_match','ts_services','ts_service_auto','run_entries','startup_entries','owner_ready','ts_port','owner_elevated','ts_launcher_present')){
             if($v.$key -isnot [ValueType] -or [long]$v.$key -lt 0 -or [long]$v.$key -gt 65535){throw 'AUTOSTART_COUNT_INVALID'}
             Write-Output ('AUTOSTART_'+$key.ToUpperInvariant()+'='+[long]$v.$key)
         }
