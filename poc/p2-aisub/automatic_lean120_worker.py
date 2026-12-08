@@ -66,6 +66,8 @@ def _job_fingerprint(handoff: AssumedEnglishSubtitle,
         "thinking_level": profile.thinking_level,
         "glossary": dict(glossary),
     }
+    if handoff.source_language != "en":
+        descriptor["source_language"] = handoff.source_language
     return hashlib.sha256(_json_bytes(descriptor)).hexdigest()
 
 
@@ -239,11 +241,13 @@ class AutomaticLean120Worker:
                 type(max_new_windows) is not int or max_new_windows != 1):
             raise ValueError("AUTO_LEAN120_PILOT_WINDOW_LIMIT_INVALID")
         if (not isinstance(handoff, AssumedEnglishSubtitle) or
-            handoff.source_status != "ASSUMED_MATCHED_EN_TIMED_TEXT"):
+                handoff.source_status != (
+                    "ASSUMED_MATCHED_EN_TIMED_TEXT" if handoff.source_language == "en"
+                    else "ASSUMED_MATCHED_TIMED_TEXT")):
             raise ValueError("AUTO_LEAN120_AUTHORIZED_EN_HANDOFF_REQUIRED")
         source = AssumedEnglishSubtitle.from_supplied(
             media_key=handoff.media_key, fmt=handoff.fmt,
-            source_bytes=handoff.source_bytes)
+            source_bytes=handoff.source_bytes, source_language=handoff.source_language)
         if (source.source_sha256 != handoff.source_sha256 or
             source.cue_count != handoff.cue_count):
             raise ValueError("AUTO_LEAN120_SOURCE_CHANGED")
@@ -252,8 +256,10 @@ class AutomaticLean120Worker:
             embedded_continuation=embedded_continuation)
         # Validate ALL windows and the configured glossary BEFORE any on-disk
         # in-flight marker or potentially billable call.
+        language_args = ({"source_language": source.source_language}
+                         if source.source_language != "en" else {})
         for window in session.windows:
-            _prompt(window, self.glossary)
+            _prompt(window, self.glossary, **language_args)
         digest = _job_fingerprint(source, selected_profile, self.glossary)
         if self.job_fingerprint(source) != digest:
             raise ValueError("AUTO_LEAN120_PROFILE_STATE_CHANGED")
@@ -300,9 +306,9 @@ class AutomaticLean120Worker:
 
         def provider(window: TranslationWindow) -> dict[int, str]:
             if self.runner is None:
-                return translate_window(window, selected_profile, glossary=self.glossary)
+                return translate_window(window, selected_profile, glossary=self.glossary, **language_args)
             return translate_window(window, selected_profile, glossary=self.glossary,
-                                    runner=self.runner)
+                                    runner=self.runner, **language_args)
 
         def translated_result(window: TranslationWindow) -> dict[int, str]:
             version = window.number

@@ -187,10 +187,11 @@ class DualSubtitleCatalog:
 
     def read_embedded(self, media, fingerprint, selected, *, manual_embedded=False, flow3=False):
         """Read a partial EN capture, never an ordinary complete ai_en Asset."""
-        from owner_embedded_smart_seek import load_capture
+        from owner_embedded_smart_seek import load_capture, load_manual_capture
         self._verify_embedded_selection(media, fingerprint, selected,
                                         manual_embedded=manual_embedded, flow3=flow3)
-        return load_capture(self.root, fingerprint, selected.length)
+        return (load_manual_capture(self.root, fingerprint, selected.length)
+                if manual_embedded else load_capture(self.root, fingerprint, selected.length))
 
     def capture_embedded(self, media, fingerprint, selected, reader, *, manual_embedded=False, flow3=False):
         """One bounded step through the existing Owner; manual intent permits demand reads."""
@@ -201,7 +202,8 @@ class DualSubtitleCatalog:
         if not isinstance(reader, OwnerTorrServerEmbeddedEnglishReader):
             raise SubtitleApiError("DUAL_EMBEDDED_READER_INVALID")
         saved = reader.extract_warm(media, selected=selected, private_root=self.root,
-                                    direct_ranges=(manual_embedded or flow3))
+                                    direct_ranges=(manual_embedded or flow3),
+                                    **({"multilingual": True} if manual_embedded else {}))
         durable = self.read_embedded(media, fingerprint, selected,
                                      manual_embedded=manual_embedded, flow3=flow3)
         if (not isinstance(saved, EmbeddedCapture) or durable is None

@@ -11,7 +11,7 @@ import json
 import re
 import time
 from pathlib import Path
-from dataclasses import asdict
+from dataclasses import asdict, replace
 from urllib.request import Request, build_opener, ProxyHandler, HTTPRedirectHandler
 from urllib.error import HTTPError, URLError
 from http.client import HTTPException
@@ -313,6 +313,7 @@ class EmbeddedIndex:
     segment_end: int
     sha256: str
     points: tuple[tuple[int, int, int], ...]
+    source_language: str = "en"
 
 
 @dataclass(frozen=True)
@@ -331,8 +332,32 @@ def _end(q, n, limit):
     return q + n
 
 
+_SOURCE_LANGUAGES = frozenset(("en", "ja", "ko", "th", "zh", "zh-Hans", "zh-Hant"))
+
+
+def _source_language(raw):
+    parts = raw.decode("utf-8", "strict").strip().lower().split("-")
+    base = parts[0]
+    if base in ("zh", "zho", "chi", "cmn"):
+        if any(p in ("hans", "cn", "sg") for p in parts[1:]):
+            return "zh-Hans"
+        if any(p in ("hant", "tw", "hk", "mo") for p in parts[1:]):
+            return "zh-Hant"
+        return "zh"
+    return {"en": "en", "eng": "en", "ja": "ja", "jpn": "ja",
+            "ko": "ko", "kor": "ko", "th": "th", "tha": "th"}.get(base)
+
+
 def _track(raw):
+    return _select_track(raw)[0]
+
+
+def _select_track(raw, *, multilingual=False):
     choices = []
+    fallback = []
+    original_audio = set()
+    default_audio = set()
+    unknown_text = False
     seen = set()
     for eid, value, _ in children(raw):
         if eid != 0xAE:
@@ -342,10 +367,19 @@ def _track(raw):
         if not n or n in seen:
             raise SmartSeekUnavailable("SMART_SEEK_TRACK_NUMBER_INVALID")
         seen.add(n)
-        if number(f.get(0x83, b"\0")) != 17 or f.get(0x86) != b"S_TEXT/UTF8":
+        kind = number(f.get(0x83, b"\0"))
+        if multilingual and kind == 2 and number(f.get(0xB9, b"\1")) == 1:
+            audio = _source_language(f.get(0x22B59D, f.get(0x22B59C, b"")))
+            if audio:
+                if number(f.get(0x55AE, b"\0")) == 1:
+                    original_audio.add(audio.split("-")[0])
+                if number(f.get(0x88, b"\1")) == 1:
+                    default_audio.add(audio.split("-")[0])
+        if kind != 17 or f.get(0x86) != b"S_TEXT/UTF8":
             continue
-        lang = f.get(0x22B59D, f.get(0x22B59C, b"eng")).decode("utf-8", "strict").lower()
-        if lang.split("-", 1)[0] not in ("en", "eng"):
+        raw_lang = f.get(0x22B59D, f.get(0x22B59C, b"eng"))
+        lang = _source_language(raw_lang)
+        if lang != "en" and not multilingual:
             continue
         if (number(f.get(0x55AA, b"\0")) != 0 or number(f.get(0xB9, b"\1")) != 1
                 or 0x6D80 in f or 0x23314F in f or number(f.get(0x56AA, b"\0")) != 0):
@@ -356,16 +390,32 @@ def _track(raw):
                re.search(r"\b(?:sdh|cc|hearing[\s-]+impaired|closed[\s-]+captions?)\b",
                          name, re.IGNORECASE) is not None)
         rank = (sdh, number(f.get(0x88, b"\1")) != 1)
-        choices.append((rank, n))
-    if not choices:
+        if lang == "en":
+            choices.append((rank, n))
+        elif lang in _SOURCE_LANGUAGES:
+            fallback.append((rank, n, lang))
+        elif raw_lang.strip().lower() in (b"", b"und", b"mul"):
+            unknown_text = True
+    if choices:
+        choices.sort()
+        if len(choices) > 1 and choices[0][0] == choices[1][0]:
+            raise SmartSeekUnavailable("SMART_SEEK_EN_TRACK_AMBIGUOUS")
+        return choices[0][1], "en"
+    if not multilingual:
         raise SmartSeekUnavailable("SMART_SEEK_EN_TEXT_TRACK_NOT_FOUND")
-    choices.sort()
-    if len(choices) > 1 and choices[0][0] == choices[1][0]:
-        raise SmartSeekUnavailable("SMART_SEEK_EN_TRACK_AMBIGUOUS")
-    return choices[0][1]
+    if unknown_text:
+        raise SmartSeekUnavailable("SMART_SEEK_SOURCE_LANGUAGE_UNKNOWN")
+    if not fallback:
+        raise SmartSeekUnavailable("SMART_SEEK_EN_TEXT_TRACK_NOT_FOUND")
+    preferred = original_audio if len(original_audio) == 1 else default_audio
+    if len(preferred) != 1:
+        preferred = set()
+    fallback.sort(key=lambda item: (item[2].split("-")[0] not in preferred,
+                                    item[0], item[1]))
+    return fallback[0][1], fallback[0][2]
 
 
-def read_index(reader):
+def read_index(reader, *, multilingual=False):
     eid, q, n = reader.header(0)
     if eid != 0x1A45DFA3:
         raise SmartSeekUnavailable("SMART_SEEK_NOT_MATROSKA")
@@ -414,7 +464,7 @@ def read_index(reader):
     scale = number(fields(bodies[wanted[0]]).get(0x2AD7B1, b"\x0f\x42\x40"))
     if not 0 < scale <= 1000000000:
         raise SmartSeekUnavailable("SMART_SEEK_TIMESTAMP_SCALE_INVALID")
-    track = _track(bodies[wanted[1]])
+    track, language = _select_track(bodies[wanted[1]], multilingual=multilingual)
     raw = bodies[wanted[2]]
     points = []
     for ident, point, _ in children(raw):
@@ -442,7 +492,7 @@ def read_index(reader):
     if not points:
         raise SmartSeekUnavailable("SMART_SEEK_NO_INDEX_POINTS")
     return EmbeddedIndex(reader.source_fingerprint, reader.size, track, scale, segment, end,
-                         hashlib.sha256(raw).hexdigest(), points)
+                         hashlib.sha256(raw).hexdigest(), points, language)
 
 
 def _cue(reader, index, point, clusters):
@@ -508,7 +558,8 @@ def _validate_capture(saved, fingerprint, size):
     idx = saved.index
     if (idx.source_fingerprint != fingerprint or idx.file_size != size):
         raise SmartSeekUnavailable("SMART_SEEK_CHECKPOINT_IDENTITY")
-    if (type(idx.track) is not int or idx.track <= 0 or
+    if (not isinstance(idx.source_language, str) or idx.source_language not in _SOURCE_LANGUAGES or
+            type(idx.track) is not int or idx.track <= 0 or
             type(idx.scale) is not int or not 0 < idx.scale <= 1000000000 or
             type(idx.segment) is not int or type(idx.segment_end) is not int or
             not 0 <= idx.segment < idx.segment_end <= size or
@@ -591,6 +642,22 @@ def load_capture(root, fingerprint, size):
         raise SmartSeekUnavailable("SMART_SEEK_CHECKPOINT_INVALID") from None
 
 
+def _manual_fallback_fingerprint(fingerprint):
+    return hashlib.sha256(("TTV-MANUAL-EMBEDDED-MULTI-V1:" + fingerprint).encode("ascii")).hexdigest()
+
+
+def load_manual_capture(root, fingerprint, size):
+    saved = load_capture(root, _manual_fallback_fingerprint(fingerprint), size)
+    if saved is not None:
+        if saved.index.source_language == "en":
+            raise SmartSeekUnavailable("SMART_SEEK_CHECKPOINT_IDENTITY")
+        return saved
+    saved = load_capture(root, fingerprint, size)
+    if saved is not None and saved.index.source_language != "en":
+        raise SmartSeekUnavailable("SMART_SEEK_CHECKPOINT_IDENTITY")
+    return saved
+
+
 def save_capture(root, saved):
     """Immutable snapshots; earlier EN is never overwritten or discarded."""
     from automatic_lean120_worker import _json_bytes, _commit_new
@@ -604,8 +671,11 @@ def save_capture(root, saved):
             raise SmartSeekUnavailable("SMART_SEEK_CHECKPOINT_CONFLICT")
         if len(old.cues) == len(saved.cues):
             return
+    index_data = asdict(saved.index)
+    if saved.index.source_language == "en":
+        index_data.pop("source_language")
     payload = {"schema": "TTV-EMBEDDED-EN-CAPTURE-V1",
-               "index": asdict(saved.index), "cues": saved.cues}
+               "index": index_data, "cues": saved.cues}
     raw = _json_bytes({"payload": payload,
                       "sha256": hashlib.sha256(_json_bytes(payload)).hexdigest()})
     if len(raw) > MAX_CHECKPOINT_BYTES:
@@ -617,11 +687,14 @@ def save_capture(root, saved):
         raise SmartSeekUnavailable("SMART_SEEK_CHECKPOINT_COMMIT_FAILED") from None
 
 
-def capture(reader, *, prior=None, max_new=120):
+def capture(reader, *, prior=None, max_new=120, multilingual=False):
     if type(max_new) is not int or not 1 <= max_new <= 120:
         raise SmartSeekUnavailable("SMART_SEEK_CAPTURE_LIMIT")
     if prior is None:
-        index = read_index(reader)
+        index = read_index(reader, multilingual=multilingual)
+        if index.source_language != "en":
+            index = replace(index, source_fingerprint=_manual_fallback_fingerprint(
+                index.source_fingerprint))
         found = {}
     else:
         # The verified torrent/file identity is immutable. The private
@@ -629,6 +702,8 @@ def capture(reader, *, prior=None, max_new=120):
         # header/Cues ranges that playback has already evicted.
         found = _validate_capture(prior, reader.source_fingerprint, reader.size)
         index = prior.index
+        if index.source_language != "en" and not multilingual:
+            raise SmartSeekUnavailable("SMART_SEEK_CHECKPOINT_IDENTITY")
     before = len(found)
     reader.refresh()
     p = reader.piece_length
@@ -759,7 +834,8 @@ def _segment_handoff(index, found, ordinals):
     data = render(tuple(Cue(i, *found[o])
                         for i, o in enumerate(ordinals, 1)), "srt")
     return AssumedEnglishSubtitle.from_supplied(
-        media_key="media." + key, fmt="srt", source_bytes=data)
+        media_key="media." + key, fmt="srt", source_bytes=data,
+        source_language=index.source_language)
 
 
 def _segment_record(segment):
@@ -918,7 +994,7 @@ def translate_segments(root, saved, worker, *, on_aggregate=None, fast_start=Fal
 
 
 def selected_capture(config, media, selected, *, private_root=None, prior=None,
-                     direct_ranges=False):
+                     direct_ranges=False, multilingual=False):
     """Entry seam for Owner: caller already authenticated the selected film.
     No global state, no title enumeration, no /ffp or FFmpeg.
     """
@@ -943,7 +1019,15 @@ def selected_capture(config, media, selected, *, private_root=None, prior=None,
     if private_root is not None:
         if prior is not None:
             raise SmartSeekUnavailable("SMART_SEEK_CHECKPOINT_SOURCE_AMBIGUOUS")
-        prior = load_capture(private_root, fingerprint, selected.length)
+        prior = (load_manual_capture(private_root, fingerprint, selected.length)
+                 if multilingual else load_capture(private_root, fingerprint, selected.length))
+    if prior is not None:
+        expected = (_manual_fallback_fingerprint(fingerprint)
+                    if multilingual and prior.index.source_language != "en" else fingerprint)
+        _validate_capture(prior, expected, selected.length)
+        if prior.index.source_language != "en" and not multilingual:
+            raise SmartSeekUnavailable("SMART_SEEK_CHECKPOINT_IDENTITY")
+        fingerprint = expected
     if prior is not None and len(prior.cues) == len(prior.index.points):
         _validate_capture(prior, fingerprint, selected.length)
         # All indexed EN is durable; no cache endpoint or range needed.
@@ -973,7 +1057,8 @@ def selected_capture(config, media, selected, *, private_root=None, prior=None,
                          direct_ranges=direct_ranges,
                          cache_fetch=current_cache,
                          range_fetch=lambda lo, hi: _range(base, h, selected.id, selected.length, lo, hi))
-    saved = capture(rd, prior=prior, max_new=STARTUP_CUES if startup else 120)
+    saved = capture(rd, prior=prior, max_new=STARTUP_CUES if startup else 120,
+                    multilingual=multilingual)
     if private_root is not None:
         save_capture(private_root, saved)
     return saved

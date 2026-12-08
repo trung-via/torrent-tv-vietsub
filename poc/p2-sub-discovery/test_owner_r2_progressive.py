@@ -203,12 +203,16 @@ class R2RollingTests(unittest.TestCase):
     def test_manual_embedded_aggregate_without_native_no_source(self):
         self._exercise_embedded_aggregate(manual=True)
 
+    def test_manual_multilingual_aggregate_signed_p4_and_voice_resume(self):
+        self._exercise_embedded_aggregate(manual=True, language="ja")
+
     def test_f3_embedded_precedes_old_external_cache_and_resumes_voice(self):
         self._exercise_embedded_aggregate(manual=False, flow3=True)
 
-    def _exercise_embedded_aggregate(self, *, manual, flow3=False):
+    def _exercise_embedded_aggregate(self, *, manual, flow3=False, language="en"):
         from owner_embedded_smart_seek import (
-            EmbeddedIndex, EmbeddedCapture, save_capture,
+            EmbeddedIndex, EmbeddedCapture, save_capture, load_capture,
+            load_manual_capture, _manual_fallback_fingerprint,
         )
         from owner_selected_file_resolver import TorrServerSelectedFile
         from revision_delivery import SignedSubtitleOffer, PairedSubtitleReceiver
@@ -234,11 +238,14 @@ class R2RollingTests(unittest.TestCase):
             permissions=AutoPermissions(True, True), dual_mode=True,
             source_acquirer=acquirer)
         selected = TorrServerSelectedFile(MEDIA.file_index, MEDIA.filename, 10000)
-        index = EmbeddedIndex(FP, 10000, 7, 1000000, 0, 10000,
-                              "c"*64, tuple((i*2000,i*10,0) for i in range(22)))
+        capture_fp = FP if language == "en" else _manual_fallback_fingerprint(FP)
+        index = EmbeddedIndex(capture_fp, 10000, 7, 1000000, 0, 10000,
+                              "c"*64, tuple((i*2000,i*10,0) for i in range(22)),
+                              source_language=language)
         def captured(ids):
             return EmbeddedCapture(index, tuple((i,i*2000,i*2000+1000,
-                 "Synthetic EN %d" % i) for i in ids), "SMART_SEEK_PARTIAL", len(ids))
+                 ("Synthetic EN %d" if language == "en" else "日本語の台詞 %d") % i)
+                 for i in ids), "SMART_SEEK_PARTIAL", len(ids))
         def read_selected(*_):
             return selected
         read_selected.config = OwnerLocalTorrServer(MEDIA.server_profile_id, 8090)
@@ -273,8 +280,9 @@ class R2RollingTests(unittest.TestCase):
         self.assertIs(processor.flow.torrent_embedded_en._config, read_selected.config)
         p4 = wiring.p4_gateway
         def step(capture, *, resume=False):
-            def warm(media, *, selected, private_root, direct_ranges=False):
+            def warm(media, *, selected, private_root, direct_ranges=False, multilingual=False):
                 self.assertEqual(direct_ranges, manual or flow3)
+                self.assertEqual(multilingual, manual)
                 self.assertEqual(media.filename, MEDIA.filename)
                 self.assertEqual(selected.id, MEDIA.file_index)
                 self.assertEqual(private_root, self.cache)
@@ -304,6 +312,9 @@ class R2RollingTests(unittest.TestCase):
         with patch("agy_v13_native_producer.retained_native_no_source", return_value=not (manual or flow3)) as proof:
             first = captured(range(2,22))
             outcome = step(first)
+            if language != "en":
+                self.assertIsNone(load_capture(self.cache, FP, selected.length))
+                self.assertEqual(load_manual_capture(self.cache, FP, selected.length).index, index)
             startup_count = 8 if (manual or flow3) else 20
             self.assertEqual((outcome.embedded_state, outcome.translated_cues), ("PARTIAL", startup_count))
             a = activate(1)
