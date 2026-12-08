@@ -1717,6 +1717,19 @@ for ($i=0; $i -lt $waitSeconds; $i++) {
             Write-Output ('HOSTOPS_NEUTRAL_DIAG_' + $f.ToUpperInvariant() + '=' + $r.$f)
         }
     }
+    if ($receipt.operation -ceq 'torrserver-autostart-apply') {
+        $v=Get-Content -LiteralPath (Join-Path $outbox ('ts-autostart-'+$nonce+'.json')) -Raw|ConvertFrom-Json
+        if($v.schema -cne 'TTV-TS-AUTOSTART-V1' -or $v.nonce -cne $nonce -or $v.result -cnotin @('HOLD','CONFIGURED','TASK_CREATED_READBACK_HOLD','CONFIGURED_RUNNING_READY','CONFIGURED_RUNTIME_UNVERIFIED')){throw 'TS_AUTOSTART_RECEIPT_INVALID'}
+        foreach($key in @('result','phase','error_type')){
+            if([string]$v.$key -cnotmatch '^[A-Za-z_]{1,100}$'){throw 'TS_AUTOSTART_ENUM_INVALID'}
+            Write-Output ('TS_AUTOSTART_'+$key.ToUpperInvariant()+'='+$v.$key)
+        }
+        foreach($key in @('hash_match','data_present','task_created','boot','noninteractive','limited','restart','ignore_new','unlimited','hidden','loopback','lan','version','library','processes','error_line')){
+            if($v.$key -isnot [ValueType] -or [long]$v.$key -lt -1 -or [long]$v.$key -gt 100000){throw 'TS_AUTOSTART_COUNT_INVALID'}
+            Write-Output ('TS_AUTOSTART_'+$key.ToUpperInvariant()+'='+[long]$v.$key)
+        }
+        Write-Output ('TS_AUTOSTART_ERROR_CODE='+[long]$v.error_code)
+    }
     if ($receipt.operation -ceq 'owner-autostart-apply') {
         $v=Get-Content -LiteralPath (Join-Path $outbox ('autostart-apply-'+$nonce+'.json')) -Raw|ConvertFrom-Json
         if($v.schema -cne 'TTV-AUTOSTART-APPLY-V1' -or $v.nonce -cne $nonce -or $v.owner -cnotin @('NOT_APPLIED','APPLIED','HOLD','READBACK_MISMATCH')){throw 'AUTOSTART_APPLY_RECEIPT_INVALID'}
