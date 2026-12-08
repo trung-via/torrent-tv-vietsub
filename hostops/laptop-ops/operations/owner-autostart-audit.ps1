@@ -1,10 +1,11 @@
 # Inspect existing autostart mechanisms; no configuration writes or process starts.
-Set-StrictMode -Version Latest
+Set-StrictMode -Off
 $ErrorActionPreference='Stop'
 if($env:GITHUB_ACTIONS -eq 'true' -or -not [Environment]::UserInteractive){throw 'OWNER_CONTEXT_REQUIRED'}
 $spool=Join-Path $env:ProgramData 'TorrentTVVietsub\LaptopHostOps'
 $rq=Get-Content -LiteralPath (Join-Path $spool 'Requests\request.json') -Raw|ConvertFrom-Json
 if($rq.schema -cne 'TTV-LAPTOP-HOSTOPS-REQUEST-V1' -or $rq.nonce -cnotmatch '^[a-f0-9]{32}$'){throw 'REQUEST_INVALID'}
+try {
 $root=Join-Path $env:LOCALAPPDATA 'TorrentTVVietsub\OwnerBridge'
 $policy=Get-Content -LiteralPath (Join-Path $root 'p3-p4-policy.json') -Raw|ConvertFrom-Json
 $port=[int]$policy.torrserver_port
@@ -75,3 +76,7 @@ try{$h=Get-Content -LiteralPath (Join-Path $root 'agent-health.json') -Raw|Conve
 $out=@{schema='TTV-AUTOSTART-AUDIT-V1';nonce=$rq.nonce;owner_count=$o.Count;ts_count=$ts.Count;owner=$ownerFacts;ts=$tsFacts;ts_listeners=$ids.Count;ts_exe=[int]($null -ne $proc -and [string]$proc.Name -match '(?i)^torrserver.*\.exe$');ts_exe_match=$tsExeMatch;ts_args=$tsArgs;ts_workdir=$tsWorkdir;ts_config_arg=$tsConfigArg;ts_user_match=$tsUserMatch;ts_services=$services.Count;ts_service_auto=$tsServiceAuto;run_entries=$runEntries;startup_entries=$startupEntries;owner_ready=$health;ts_port=$port}
 [IO.File]::WriteAllText((Join-Path $spool ('Receipts\autostart-audit-'+$rq.nonce+'.json')),($out|ConvertTo-Json -Depth 5 -Compress),[Text.UTF8Encoding]::new($false))
 Write-Output 'AUTOSTART_AUDIT_DONE'
+}catch{
+ $v=@{schema='TTV-AUTOSTART-AUDIT-V1';nonce=$rq.nonce;error_line=[int]$_.InvocationInfo.ScriptLineNumber;error_type=$_.Exception.GetType().Name}
+ [IO.File]::WriteAllText((Join-Path $spool ('Receipts\autostart-audit-'+$rq.nonce+'.json')),($v|ConvertTo-Json -Compress),[Text.UTF8Encoding]::new($false))
+}
