@@ -1717,6 +1717,26 @@ for ($i=0; $i -lt $waitSeconds; $i++) {
             Write-Output ('HOSTOPS_NEUTRAL_DIAG_' + $f.ToUpperInvariant() + '=' + $r.$f)
         }
     }
+    if ($receipt.operation -ceq 'owner-autostart-audit') {
+        $v=Get-Content -LiteralPath (Join-Path $outbox ('autostart-audit-'+$nonce+'.json')) -Raw|ConvertFrom-Json
+        if($v.schema -cne 'TTV-AUTOSTART-AUDIT-V1' -or $v.nonce -cne $nonce){throw 'AUTOSTART_RECEIPT_INVALID'}
+        foreach($key in @('owner_count','ts_count','ts_listeners','ts_exe','ts_exe_match','ts_args','ts_workdir','ts_config_arg','ts_user_match','ts_services','ts_service_auto','run_entries','startup_entries','owner_ready','ts_port')){
+            if($v.$key -isnot [ValueType] -or [long]$v.$key -lt 0 -or [long]$v.$key -gt 65535){throw 'AUTOSTART_COUNT_INVALID'}
+            Write-Output ('AUTOSTART_'+$key.ToUpperInvariant()+'='+[long]$v.$key)
+        }
+        foreach($kind in @('owner','ts')){
+            if($v.($kind+'_count') -ne 1){continue}
+            $f=$v.$kind
+            foreach($key in @('state','logon_type')){
+               if([string]$f.$key -cnotmatch '^[A-Za-z_]{1,40}$'){throw 'AUTOSTART_ENUM_INVALID'}
+               Write-Output ('AUTOSTART_'+$kind.ToUpperInvariant()+'_'+$key.ToUpperInvariant()+'='+$f.$key)
+            }
+            foreach($key in @('logon','boot','triggers','actions','hidden','window_hidden','restart','unlimited','ignore_new','battery_start','battery_run','enabled','start_available')){
+               if($f.$key -isnot [ValueType] -or [long]$f.$key -lt 0 -or [long]$f.$key -gt 10000){throw 'AUTOSTART_SETTING_INVALID'}
+               Write-Output ('AUTOSTART_'+$kind.ToUpperInvariant()+'_'+$key.ToUpperInvariant()+'='+[long]$f.$key)
+            }
+        }
+    }
     if ($receipt.operation -ceq 'owner-runtime-audit') {
         $auditPath = Join-Path $outbox ('owner-runtime-' + $nonce + '.json')
         if (-not (Test-Path -LiteralPath $auditPath -PathType Leaf)) {
