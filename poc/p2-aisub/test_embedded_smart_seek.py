@@ -61,7 +61,8 @@ class EmbeddedSmartSeekTests(unittest.TestCase):
                         + integer(0x55AE,original))
         for raw, canonical in ((b"jpn","ja"), (b"ko-KR","ko"), (b"tha","th"),
                                (b"chi","zh"), (b"zh-Hans","zh-Hans"),
-                               (b"zh-TW","zh-Hant")):
+                               (b"zh-TW","zh-Hant"), (b"fra","fr"), (b"rus","ru"),
+                               (b"deu","de"), (b"spa","es"), (b"ara","ar"), (b"fil","fil")):
             with self.subTest(raw=raw):
                 self.assertEqual(_select_track(track(7,raw), multilingual=True),(7,canonical))
                 self.assertEqual(_select_track(track(7,raw)+track(8,b"eng"), multilingual=True),(8,"en"))
@@ -69,18 +70,23 @@ class EmbeddedSmartSeekTests(unittest.TestCase):
                     _track(track(7,raw))
         self.assertEqual(_select_track(track(7,b"jpn")+track(8,b"kor")+
                          track(9,b"kor",kind=2,original=1), multilingual=True),(8,"ko"))
-        with self.assertRaisesRegex(SmartSeekUnavailable,"SOURCE_LANGUAGE_UNKNOWN"):
-            _select_track(track(7,b"und")+track(8,b"jpn"),multilingual=True)
+        self.assertEqual(_select_track(track(7,b"und")+track(8,b"jpn"),multilingual=True),(8,"ja"))
+        self.assertEqual(_select_track(track(7,b"und"),multilingual=True),(7,"und"))
+        self.assertEqual(_select_track(track(7,b"mul"),multilingual=True),(7,"und"))
+        self.assertEqual(_select_track(track(7,b"eng")+track(8,b"eng"),multilingual=True),(7,"en"))
+        self.assertEqual(_select_track(track(7,b"vie")+track(8,b"fra"),multilingual=True),(8,"fr"))
+        with self.assertRaisesRegex(SmartSeekUnavailable,"EN_TEXT_TRACK_NOT_FOUND"):
+            _select_track(track(7,b"vie"),multilingual=True)
 
     def test_multilingual_capture_checkpoint_isolated_and_segment_language(self):
         from owner_embedded_smart_seek import load_manual_capture, _segment_handoff
-        blob=fixture(language=b"jpn")
+        blob=fixture(language=b"fra")
         cache={"Hash":H,"PiecesLength":65536,"PiecesCount":1,"Pieces":{}}
         def rd(fp):
             return WarmRangeReader(size=len(blob),torrent_hash=H,source_fingerprint=fp,
                 cache_fetch=lambda:cache,range_fetch=lambda lo,hi:blob[lo:hi+1],direct_ranges=True)
         first=capture(rd("b"*64),max_new=1,multilingual=True)
-        self.assertEqual(first.index.source_language,"ja")
+        self.assertEqual(first.index.source_language,"fr")
         self.assertNotEqual(first.index.source_fingerprint,"b"*64)
         with tempfile.TemporaryDirectory() as tmp:
             root=Path(tmp)
@@ -93,7 +99,7 @@ class EmbeddedSmartSeekTests(unittest.TestCase):
             self.assertEqual(len(final.cues),3)
             found={n:(a,b,text) for n,a,b,text in final.cues}
             handoff=_segment_handoff(final.index,found,(0,))
-            self.assertEqual(handoff.source_language,"ja")
+            self.assertEqual(handoff.source_language,"fr")
             self.assertEqual(load_manual_capture(root,"b"*64,len(blob)).cues,final.cues)
 
     def test_regular_en_beats_named_sdh_even_if_sdh_default(self):
@@ -128,6 +134,13 @@ class EmbeddedSmartSeekTests(unittest.TestCase):
         self.assertEqual(en(video, sub("und")), "UNKNOWN")
         self.assertEqual(en(video, {"codec_type": "subtitle"}), "UNKNOWN")
         self.assertEqual(en(audio), "UNKNOWN")
+        def multi(*streams):
+            return _embedded_track_state(raw(*streams), english=True, multilingual=True)
+        self.assertEqual(multi(video, sub("fra")), "PRESENT")
+        self.assertEqual(multi(video, sub("und")), "PRESENT")
+        self.assertEqual(multi(video, sub("vie")), "ABSENT")
+        self.assertEqual(multi(video, sub("fra", "hdmv_pgs_subtitle")), "ABSENT")
+        self.assertEqual(multi(video, audio), "ABSENT")
         self.assertEqual(_embedded_track_state(b"bad", english=True), "UNKNOWN")
         # Preserve the old VI inventory policy.
         self.assertEqual(_vi_embedded_track_state(raw(video, sub("eng"))), "ABSENT")
@@ -697,7 +710,7 @@ class EmbeddedSmartSeekTests(unittest.TestCase):
                 self.assertEqual(catalog.read_embedded(media, fp, selected).cues, saved.cues)
                 self.assertIsNone(catalog.read(media, fp, "ai_en"))
                 step.assert_called_once_with(media, selected=selected, private_root=root,
-                                             direct_ranges=False)
+                                             direct_ranges=False, multilingual=True)
                 # Manual intent never needs or probes the external NO_SOURCE receipt.
                 proof.reset_mock()
                 proof.return_value = False

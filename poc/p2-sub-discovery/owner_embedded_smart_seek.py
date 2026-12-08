@@ -332,20 +332,29 @@ def _end(q, n, limit):
     return q + n
 
 
-_SOURCE_LANGUAGES = frozenset(("en", "ja", "ko", "th", "zh", "zh-Hans", "zh-Hant"))
-
-
 def _source_language(raw):
-    parts = raw.decode("utf-8", "strict").strip().lower().split("-")
+    # ISO-639 aliases preserve existing IDs; other bounded tags are accepted.
+    from translator_gateway import valid_source_language
+    parts = raw.decode("utf-8", "replace").strip().lower().replace("_", "-").split("-")
     base = parts[0]
+    if base in ("vi", "vie", "vn", "vietnamese", "zxx"):
+        return None  # Native Vietnamese is not a translation source.
     if base in ("zh", "zho", "chi", "cmn"):
         if any(p in ("hans", "cn", "sg") for p in parts[1:]):
             return "zh-Hans"
         if any(p in ("hant", "tw", "hk", "mo") for p in parts[1:]):
             return "zh-Hant"
         return "zh"
-    return {"en": "en", "eng": "en", "ja": "ja", "jpn": "ja",
-            "ko": "ko", "kor": "ko", "th": "th", "tha": "th"}.get(base)
+    aliases = {"eng": "en", "english": "en", "jpn": "ja", "kor": "ko",
+               "tha": "th", "fra": "fr", "fre": "fr", "deu": "de", "ger": "de",
+               "rus": "ru", "spa": "es", "por": "pt", "ita": "it", "ara": "ar",
+               "hin": "hi", "pol": "pl", "ind": "id", "msa": "ms", "may": "ms",
+               "nld": "nl", "dut": "nl", "tur": "tr", "ukr": "uk"}
+    base = aliases.get(base, base)
+    if base in ("en", "ja", "ko", "th"):
+        return base
+    tag = "-".join((base, *parts[1:]))
+    return tag if valid_source_language(tag) else "und"
 
 
 def _track(raw):
@@ -357,7 +366,6 @@ def _select_track(raw, *, multilingual=False):
     fallback = []
     original_audio = set()
     default_audio = set()
-    unknown_text = False
     seen = set()
     for eid, value, _ in children(raw):
         if eid != 0xAE:
@@ -370,14 +378,14 @@ def _select_track(raw, *, multilingual=False):
         kind = number(f.get(0x83, b"\0"))
         if multilingual and kind == 2 and number(f.get(0xB9, b"\1")) == 1:
             audio = _source_language(f.get(0x22B59D, f.get(0x22B59C, b"")))
-            if audio:
+            if audio and audio != "und":
                 if number(f.get(0x55AE, b"\0")) == 1:
                     original_audio.add(audio.split("-")[0])
                 if number(f.get(0x88, b"\1")) == 1:
                     default_audio.add(audio.split("-")[0])
         if kind != 17 or f.get(0x86) != b"S_TEXT/UTF8":
             continue
-        raw_lang = f.get(0x22B59D, f.get(0x22B59C, b"eng"))
+        raw_lang = f.get(0x22B59D, f.get(0x22B59C, b"und" if multilingual else b"eng"))
         lang = _source_language(raw_lang)
         if lang != "en" and not multilingual:
             continue
@@ -392,25 +400,22 @@ def _select_track(raw, *, multilingual=False):
         rank = (sdh, number(f.get(0x88, b"\1")) != 1)
         if lang == "en":
             choices.append((rank, n))
-        elif lang in _SOURCE_LANGUAGES:
+        elif lang is not None:
             fallback.append((rank, n, lang))
-        elif raw_lang.strip().lower() in (b"", b"und", b"mul"):
-            unknown_text = True
     if choices:
         choices.sort()
-        if len(choices) > 1 and choices[0][0] == choices[1][0]:
+        if not multilingual and len(choices) > 1 and choices[0][0] == choices[1][0]:
             raise SmartSeekUnavailable("SMART_SEEK_EN_TRACK_AMBIGUOUS")
         return choices[0][1], "en"
     if not multilingual:
         raise SmartSeekUnavailable("SMART_SEEK_EN_TEXT_TRACK_NOT_FOUND")
-    if unknown_text:
-        raise SmartSeekUnavailable("SMART_SEEK_SOURCE_LANGUAGE_UNKNOWN")
     if not fallback:
         raise SmartSeekUnavailable("SMART_SEEK_EN_TEXT_TRACK_NOT_FOUND")
     preferred = original_audio if len(original_audio) == 1 else default_audio
     if len(preferred) != 1:
         preferred = set()
-    fallback.sort(key=lambda item: (item[2].split("-")[0] not in preferred,
+    fallback.sort(key=lambda item: (item[2] == "und",
+                                    item[2].split("-")[0] not in preferred,
                                     item[0], item[1]))
     return fallback[0][1], fallback[0][2]
 
@@ -558,7 +563,8 @@ def _validate_capture(saved, fingerprint, size):
     idx = saved.index
     if (idx.source_fingerprint != fingerprint or idx.file_size != size):
         raise SmartSeekUnavailable("SMART_SEEK_CHECKPOINT_IDENTITY")
-    if (not isinstance(idx.source_language, str) or idx.source_language not in _SOURCE_LANGUAGES or
+    from translator_gateway import valid_source_language
+    if (not valid_source_language(idx.source_language) or
             type(idx.track) is not int or idx.track <= 0 or
             type(idx.scale) is not int or not 0 < idx.scale <= 1000000000 or
             type(idx.segment) is not int or type(idx.segment_end) is not int or

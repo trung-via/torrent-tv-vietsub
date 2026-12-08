@@ -206,8 +206,14 @@ class R2RollingTests(unittest.TestCase):
     def test_manual_multilingual_aggregate_signed_p4_and_voice_resume(self):
         self._exercise_embedded_aggregate(manual=True, language="ja")
 
+    def test_g1_multilingual_fallback_reuses_signed_p4(self):
+        self._exercise_embedded_aggregate(manual=False, language="fr")
+
     def test_f3_embedded_precedes_old_external_cache_and_resumes_voice(self):
         self._exercise_embedded_aggregate(manual=False, flow3=True)
+
+    def test_f3_multilingual_embedded_reuses_signed_p4(self):
+        self._exercise_embedded_aggregate(manual=False, flow3=True, language="fr")
 
     def _exercise_embedded_aggregate(self, *, manual, flow3=False, language="en"):
         from owner_embedded_smart_seek import (
@@ -282,7 +288,7 @@ class R2RollingTests(unittest.TestCase):
         def step(capture, *, resume=False):
             def warm(media, *, selected, private_root, direct_ranges=False, multilingual=False):
                 self.assertEqual(direct_ranges, manual or flow3)
-                self.assertEqual(multilingual, manual)
+                self.assertTrue(multilingual)
                 self.assertEqual(media.filename, MEDIA.filename)
                 self.assertEqual(selected.id, MEDIA.file_index)
                 self.assertEqual(private_root, self.cache)

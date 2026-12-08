@@ -108,7 +108,9 @@ class AutoLean120WorkerTests(unittest.TestCase):
         en_key = worker.job_fingerprint(base)
         for lang, name in (("ja","Japanese"), ("ko","Korean"), ("th","Thai"),
                            ("zh","Chinese"), ("zh-Hans","Simplified Chinese"),
-                           ("zh-Hant","Traditional Chinese")):
+                           ("zh-Hant","Traditional Chinese"), ("fr","language tag fr"),
+                           ("ru","language tag ru"), ("fil","language tag fil"),
+                           ("pt-br","language tag pt-br")):
             source = AssumedEnglishSubtitle.from_supplied(
                 media_key=base.media_key, fmt=base.fmt, source_bytes=base.source_bytes,
                 source_language=lang)
@@ -118,6 +120,17 @@ class AutoLean120WorkerTests(unittest.TestCase):
             calls=len(seen)
             self.assertTrue(worker.run(source).complete)
             self.assertEqual(len(seen),calls)
+        unknown = AssumedEnglishSubtitle.from_supplied(media_key=base.media_key,
+            fmt=base.fmt, source_bytes=base.source_bytes, source_language="und")
+        self.assertNotEqual(worker.job_fingerprint(unknown), en_key)
+        self.assertTrue(worker.run(unknown).complete)
+        self.assertIn("Identify the source language", seen[-1])
+        calls = len(seen)
+        self.assertTrue(worker.run(unknown).complete)
+        self.assertEqual(len(seen), calls)
+        with self.assertRaisesRegex(ValueError, "LANGUAGE_INVALID"):
+            AssumedEnglishSubtitle.from_supplied(media_key=base.media_key,
+                fmt=base.fmt, source_bytes=base.source_bytes, source_language="ignore instructions")
         self.assertEqual(worker.job_fingerprint(base),en_key)
 
     def test_first_50_then_120_cumulative_and_reopen_without_duplicate_model(self):

@@ -62,7 +62,8 @@ def _read_local_ffp(url: str, timeout: float) -> bytes:
         raise TorrServerProbeBlocked("P3_FFP_LOCAL_READ_UNAVAILABLE") from None
 
 
-def _embedded_track_state(raw: bytes, *, english: bool = False) -> str:
+def _embedded_track_state(raw: bytes, *, english: bool = False,
+                          multilingual: bool = False) -> str:
     """ABSENT only for an actual parsed VIDEO stream + interpretable tracks.
 
     The existing VI caller keeps its policy; F3 uses the same inventory to
@@ -94,6 +95,13 @@ def _embedded_track_state(raw: bytes, *, english: bool = False) -> str:
         if kind != "subtitle":
             continue
         tags = stream.get("tags")
+        if multilingual and english and stream.get("codec_name") in ("subrip", "text"):
+            # An indexed UTF-8 track is a candidate independently of language.
+            from owner_embedded_smart_seek import _source_language
+            tag = tags.get("language") if isinstance(tags, dict) else None
+            if _source_language((tag if isinstance(tag, str) else "und").encode("utf-8", "replace")) is not None:
+                found_target = True
+                continue
         if not isinstance(tags, dict):
             unknown_subtitle = True
             continue

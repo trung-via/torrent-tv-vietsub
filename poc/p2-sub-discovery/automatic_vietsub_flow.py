@@ -404,7 +404,7 @@ class AutomaticVietsubFlow:
                         media, fingerprint, selected, flow3=True) is not None):
                     return self._embedded_step(media, fingerprint, selected,
                                                on_embedded_aggregate, flow3=True)
-                state = self.torrent_embedded_en.inspect_english(media)
+                state = self.torrent_embedded_en.inspect_english(media, multilingual=mkv)
                 self.emit("AUTO_F3_EMBEDDED_EN=" + state)
                 en_asset = None
                 if state == "PRESENT":
