@@ -1759,7 +1759,7 @@ for ($i=0; $i -lt $waitSeconds; $i++) {
             if($v.($kind+'_count') -ne 1){continue}
             $f=$v.$kind
             foreach($key in @('state','logon_type')){
-               if([string]$f.$key -cnotmatch '^[A-Za-z_]{1,40}$'){throw 'AUTOSTART_ENUM_INVALID'}
+               if([string]$f.$key -cnotmatch '^[A-Za-z0-9_]{1,40}$'){throw 'AUTOSTART_ENUM_INVALID'}
                Write-Output ('AUTOSTART_'+$kind.ToUpperInvariant()+'_'+$key.ToUpperInvariant()+'='+$f.$key)
             }
             foreach($key in @('logon','boot','triggers','actions','hidden','window_hidden','restart','unlimited','ignore_new','battery_start','battery_run','enabled','start_available')){
