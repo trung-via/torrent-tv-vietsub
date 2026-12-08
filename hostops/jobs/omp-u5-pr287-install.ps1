@@ -1,4 +1,4 @@
-# One approved #287 Redmi update; reuse established Flow3 TV preflight/ADB readback.
+# R2: reconcile R1 signer-count HOLD before first install; reuse retained verified backup.
 Set-StrictMode -Version Latest
 $ErrorActionPreference='Stop'
 $PSNativeCommandUseErrorActionPreference=$false
@@ -53,13 +53,19 @@ if($LASTEXITCODE -ne 0 -or $installedRemoteHash -notmatch '^([a-fA-F0-9]{64})\s'
 $currentSha=$Matches[1].ToLowerInvariant()
 if($currentSha -ceq $sha){Write-Output 'PR287_TV_ALREADY_TARGET_NO_REINSTALL';return}
 if($playing){Write-Output 'FLOW3_DUAL_TV_HOLD_ACTIVE_PLAYBACK';return}
-if(Test-Path -LiteralPath $rollback){throw 'PR287_PRIOR_ROLLBACK_OR_INTENT_RECONCILE'}
-New-Item -ItemType Directory -Path $rollback -ErrorAction Stop|Out-Null
+# R1 failed before preflight proof/intent, after checking retained backup.
+# Do not run a second installation or overwrite the original backup.
+if(!(Test-Path -LiteralPath $rollback -PathType Container) -or
+    ((Get-Item -LiteralPath $rollback -Force).Attributes -band [IO.FileAttributes]::ReparsePoint)){throw 'PR287_R1_BACKUP_UNAVAILABLE'}
+foreach($name in @('install-intent.json','installed.json','preflight.json')){
+    if(Test-Path -LiteralPath (Join-Path $rollback $name)){throw 'PR287_R1_EFFECT_RECONCILE_REQUIRED'}
+}
 $old=Join-Path $rollback 'previous-base.apk'
-& $adb -s $serial pull $remote $old 2>$null|Out-Null
-if($LASTEXITCODE -ne 0 -or -not (Test-Path -LiteralPath $old -PathType Leaf)){throw 'FLOW3_DUAL_TV_OLD_APK_READ'}
+if(!(Test-Path -LiteralPath $old -PathType Leaf) -or
+    ((Get-Item -LiteralPath $old -Force).Attributes -band [IO.FileAttributes]::ReparsePoint)){throw 'PR287_R1_BACKUP_INVALID'}
 $oldsha=(Get-FileHash -LiteralPath $old -Algorithm SHA256).Hash.ToLowerInvariant()
-if($oldsha -cne $currentSha){throw 'PR287_OLD_APK_CHANGED_DURING_BACKUP'}
+if($oldsha -cne $currentSha){throw 'PR287_OLD_APK_CHANGED_SINCE_R1'}
+Write-Output 'PR287_R1_NO_INSTALL_INTENT_BACKUP_HASH_MATCH'
 $tool=@(Get-ChildItem -LiteralPath 'C:\TOOL\Android-SDK\build-tools' -Directory|Where-Object{(Test-Path -LiteralPath (Join-Path $_.FullName 'apksigner.bat')) -and (Test-Path -LiteralPath (Join-Path $_.FullName 'aapt2.exe'))}|Sort-Object Name -Descending|Select-Object -First 1)
 if($tool.Count -ne 1){throw 'FLOW3_DUAL_SDK_TOOLS'}
 $signer=Join-Path $tool[0].FullName 'apksigner.bat'
@@ -67,12 +73,24 @@ $aapt=Join-Path $tool[0].FullName 'aapt2.exe'
 $jdk=@(Get-ChildItem -LiteralPath 'C:\Program Files\Eclipse Adoptium' -Directory|Where-Object{$_.Name -like 'jdk-21*' -and (Test-Path -LiteralPath (Join-Path $_.FullName 'bin\java.exe'))}|Sort-Object Name -Descending|Select-Object -First 1)
 if($jdk.Count -ne 1){throw 'FLOW3_DUAL_JAVA'}
 $env:JAVA_HOME=$jdk[0].FullName
-function Cert([string]$file){
-    $lines=@(& $signer verify --print-certs $file 2>$null)
-    if($LASTEXITCODE -ne 0){throw 'FLOW3_DUAL_APK_SIGNATURE'}
-    $digests=@($lines|ForEach-Object{if($_ -match '^Signer #\d+ certificate SHA-256 digest: ([0-9a-fA-F]{64})$'){$Matches[1].ToLowerInvariant()}})
-    if($digests.Count -ne 1){throw 'FLOW3_DUAL_APK_SIGNER_COUNT'}
-    return $digests[0]
+function Cert([string]$file,[string]$role){
+    $lines=@(& $signer verify --verbose --print-certs $file 2>&1)
+    $exit=$LASTEXITCODE
+    Write-Output -InputObject ('PR287_CERT_VERIFY_EXIT_'+$role+'='+$exit) | Out-Host
+    if($exit -ne 0){throw 'FLOW3_DUAL_APK_SIGNATURE'}
+    $raw=($lines|ForEach-Object{[string]$_}) -join "`n"
+    $counts=[regex]::Matches($raw,'(?im)^[ \t]*Number of signers\s*:\s*(\d+)[ \t]*\r?$')
+    $digests=[regex]::Matches($raw,'(?im)^[ \t]*Signer\s+#([1-9]\d*)\s+certificate\s+SHA-?256\s+digest\s*:[ \t]*([a-f0-9]{64}|(?:[a-f0-9]{2}:){31}[a-f0-9]{2})[ \t]*\r?$')
+    $allIds=@([regex]::Matches($raw,'(?im)^[ \t]*Signer\s+#([1-9]\d*)\b') | ForEach-Object{$_.Groups[1].Value} | Sort-Object -Unique)
+    $values=@($digests|ForEach-Object{$_.Groups[2].Value.Replace(':','').ToLowerInvariant()}|Sort-Object -Unique)
+    # Counts only; no subject name, certificate bytes, private paths or CLI text in log.
+    Write-Output -InputObject ('PR287_CERT_REPORTED_COUNT_'+$role+'='+$(if($counts.Count -eq 1){$counts[0].Groups[1].Value}else{'UNOBSERVED'})) | Out-Host
+    Write-Output -InputObject ('PR287_CERT_DIGEST_LINES_'+$role+'='+$digests.Count) | Out-Host
+    Write-Output -InputObject ('PR287_CERT_DISTINCT_IDS_'+$role+'='+$allIds.Count) | Out-Host
+    if($counts.Count -ne 1 -or $counts[0].Groups[1].Value -cne '1' -or
+       $allIds.Count -ne 1 -or $allIds[0] -cne '1' -or $values.Count -ne 1 -or
+       @($digests|Where-Object{$_.Groups[1].Value -cne '1'}).Count){throw 'FLOW3_DUAL_APK_SIGNER_COUNT'}
+    return $values[0]
 }
 function Version([string]$file){
     $lines=@(& $aapt dump badging $file 2>$null)
@@ -81,7 +99,7 @@ function Version([string]$file){
     if($p.Count -ne 1 -or $p[0] -notmatch "versionCode='(\d+)'"){throw 'FLOW3_DUAL_APK_PACKAGE'}
     return [long]$Matches[1]
 }
-$oldcert=Cert $old;$newcert=Cert $apk
+$oldcert=Cert $old 'OLD';$newcert=Cert $apk 'NEW'
 $oldver=Version $old;$newver=Version $apk
 $proof=@{schema='TTV-FLOW3-DUAL-TV-PREFLIGHT-V1';nonce=$nonce;candidate=$candidate;new_sha256=$sha;old_sha256=$oldsha;old_version=$oldver;new_version=$newver;signer_match=($oldcert -ceq $newcert);player_foreground=$playing;observed_utc=[DateTimeOffset]::UtcNow.ToUnixTimeSeconds()}
 [IO.File]::WriteAllText((Join-Path $rollback 'preflight.json'),($proof|ConvertTo-Json -Compress),[Text.UTF8Encoding]::new($false))
