@@ -74,6 +74,10 @@ try{$h=Get-Content -LiteralPath (Join-Path $root 'agent-health.json') -Raw|Conve
  $health=[int]($h.state -ceq 'READY' -and $age -ge 0 -and $age -le 30 -and $null -ne $hp -and $hp.CommandLine -match 'owner_p3_p4_entrypoint\.py')
 }catch{}
 $out=@{schema='TTV-AUTOSTART-AUDIT-V1';nonce=$rq.nonce;owner_count=$o.Count;ts_count=$ts.Count;owner=$ownerFacts;ts=$tsFacts;ts_listeners=$ids.Count;ts_exe=[int]($null -ne $proc -and [string]$proc.Name -match '(?i)^torrserver.*\.exe$');ts_exe_match=$tsExeMatch;ts_args=$tsArgs;ts_workdir=$tsWorkdir;ts_config_arg=$tsConfigArg;ts_user_match=$tsUserMatch;ts_services=$services.Count;ts_service_auto=$tsServiceAuto;run_entries=$runEntries;startup_entries=$startupEntries;owner_ready=$health;ts_port=$port}
+$identity=[Security.Principal.WindowsIdentity]::GetCurrent()
+$principal=[Security.Principal.WindowsPrincipal]::new($identity)
+$out.owner_elevated=[int]$principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
+$out.ts_launcher_present=[int](Test-Path -LiteralPath 'C:\TOOL\TorrServer\start-torrserver-autostart.ps1' -PathType Leaf)
 [IO.File]::WriteAllText((Join-Path $spool ('Receipts\autostart-audit-'+$rq.nonce+'.json')),($out|ConvertTo-Json -Depth 5 -Compress),[Text.UTF8Encoding]::new($false))
 Write-Output 'AUTOSTART_AUDIT_DONE'
 }catch{
