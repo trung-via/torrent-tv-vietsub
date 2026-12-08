@@ -78,6 +78,47 @@ $identity=[Security.Principal.WindowsIdentity]::GetCurrent()
 $principal=[Security.Principal.WindowsPrincipal]::new($identity)
 $out.owner_elevated=[int]$principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
 $out.ts_launcher_present=[int](Test-Path -LiteralPath 'C:\TOOL\TorrServer\start-torrserver-autostart.ps1' -PathType Leaf)
+# Observe only the exact registered tasks and current API.
+$out.ts_last_result=-1;$out.owner_last_result=-1;$out.ts_last_run=0;$out.owner_last_run=0
+$out.ts_scheduler_log=0;$out.ts_events=@();$out.ts_echo=0;$out.ts_lan_echo=0;$out.ts_library=-1;$out.ts_native_pid=0
+foreach($kind in @('ts','owner')){
+ $t=if($kind -eq 'ts'){$ts}else{$o}
+ if(@($t).Count -ne 1){continue}
+ try{
+  $info=Get-ScheduledTaskInfo -TaskName $t[0].TaskName -TaskPath $t[0].TaskPath -ErrorAction Stop
+  $out[$kind+'_last_result']=([long]$info.LastTaskResult -band 4294967295L)
+  if($info.LastRunTime.Year -gt 2000){$out[$kind+'_last_run']=[DateTimeOffset]::new($info.LastRunTime).ToUnixTimeSeconds()}
+ }catch{}
+}
+try{
+ $log=Get-WinEvent -ListLog 'Microsoft-Windows-TaskScheduler/Operational' -ErrorAction Stop
+ $out.ts_scheduler_log=[int]$log.IsEnabled
+ if($log.IsEnabled){
+  $since=[datetime]::Now.AddMinutes(-45)
+  $ev=@(Get-WinEvent -FilterHashtable @{LogName='Microsoft-Windows-TaskScheduler/Operational';StartTime=$since;Id=100,101,102,103,107,110,129,200,201,202,203} -MaxEvents 300 -ErrorAction SilentlyContinue)
+  $out.ts_events=@(foreach($e in $ev){
+   $xml=[xml]$e.ToXml()
+   $fields=@($xml.Event.EventData.Data)
+   if(@($fields|Where-Object{$_.'#text' -ceq '\TorrentTV-Vietsub-TorrServer'}).Count -eq 0){continue}
+   $result=@($fields|Where-Object{$_.Name -in @('ResultCode','ErrorCode','Result')})
+   $code=-1
+   if($result.Count -eq 1){try{$code=[long]$result[0].'#text'}catch{}}
+   @{id=[int]$e.Id;code=$code;time=[DateTimeOffset]::new($e.TimeCreated).ToUnixTimeSeconds()}
+  }|Select-Object -First 10)
+ }
+}catch{}
+try{
+ $v=Invoke-RestMethod -Uri 'http://127.0.0.1:8090/echo' -NoProxy -TimeoutSec 3
+ $out.ts_echo=[int]([string]$v -match 'MatriX\.152\b')
+ if($out.ts_echo -eq 1){
+  $resp=Invoke-WebRequest -Uri 'http://127.0.0.1:8090/torrents' -Method Post -Body '{"action":"list"}' -ContentType 'application/json' -NoProxy -TimeoutSec 5
+  $rows=ConvertFrom-Json -InputObject $resp.Content -NoEnumerate
+  if($null -eq $rows){$out.ts_library=0}elseif($rows -is [array]){$out.ts_library=$rows.Count}
+  $ips=@(Get-NetIPConfiguration|Where-Object{$_.IPv4DefaultGateway -and $_.NetAdapter.Status -eq 'Up'}|ForEach-Object{$_.IPv4Address.IPAddress}|Where-Object{$_ -match '^(10\.|192\.168\.|172\.(1[6-9]|2[0-9]|3[01])\.)'}|Select-Object -Unique)
+  if($ips.Count -eq 1){$v=Invoke-RestMethod -Uri ('http://'+$ips[0]+':8090/echo') -NoProxy -TimeoutSec 3;$out.ts_lan_echo=[int]([string]$v -match 'MatriX\.152\b')}
+ }
+}catch{}
+$out.ts_native_pid=@(Get-CimInstance Win32_Process|Where-Object{$_.Name -ieq 'TorrServer-windows-amd64.exe' -and $_.ExecutablePath -ieq 'C:\TOOL\TorrServer\TorrServer-windows-amd64.exe' -and [string]$_.CommandLine -like '*C:\TOOL\TorrServer\data*'}).Count
 [IO.File]::WriteAllText((Join-Path $spool ('Receipts\autostart-audit-'+$rq.nonce+'.json')),($out|ConvertTo-Json -Depth 5 -Compress),[Text.UTF8Encoding]::new($false))
 Write-Output 'AUTOSTART_AUDIT_DONE'
 }catch{
