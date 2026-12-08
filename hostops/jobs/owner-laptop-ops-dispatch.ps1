@@ -1717,6 +1717,18 @@ for ($i=0; $i -lt $waitSeconds; $i++) {
             Write-Output ('HOSTOPS_NEUTRAL_DIAG_' + $f.ToUpperInvariant() + '=' + $r.$f)
         }
     }
+    if ($receipt.operation -ceq 'owner-autostart-apply') {
+        $v=Get-Content -LiteralPath (Join-Path $outbox ('autostart-apply-'+$nonce+'.json')) -Raw|ConvertFrom-Json
+        if($v.schema -cne 'TTV-AUTOSTART-APPLY-V1' -or $v.nonce -cne $nonce -or $v.owner -cnotin @('NOT_APPLIED','APPLIED','HOLD','READBACK_MISMATCH')){throw 'AUTOSTART_APPLY_RECEIPT_INVALID'}
+        foreach($key in @('owner','owner_state','error_type')){
+            if([string]$v.$key -cnotmatch '^[A-Za-z_]{1,100}$'){throw 'AUTOSTART_APPLY_ENUM_INVALID'}
+            Write-Output ('AUTOSTART_APPLY_'+$key.ToUpperInvariant()+'='+$v.$key)
+        }
+        foreach($key in @('backup','window_hidden','restart','battery_start','battery_run','ignore_new','unlimited','logon','ts_executables','ts_links','ts_config_dirs','ts_unique_link','ts_candidate_dirs','error_line')){
+            if($v.$key -isnot [ValueType] -or [long]$v.$key -lt 0 -or [long]$v.$key -gt 65535){throw 'AUTOSTART_APPLY_COUNT_INVALID'}
+            Write-Output ('AUTOSTART_APPLY_'+$key.ToUpperInvariant()+'='+[long]$v.$key)
+        }
+    }
     if ($receipt.operation -ceq 'owner-autostart-audit') {
         $v=Get-Content -LiteralPath (Join-Path $outbox ('autostart-audit-'+$nonce+'.json')) -Raw|ConvertFrom-Json
         if($v.schema -cne 'TTV-AUTOSTART-AUDIT-V1' -or $v.nonce -cne $nonce){throw 'AUTOSTART_RECEIPT_INVALID'}
