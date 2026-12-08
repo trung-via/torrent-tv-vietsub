@@ -17,6 +17,7 @@ from cue_pipeline import MAX_BYTES, parse_cues
 from lan_revision_feed import SessionRevisionFeed, translate_into_feed
 from lean120_api import ModelProfile
 from progressive_handoff import SubtitleRevision
+from translator_gateway import valid_source_language
 
 MEDIA = re.compile(r"media\.[0-9a-f]{64}\Z")
 MAX_SOURCE_BYTES = MAX_BYTES
@@ -47,7 +48,7 @@ class AssumedEnglishSubtitle:
         if (not isinstance(source_bytes, bytes) or
                 not 0 < len(source_bytes) <= MAX_SOURCE_BYTES):
             raise ValueError("ASSUMED_SOURCE_BYTES_INVALID")
-        if source_language not in ("en", "ja", "ko", "th", "zh", "zh-Hans", "zh-Hant"):
+        if not valid_source_language(source_language):
             raise ValueError("ASSUMED_SOURCE_LANGUAGE_INVALID")
         cues = parse_cues(source_bytes, fmt)
         return cls(

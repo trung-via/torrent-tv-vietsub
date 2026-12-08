@@ -111,7 +111,7 @@ class OwnerTorrServerEmbeddedEnglishReader:
         return selected_capture(self._config, media, selected, private_root=private_root,
                                 direct_ranges=direct_ranges, multilingual=multilingual)
 
-    def inspect_english(self, media: Media) -> str:
+    def inspect_english(self, media: Media, *, multilingual: bool = False) -> str:
         """Use the existing exact-file /ffp reader; do not infer EN absence
         from extraction or Smart Seek failure. No subtitle download here."""
         cfg = self._config
@@ -125,7 +125,8 @@ class OwnerTorrServerEmbeddedEnglishReader:
         url = ("http://127.0.0.1:" + str(cfg.localhost_port) + "/ffp/"
                + media.torrent_hash + "/" + str(media.file_index))
         try:
-            return _embedded_track_state(self._probe(url, 3.0), english=True)
+            return _embedded_track_state(self._probe(url, 3.0), english=True,
+                                         multilingual=multilingual)
         except Exception:
             return "UNKNOWN"
 
