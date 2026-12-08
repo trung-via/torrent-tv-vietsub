@@ -1,9 +1,9 @@
 {
   "schema": "TTV-LAPTOP-HOSTOPS-OPERATION-V1",
-  "operation": "agy-r1b-fixture",
-  "category": "diagnostics",
+  "operation": "owner-g1-rca-install",
+  "category": "owner-maintenance",
   "risk": "ROUTINE",
-  "script_path": "hostops/laptop-ops/operations/agy-r1b-fixture.ps1",
-  "script_sha256": "1c9a78f17ce5697f599acf87262b78c5a5879e96f8d39a1977318e6da13722f7",
+  "script_path": "hostops/laptop-ops/operations/owner-g1-rca-install.ps1",
+  "script_sha256": "5acf8f94b399a61055942a79af75f13c1b58c0c9c828eb2a8762f46dcc3a8cac",
   "arguments": []
 }
