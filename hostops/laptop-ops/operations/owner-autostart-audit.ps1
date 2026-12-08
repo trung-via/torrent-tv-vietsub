@@ -96,7 +96,7 @@ try{
  if($log.IsEnabled){
   $since=[datetime]::Now.AddMinutes(-45)
   $ev=@(Get-WinEvent -FilterHashtable @{LogName='Microsoft-Windows-TaskScheduler/Operational';StartTime=$since;Id=100,101,102,103,107,110,129,200,201,202,203} -MaxEvents 300 -ErrorAction SilentlyContinue)
-  $out.ts_events=@(foreach($e in $ev){
+  $records=@(foreach($e in $ev){
    $xml=[xml]$e.ToXml()
    $fields=@($xml.Event.EventData.Data)
    if(@($fields|Where-Object{$_.'#text' -ceq '\TorrentTV-Vietsub-TorrServer'}).Count -eq 0){continue}
@@ -104,7 +104,8 @@ try{
    $code=-1
    if($result.Count -eq 1){try{$code=[long]$result[0].'#text'}catch{}}
    @{id=[int]$e.Id;code=$code;time=[DateTimeOffset]::new($e.TimeCreated).ToUnixTimeSeconds()}
-  }|Select-Object -First 10)
+  })
+  $out.ts_events=@($records|Select-Object -First 10)
  }
 }catch{}
 try{
