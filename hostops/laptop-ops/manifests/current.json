@@ -1,9 +1,9 @@
 {
   "schema": "TTV-LAPTOP-HOSTOPS-OPERATION-V1",
-  "operation": "owner-autostart-audit",
-  "category": "diagnostics",
+  "operation": "owner-autostart-apply",
+  "category": "owner-maintenance",
   "risk": "ROUTINE",
-  "script_path": "hostops/laptop-ops/operations/owner-autostart-audit.ps1",
-  "script_sha256": "0199f076dabb983704ebde3455b8f623a1dc01f7882b8c6565c5943bb8469b17",
+  "script_path": "hostops/laptop-ops/operations/owner-autostart-apply.ps1",
+  "script_sha256": "641a968f3ffdd4b26f582dfb5575bc608c50b4ed538e57c96fe2d3205cd27a5b",
   "arguments": []
 }
