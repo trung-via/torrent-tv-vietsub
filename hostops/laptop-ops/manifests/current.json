@@ -4,6 +4,6 @@
   "category": "diagnostics",
   "risk": "ROUTINE",
   "script_path": "hostops/laptop-ops/operations/owner-autostart-audit.ps1",
-  "script_sha256": "2cd5bf56e198f190e039c4a7782a446feb4675bc17b22931849e740c08ddb8a9",
+  "script_sha256": "0199f076dabb983704ebde3455b8f623a1dc01f7882b8c6565c5943bb8469b17",
   "arguments": []
 }
