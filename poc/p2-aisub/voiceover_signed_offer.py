@@ -15,7 +15,8 @@ import re
 from typing import Callable
 
 from voiceover_audio_store import AudioReceipt
-from voiceover_revision import TranslationRevision, plan_voiceover
+from progressive_handoff import SubtitleRevision
+from voiceover_revision import NarrationCue, TranslationRevision, plan_voiceover
 
 _MEDIA = re.compile(r"media\.[0-9a-f]{64}\Z")
 _SHA = re.compile(r"[0-9a-f]{64}\Z")
@@ -86,17 +87,16 @@ def _sign(offer: SignedVoiceoverOffer, secret: bytes) -> str:
                     hashlib.sha256).hexdigest()
 
 
-def sign_voiceover_offer(
+def _sign_planned_offer(
     *, revision: TranslationRevision, receipt: AudioReceipt,
     voice_id: str, session_id: str, pairing_secret: bytes,
-    delivery_media_key: str | None = None,
+    delivery_media_key: str | None, cue: NarrationCue | None,
 ) -> SignedVoiceoverOffer:
     """The source is a real committed subtitle revision and matching WAV."""
     if not isinstance(receipt, AudioReceipt):
         raise ValueError("P4_VOICE_COMMITTED_RECEIPT_REQUIRED")
-    plan = plan_voiceover(revision, voice_id=voice_id)
-    cue = next((c for c in plan.new_cues if c.tts_key == receipt.tts_key), None)
-    if (cue is None or receipt.start_ms != cue.start_ms
+    if (cue is None or receipt.tts_key != cue.tts_key
+            or receipt.start_ms != cue.start_ms
             or receipt.end_ms != cue.end_ms
             or receipt.sample_rate != 48_000):
         raise ValueError("P4_VOICE_CUE_OR_SOURCE_MISMATCH")
@@ -113,6 +113,48 @@ def sign_voiceover_offer(
     _validate(unsigned, pairing_secret)
     return replace(unsigned, signature=_sign(unsigned, pairing_secret))
 
+
+def sign_voiceover_offers(
+    *, entries: tuple[tuple[TranslationRevision, AudioReceipt], ...],
+    voice_id: str, session_id: str, pairing_secret: bytes,
+    delivery_media_key: str | None = None,
+) -> tuple[SignedVoiceoverOffer, ...]:
+    """One manifest page: plan once per exact immutable revision, sign each cue.
+
+    This dictionary lives only for this call. Mutable protocol fixtures are
+    independently planned; no cross-request cache or trust in a supplied plan.
+    """
+    plans = {}
+    offers = []
+    for revision, receipt in entries:
+        if not isinstance(receipt, AudioReceipt):
+            raise ValueError("P4_VOICE_COMMITTED_RECEIPT_REQUIRED")
+        if type(revision) is SubtitleRevision:
+            key = id(revision)
+            if key not in plans:
+                plan = plan_voiceover(revision, voice_id=voice_id)
+                plans[key] = {cue.tts_key: cue for cue in plan.new_cues}
+            cue = plans[key].get(receipt.tts_key)
+        else:
+            plan = plan_voiceover(revision, voice_id=voice_id)
+            cue = next((c for c in plan.new_cues if c.tts_key == receipt.tts_key), None)
+        offers.append(_sign_planned_offer(
+            revision=revision, receipt=receipt, voice_id=voice_id,
+            session_id=session_id, pairing_secret=pairing_secret,
+            delivery_media_key=delivery_media_key, cue=cue))
+    return tuple(offers)
+
+
+def sign_voiceover_offer(
+    *, revision: TranslationRevision, receipt: AudioReceipt,
+    voice_id: str, session_id: str, pairing_secret: bytes,
+    delivery_media_key: str | None = None,
+) -> SignedVoiceoverOffer:
+    """Single-cue callers use the same validated signing path."""
+    return sign_voiceover_offers(
+        entries=((revision, receipt),), voice_id=voice_id,
+        session_id=session_id, pairing_secret=pairing_secret,
+        delivery_media_key=delivery_media_key)[0]
 
 class PairedVoiceoverReceiver:
     """Pure proof that a TV receiver can reject stale/off/other-film offers."""

@@ -392,10 +392,10 @@ class PairedActivation:
             self.__last_used[session_id] = now
         return True
 
-    def sign_voiceover(self, feed: SessionRevisionFeed, revision: object,
-                       receipt: object, voice_id: str) -> object:
-        """Sign a verified cue for this controller's original active P4 key."""
-        from voiceover_signed_offer import sign_voiceover_offer
+    def sign_voiceovers(self, feed: SessionRevisionFeed, entries: tuple,
+                        voice_id: str) -> tuple:
+        """Sign one page for the original active P4 session and exact source."""
+        from voiceover_signed_offer import sign_voiceover_offers
         if not isinstance(feed, SessionRevisionFeed):
             raise ValueError("P4_VOICE_SESSION_NOT_PAIRED")
         with self.__lock:
@@ -403,12 +403,22 @@ class PairedActivation:
                 raise ValueError("P4_VOICE_SESSION_NOT_PAIRED")
             key = derive_session_secret(
                 self.__key, feed.session_id, feed.media_key, feed.source_sha256)
-        if getattr(revision, "source_sha256", None) != feed.source_sha256:
+        if any(getattr(revision, "source_sha256", None) != feed.source_sha256
+               for revision, _receipt in entries):
             raise ValueError("P4_VOICE_DELIVERY_SOURCE_MISMATCH")
-        return sign_voiceover_offer(
-            revision=revision, receipt=receipt, voice_id=voice_id,
+        offers = sign_voiceover_offers(
+            entries=entries, voice_id=voice_id,
             session_id=feed.session_id, pairing_secret=key,
             delivery_media_key=feed.media_key)
+        # A page is all-or-nothing, including session recycling while signing.
+        with self.__lock:
+            if self.__feeds.get(feed.session_id) is not feed:
+                raise ValueError("P4_VOICE_SESSION_NOT_PAIRED")
+        return offers
+
+    def sign_voiceover(self, feed: SessionRevisionFeed, revision: object,
+                       receipt: object, voice_id: str) -> object:
+        return self.sign_voiceovers(feed, ((revision, receipt),), voice_id)[0]
 
     def feed_for(self, session_id: str) -> SessionRevisionFeed | None:
         with self.__lock:return self.__feeds.get(session_id)
@@ -567,7 +577,7 @@ def make_paired_handler(
             try:
                 if is_manifest:
                     payload = voiceover_lane.manifest(
-                        feed, signer=controller.sign_voiceover, after_cue=after_cue,
+                        feed, signer=controller.sign_voiceovers, after_cue=after_cue,
                         at_ms=at_ms, voice_id=voice_id)
                     has_offers = bool(json.loads(payload)["offers"])
                     if not has_offers:

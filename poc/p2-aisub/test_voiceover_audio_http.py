@@ -113,6 +113,53 @@ class PairedAudioLaneTests(unittest.TestCase):
                 self.lane.on_audio_ready(rev,self.cue,self.receipt)
             self.assertEqual(planner.call_count,1)
 
+    def test_manifest_plans_exact_immutable_revision_once_per_page(self):
+        from progressive_handoff import SubtitleRevision
+        from voiceover_signed_offer import sign_voiceover_offer
+        from unittest.mock import patch
+        rows = tuple(Cue(i, i*2000, i*2000+1000, f"Thử {i}.")
+                     for i in range(1, 34))
+        payload = render(rows, "srt")
+        rev = SubtitleRevision(2, self.source_sha, MEDIA, "srt", len(rows),
+            len(rows), rows[-1].end_ms, hashlib.sha256(payload).hexdigest(), payload)
+        lane = VoiceoverAudioLane(store=self.store)
+        receipts = []
+        for cue in plan_voiceover(rev, voice_id=DEFAULT_VOICE_CACHE_ID).new_cues:
+            receipt, _ = self.store.synthesize(cue, [[0.0]*480])
+            lane.on_audio_ready(rev, cue, receipt)
+            receipts.append(receipt)
+        expected = [vars(sign_voiceover_offer(revision=rev, receipt=r,
+            voice_id=DEFAULT_VOICE_CACHE_ID, session_id=self.sid,
+            pairing_secret=self.secret)) for r in receipts[:32]]
+        with patch("voiceover_signed_offer.plan_voiceover", wraps=plan_voiceover) as planner:
+            code, _, data = self._get("/p4/voice/" + self.sid,
+                self._auth("manifest:0", "1"*32), lane=lane)
+            self.assertEqual(code, 200)
+            self.assertEqual(json.loads(data)["offers"], expected)
+            self.assertTrue(json.loads(data)["more"])
+            self.assertEqual(planner.call_count, 1)
+            code, _, data = self._get("/p4/voice/" + self.sid,
+                {**self._auth("manifest:32", "2"*32), "X-P4-After-Cue": "32"}, lane=lane)
+            self.assertEqual(code, 200)
+            self.assertEqual([x["cue_number"] for x in json.loads(data)["offers"]], [33])
+            self.assertEqual(planner.call_count, 2)
+
+    def test_audio_get_reads_and_validates_one_wav_snapshot(self):
+        from unittest.mock import patch
+        original = Path.open
+        reads = []
+        wav = self.store.root / self.receipt.filename
+        def counted(path, *args, **kwargs):
+            if path == wav:
+                reads.append(path)
+            return original(path, *args, **kwargs)
+        with patch.object(Path, "open", counted):
+            code, _, payload = self._get("/p4/audio/" + self.sid + "/" + self.cue.tts_key,
+                self._auth("audio:" + self.cue.tts_key, "1"*32))
+        self.assertEqual(code, 200)
+        self.assertEqual(hashlib.sha256(payload).hexdigest(), self.receipt.wav_sha256)
+        self.assertEqual(len(reads), 1)
+
     def test_voice_choice_is_signed_and_cache_isolated(self):
         lane = VoiceoverAudioLane(store=self.store, voice_ids=(DEFAULT_VOICE_CACHE_ID, HA_MY_VOICE_ID))
         lane.on_audio_ready(self.revision, self.cue, self.receipt)
