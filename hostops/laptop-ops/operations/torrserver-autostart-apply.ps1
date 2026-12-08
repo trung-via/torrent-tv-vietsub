@@ -1,4 +1,4 @@
-# Human-approved boot task. Reuse exact verified MatriX.152 binary and data.
+# Verify the Human-registered boot task; start once if exact and idle. Never register or change a task.
 # Source evidence: HostOps 46995864317 / 4d8b03155960118bddbe49dfb3494894fbeef33c.
 Set-StrictMode -Version Latest
 $ErrorActionPreference='Stop'
@@ -23,45 +23,23 @@ try{
  $o.data_present=1
  if((Get-FileHash -LiteralPath $exe -Algorithm SHA256).Hash.ToLowerInvariant() -cne $hash){throw 'TS_BINARY_DRIFT'}
  $o.hash_match=1
+ $o.phase='TASK_READBACK'
  $tasks=@(Get-ScheduledTask -ErrorAction Stop|Where-Object{$_.TaskName -match '(?i)torrserver'})
  $services=@(Get-CimInstance Win32_Service|Where-Object{$_.PathName -match '(?i)TorrServer-windows-amd64\.exe'})
- if($tasks.Count -ne 0 -or $services.Count -ne 0){throw 'TS_EXISTING_AUTOSTART_RECONCILE'}
- if(@(Get-Process -Name 'TorrServer*' -ErrorAction SilentlyContinue).Count -ne 0 -or @(Get-NetTCPConnection -LocalPort 8090 -State Listen -ErrorAction SilentlyContinue).Count -ne 0){throw 'TS_ACTIVE_RECONCILE'}
+ if($tasks.Count -ne 1 -or $tasks[0].TaskName -cne $name -or $tasks[0].TaskPath -cne '\' -or $services.Count -ne 0){throw 'TS_TASK_IDENTITY_HOLD'}
+ $t=$tasks[0]
+ $sid=[Security.Principal.WindowsIdentity]::GetCurrent().User.Value
+ $uid=[string]$t.Principal.UserId
+ if($uid -notmatch '^S-\d-'){$uid=([Security.Principal.NTAccount]::new($uid).Translate([Security.Principal.SecurityIdentifier])).Value}
+ if($uid -cne $sid -or @($t.Actions).Count -ne 1 -or @($t.Triggers).Count -ne 1 -or -not $t.Settings.Enabled){throw 'TS_TASK_IDENTITY_HOLD'}
+ $pwsh=(Get-Command pwsh.exe -ErrorAction Stop).Source
+ $action=New-ScheduledTaskAction -Execute $pwsh -Argument ('-NoProfile -NonInteractive -WindowStyle Hidden -File "'+$launcher+'"') -WorkingDirectory $root
+ if([string]$t.Actions[0].Execute -ine $pwsh -or !(Test-Path -LiteralPath $launcher -PathType Leaf)){throw 'TS_LAUNCHER_DRIFT'}
+ $raw=[IO.File]::ReadAllText($launcher).Replace("`r`n","`n")
+ $lh=[Convert]::ToHexString([Security.Cryptography.SHA256]::HashData([Text.Encoding]::UTF8.GetBytes($raw))).ToLowerInvariant()
+ if($lh -cne 'cce6a45020ab264a5c56c32d1b30aa5ac979e0a746559ae8cf883f238821241e'){throw 'TS_LAUNCHER_DRIFT'}
  $ips=@(LanIPs)
  if($ips.Count -ne 1){throw 'TS_LAN_UNRESOLVED'}
- $sid=[Security.Principal.WindowsIdentity]::GetCurrent().User.Value
- $pwsh=(Get-Command pwsh.exe -ErrorAction Stop).Source
- $content=@'
-# Single foreground task action, not a resident supervisor.
-Set-StrictMode -Version Latest
-$ErrorActionPreference='Stop'
-$root='C:\TOOL\TorrServer'
-$exe=Join-Path $root 'TorrServer-windows-amd64.exe'
-$data=Join-Path $root 'data'
-if(!(Test-Path -LiteralPath $data -PathType Container)){exit 2}
-if((Get-FileHash -LiteralPath $exe -Algorithm SHA256).Hash.ToLowerInvariant() -cne 'aaedd084184a25356f2c2b8aaaff411a3106f63919c8ff3203dd4b52a12b3d74'){exit 2}
-if(@(Get-Process -Name 'TorrServer*' -ErrorAction SilentlyContinue).Count -gt 0 -or @(Get-NetTCPConnection -LocalPort 8090 -State Listen -ErrorAction SilentlyContinue).Count -gt 0){exit 0}
-$ips=@(Get-NetIPConfiguration -ErrorAction Stop|Where-Object{$null -ne $_.IPv4DefaultGateway -and $null -ne $_.NetAdapter -and $_.NetAdapter.Status -eq 'Up'}|ForEach-Object{if($null -ne $_.IPv4Address){$_.IPv4Address.IPAddress}}|Where-Object{$_ -match '^(10\.|192\.168\.|172\.(1[6-9]|2[0-9]|3[01])\.)'}|Select-Object -Unique)
-if($ips.Count -ne 1){exit 3}
-Set-Location -LiteralPath $root
-& $exe --ip 127.0.0.1 --ip $ips[0] --port 8090 --path $data
-exit $LASTEXITCODE
-'@
- $o.phase='LAUNCHER'
- if(Test-Path -LiteralPath $launcher){
-  if([IO.File]::ReadAllText($launcher) -cne $content){throw 'TS_LAUNCHER_DRIFT'}
- }else{[IO.File]::WriteAllText($launcher,$content,[Text.UTF8Encoding]::new($false))}
- $o.phase='REGISTER'
- $action=New-ScheduledTaskAction -Execute $pwsh -Argument ('-NoLogo -NoProfile -NonInteractive -WindowStyle Hidden -File "'+$launcher+'"') -WorkingDirectory $root
- $trigger=New-ScheduledTaskTrigger -AtStartup
- $trigger.Delay='PT30S'
- # Preserve user identity; do not use SYSTEM or request/store a password.
- $principal=New-ScheduledTaskPrincipal -UserId $sid -LogonType S4U -RunLevel Limited
- $settings=New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -StartWhenAvailable -MultipleInstances IgnoreNew -RestartCount 3 -RestartInterval (New-TimeSpan -Minutes 1) -ExecutionTimeLimit ([TimeSpan]::Zero)
- $null=Register-ScheduledTask -TaskName $name -TaskPath '\' -Action $action -Trigger $trigger -Principal $principal -Settings $settings -Description 'Torrent TV: existing TorrServer MatriX.152, local data, boot startup'
- $o.task_created=1
- $o.phase='READBACK'
- $t=Get-ScheduledTask -TaskName $name -TaskPath '\'
  $o.boot=@($t.Triggers|Where-Object{$_.Enabled -and $_.CimClass.CimClassName -eq 'MSFT_TaskBootTrigger'}).Count
  $o.noninteractive=[int]([string]$t.Principal.LogonType -eq 'S4U')
  $o.limited=[int]([string]$t.Principal.RunLevel -eq 'Limited')
@@ -69,12 +47,15 @@ exit $LASTEXITCODE
  $o.ignore_new=[int]([string]$t.Settings.MultipleInstances -eq 'IgnoreNew')
  $o.unlimited=[int]([string]$t.Settings.ExecutionTimeLimit -in @('PT0S','PT0H'))
  $o.hidden=[int]([string]$t.Actions[0].Arguments -match '(?i)-WindowStyle Hidden')
- if($o.boot -ne 1 -or $o.noninteractive -ne 1 -or $o.limited -ne 1 -or $o.restart -ne 3 -or $o.ignore_new -ne 1 -or $o.unlimited -ne 1 -or $o.hidden -ne 1 -or [string]$t.Actions[0].Arguments -cne [string]$action.Arguments -or [string]$t.Actions[0].WorkingDirectory -cne $root){throw 'TS_READBACK_MISMATCH'}
+ if($o.boot -ne 1 -or $o.noninteractive -ne 1 -or $o.limited -ne 1 -or $o.restart -ne 3 -or $o.ignore_new -ne 1 -or $o.unlimited -ne 1 -or $o.hidden -ne 1 -or [string]$t.Triggers[0].Delay -cne 'PT30S' -or $t.Settings.DisallowStartIfOnBatteries -or $t.Settings.StopIfGoingOnBatteries -or [string]$t.Actions[0].Arguments -cne [string]$action.Arguments -or [string]$t.Actions[0].WorkingDirectory -cne $root){throw 'TS_READBACK_MISMATCH'}
  $o.result='CONFIGURED'
  $o.phase='START'
  # One ordinary task start, no Owner or AGY start.
- if(@(Get-Process -Name 'TorrServer*' -ErrorAction SilentlyContinue).Count -ne 0 -or @(Get-NetTCPConnection -LocalPort 8090 -State Listen -ErrorAction SilentlyContinue).Count -ne 0){throw 'TS_ACTIVE_RECONCILE'}
- Start-ScheduledTask -TaskName $name -TaskPath '\'
+ $running=@(Get-Process -Name 'TorrServer*' -ErrorAction SilentlyContinue)
+ $listeners=@(Get-NetTCPConnection -LocalPort 8090 -State Listen -ErrorAction SilentlyContinue)
+ if($running.Count -eq 0 -and $listeners.Count -eq 0 -and [string]$t.State -ceq 'Ready'){
+    Start-ScheduledTask -TaskName $name -TaskPath '\'
+ }elseif([string]$t.State -ne 'Running'){throw 'TS_ACTIVE_RECONCILE'}
  $o.phase='VERIFY'
  $until=[DateTime]::UtcNow.AddSeconds(25)
  do{
