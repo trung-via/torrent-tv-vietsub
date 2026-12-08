@@ -1755,6 +1755,15 @@ for ($i=0; $i -lt $waitSeconds; $i++) {
             if($v.$key -isnot [ValueType] -or [long]$v.$key -lt 0 -or [long]$v.$key -gt 65535){throw 'AUTOSTART_COUNT_INVALID'}
             Write-Output ('AUTOSTART_'+$key.ToUpperInvariant()+'='+[long]$v.$key)
         }
+        foreach($key in @('ts_last_result','owner_last_result','ts_last_run','owner_last_run','ts_scheduler_log','ts_echo','ts_lan_echo','ts_library','ts_native_pid')){
+            if($v.$key -isnot [ValueType] -or [long]$v.$key -lt -1 -or [long]$v.$key -gt 4294967295L){throw 'AUTOSTART_RESULT_INVALID'}
+            Write-Output ('AUTOSTART_'+$key.ToUpperInvariant()+'='+[long]$v.$key)
+        }
+        foreach($e in @($v.ts_events)){
+            if($null -eq $e){continue}
+            if([int]$e.id -notin @(100,101,102,103,107,110,129,200,201,202,203) -or [long]$e.code -lt -2147483648L -or [long]$e.code -gt 4294967295L -or [long]$e.time -lt 0){throw 'AUTOSTART_EVENT_INVALID'}
+            Write-Output ('AUTOSTART_TS_EVENT='+[int]$e.id+' CODE='+[long]$e.code+' TIME='+[long]$e.time)
+        }
         foreach($kind in @('owner','ts')){
             if($v.($kind+'_count') -ne 1){continue}
             $f=$v.$kind
