@@ -455,7 +455,7 @@ class V13EvidenceTests(unittest.TestCase):
                     embedded_resume_only=resume)
             with mock.patch.object(reader, "extract_warm", side_effect=step), \
                  mock.patch("agy_v13_native_producer.retained_native_no_source",
-                            side_effect=lambda *_: bool(calls)):
+                            side_effect=lambda *_, multilingual=False: bool(calls)):
                 first = select()
                 self.assertEqual(first.status, "REVIEW_REQUIRED")
                 self.assertEqual(first.embedded_state, "INDEX_TRANSLATED")

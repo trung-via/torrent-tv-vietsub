@@ -71,18 +71,26 @@ def filter_gate(outputs,artifacts):
                    "chi":"zh","tha":"th","ara":"ar","por":"pt","ita":"it",
                    "vie":"vi","vn":"vi","nld":"nl","dut":"nl","pol":"pl",
                    "tur":"tr","ind":"id","hin":"hi","ukr":"uk","ces":"cs",
-                   "cze":"cs","swe":"sv","zh-hans":"zh-Hans","zh-hant":"zh-Hant"}
+                   "cze":"cs","swe":"sv","zh-hans":"zh-Hans","zh-hant":"zh-Hant",
+                   "zh-cn":"zh-Hans","zh-sg":"zh-Hans","zhs":"zh-Hans","chs":"zh-Hans",
+                   "zh-tw":"zh-Hant","zh-hk":"zh-Hant","zht":"zh-Hant","cht":"zh-Hant",
+                   "pob":"pt-BR","pb":"pt-BR","pt-br":"pt-BR"}
         tag = names.get(tag, aliases.get(tag, tag))
         if re.fullmatch(r"[a-z]{2,3}(?:-[A-Za-z0-9]{2,8}){0,3}", tag):
             return tag
         return None
+
+    def compatible_languages(langs):
+        # A generic label (Chinese/Portuguese) and a matching explicit script
+        # or locale are consistent. Conflicting distinct specifics stay held.
+        return {tag for tag in langs if not any(other.startswith(tag+"-") for other in langs)}
 
     def observed_languages(d, href):
         # Only candidate-bound observations, never AGY's terminal summary.
         langs = {language_tag(d.get(k)) for k in ("lang","language","language_code","languageCode")} - {None}
         u = url(href)
         if u and re.search(r"/subtitles/\d+/", u.path):
-            tail = re.search(r"-(?:([a-z]{2,3})(?:-(hans|hant))?)/?$", u.path, re.I)
+            tail = re.search(r"-(?:([a-z]{2,3})(?:-(hans|hant|cn|tw|hk|sg|br))?)/?$", u.path, re.I)
             if tail:
                 slug = language_tag("-".join(x for x in tail.groups() if x))
                 # A bare film-title suffix is not a language observation;
@@ -90,7 +98,7 @@ def filter_gate(outputs,artifacts):
                 # or for the legacy EN detail title below.
                 if slug and langs:
                     langs.add(slug)
-        return langs
+        return compatible_languages(langs)
     def english_detail(d):
         # First-party selected detail title + language-specific slug, not
         # a model's final claim. Only used with an English-filtered row.
@@ -238,6 +246,7 @@ def filter_gate(outputs,artifacts):
         labels={label for e,label,en in rows}
         observed = set().union(*(langs for e,langs in row_languages.get(chosen,[]) if e<event),
                                *(langs for (cid,e),langs in detail_languages.items() if cid==chosen and e<event))
+        observed = compatible_languages(observed)
         from translator_gateway import valid_source_language
         if (len(labels)<=1 and len(observed)==1
                 and not any(e<event for e in detail_conflicts.get(chosen,[]))):

@@ -411,6 +411,44 @@ class NativeProducerTests(unittest.TestCase):
                 self.assertFalse(native.retained_native_no_source(root,replace(MEDIA,file_index=3)))
                 self.assertEqual(proof.call_count,1)
 
+    def test_legacy_en_no_source_archived_once_for_new_multilingual_request(self):
+        import agy_v13_native_producer as native
+        with TemporaryDirectory() as temp:
+            root = Path(temp)
+            run = native._job(root, MEDIA)
+            run.mkdir(parents=True)
+            native._write(run/"terminal.json", {"status":"NO_SOURCE",
+                "error_type":"NativeTerminalNoSource","reason":"AGY_EN_NATIVE_NO_SOURCE"})
+            native._write(run/"provider.started.json", {"started":1})
+            native._write(run/"no-source-observation.json",{
+                "schema":"TTV-NATIVE-NO-SOURCE-V1",
+                "basis":"CLI_TERMINAL_AND_STABLE_BROWSER_HISTORY_DIRECTORY",
+                "before":{"synthetic":True},"after":[{"synthetic":True},{"synthetic":True}],
+                "quiet_seconds":2})
+            (run/"agy-stdout.jsonl").write_text("synthetic legacy result",encoding="utf-8")
+            execute = mock.Mock(return_value=proof())
+            producer = NativeBrowserProducer(profile=root, probe=lambda _: (7200,24), execute=execute)
+            with mock.patch.object(native,"_terminal_no_source",return_value=True):
+                self.assertFalse(native.retained_native_no_source(root,MEDIA,multilingual=True))
+                self.assertTrue(native.retained_native_no_source(root,MEDIA))
+                # An outstanding browser claim must remain untouched.
+                pending = run.parent/"browser.pending"
+                pending.write_text(run.name,encoding="utf-8")
+                with self.assertRaises(AgyEnglishUnavailable):
+                    producer(BrowserRequest(MEDIA),root)
+                execute.assert_not_called()
+                self.assertEqual(pending.read_text("utf-8"),run.name)
+                # Fixture simulates independently reconciled idle state.
+                pending.unlink()
+                first = make_v13_acquirer(producer)(MEDIA,root)
+                self.assertEqual(make_v13_acquirer(producer)(MEDIA,root),first)
+                execute.assert_called_once()
+                archived = list(run.parent.glob(run.name+".en-no-source-*"))
+                self.assertEqual(len(archived),1)
+                self.assertEqual((archived[0]/"agy-stdout.jsonl").read_text("utf-8"),"synthetic legacy result")
+                self.assertEqual(native._json(run/"search_scope.json"),{"scope":"all_languages"})
+                self.assertFalse(pending.exists())
+
     def test_no_source_requires_terminal_and_passive_observed_tools(self):
         passive = {"step_update": {"tool_name": "call_mcp_tool", "tool_info": {
             "parameters": {"ToolName": "list_pages"}, "output": "0: page"}}}
