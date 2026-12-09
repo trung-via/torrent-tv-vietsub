@@ -16,7 +16,10 @@ from dataclasses import dataclass
 import hashlib
 from pathlib import Path
 import re
-from typing import Callable
+from typing import Callable, TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from p3_redmi_current_state import PlaybackObservation
 
 from local_en_direct import LocalMediaSelection, _inside_private_root, _exact_en_sidecar
 
@@ -52,6 +55,7 @@ class CurrentPlaying:
     # None is the original V1 fallback for older OMP versions.
     native_p4_media_key: str | None = None
     source_mode: str = "auto"
+    playback: PlaybackObservation | None = None
 
 
 @dataclass(frozen=True)
