@@ -1355,6 +1355,29 @@ for ($i=0; $i -lt $waitSeconds; $i++) {
             Write-Output ('G1_POSTINSTALL_'+$key.ToUpperInvariant()+'='+$value)
         }
     }
+    if ($receipt.operation -ceq 'owner-avd15-native-timing') {
+        $f=Join-Path $outbox ('avd15-native-timing-'+$nonce+'.json')
+        $v=Get-Content -LiteralPath $f -Raw|ConvertFrom-Json
+        if($v.schema -cne 'TTV-AVD15-NATIVE-TIMING-V1' -or $v.nonce -cne $nonce){throw 'AVD15_TIMING_RECEIPT_INVALID'}
+        if([string]$v.data.health -cnotmatch '^[A-Z0-9_]{1,100}$'){throw 'AVD15_TIMING_HEALTH'}
+        Write-Output ('AVD15_TIMING_HEALTH='+$v.data.health)
+        Write-Output ('AVD15_TIMING_MODULES='+[int]$v.data.modules)
+        foreach($film in $v.data.films){
+            if($film.film -cnotin @('CUNK','SHERLOCK')){throw 'AVD15_TIMING_FILM'}
+            foreach($key in @('scope','event','mode','source','language','model','reason')){
+                if([string]$film.$key -cnotmatch '^[A-Z0-9_]{1,100}$'){throw 'AVD15_TIMING_VALUE'}
+            }
+            foreach($key in @('candidates','age_ms','source_cues','vi','index_points','first_capture_ms','first_commit_ms','final_commit_ms','p4_exact','voice_commits','first_voice_ms','active')){
+                if($film.$key -isnot [ValueType]){throw 'AVD15_TIMING_NUMBER'}
+            }
+            foreach($lane in @('steps','snapshots','segments','provider')){
+                foreach($row in $film.$lane){
+                    foreach($cell in $row){if($cell -isnot [ValueType] -and [string]$cell -cnotmatch '^[A-Z0-9_]{1,100}$'){throw 'AVD15_TIMING_ROW'}}
+                }
+            }
+            Write-Output ('AVD15_TIMING_FILM='+($film|ConvertTo-Json -Depth 10 -Compress))
+        }
+    }
     if ($receipt.operation -ceq 'owner-avd15-preflight') {
         $f=Join-Path $outbox ('avd15-preflight-'+$nonce+'.json')
         $v=Get-Content -LiteralPath $f -Raw|ConvertFrom-Json

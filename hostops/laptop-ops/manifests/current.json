@@ -1,9 +1,9 @@
 {
   "schema": "TTV-LAPTOP-HOSTOPS-OPERATION-V1",
-  "operation": "owner-avd15-preflight",
+  "operation": "owner-avd15-native-timing",
   "category": "diagnostics",
   "risk": "ROUTINE",
-  "script_path": "hostops/laptop-ops/operations/owner-avd15-preflight.ps1",
-  "script_sha256": "525f39c327f371d0a008ea7c795c26f5d28e0f0dca49a674483af5d2f10123e9",
+  "script_path": "hostops/laptop-ops/operations/owner-avd15-native-timing.ps1",
+  "script_sha256": "92137d6faf1f1309a44a2434e7529390577dd0ddf1e4601c0167542087f4c470",
   "arguments": []
 }
