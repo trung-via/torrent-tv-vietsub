@@ -8,7 +8,7 @@ $py=@'
 import ast,hashlib,json,os,pathlib,re,sys,time
 from urllib.request import Request,build_opener,ProxyHandler,HTTPRedirectHandler
 root=pathlib.Path(os.environ["LOCALAPPDATA"])/"TorrentTVVietsub"/"OwnerBridge"
-out=dict(health="UNVERIFIED",modules=0,event="NONE",mode="NONE",age=-1,claim=0,reason="NONE",capture="NONE",trace="NONE",source_cues=-1,vi_cues=-1,ffp="NOT_RUN",en_text=0,other_text=0,unknown_text=0,bitmap=0,ass=0,vi_text=0,container="UNKNOWN",p4_200=0,lang="UNKNOWN",bitmap_codec="NONE",bitmap_lang="UNKNOWN",tesseract="MISSING",ffmpeg="MISSING",pyav="MISSING")
+out=dict(health="UNVERIFIED",modules=0,event="NONE",mode="NONE",age=-1,claim=0,reason="NONE",capture="NONE",trace="NONE",source_cues=-1,vi_cues=-1,ffp="NOT_RUN",en_text=0,other_text=0,unknown_text=0,bitmap=0,ass=0,vi_text=0,container="UNKNOWN",p4_200=0,lang="UNKNOWN",bitmap_codec="NONE",bitmap_lang="UNKNOWN",tesseract="MISSING",ffmpeg="MISSING",pyav="MISSING",sample="NOT_RUN",sample_ms=-1,sample_bytes=0,sample_cues=0,sample_first_ms=-1,sample_last_ms=-1,decode_ms=-1)
 def read(p,cap=8192):
     if p.is_symlink() or not p.is_file() or not 0<p.stat().st_size<=cap:raise ValueError("READ")
     return json.loads(p.read_bytes())
@@ -78,11 +78,13 @@ def main():
             b=f.read(65537)
         if len(b)>65536:raise ValueError("SIZE")
         streams=json.loads(b)["streams"];out["ffp"]="OK"
+        pgs=[]
         for tr in streams:
             if tr.get("codec_type")!="subtitle":continue
             codec=tr.get("codec_name");tag=str(tr.get("tags",{}).get("language","und")).lower().split("-")[0]
             if codec in ("hdmv_pgs_subtitle","dvd_subtitle","dvb_subtitle","xsub"):
                 out["bitmap"]+=1
+                if codec=="hdmv_pgs_subtitle" and tag=="jpn" and type(tr.get("index")) is int:pgs.append(tr["index"])
                 out["bitmap_codec"]=codec.upper() if out["bitmap"]==1 else "MULTIPLE"
                 out["bitmap_lang"]=tag.upper() if re.fullmatch("[a-z]{2,3}",tag) else "UNKNOWN"
                 continue
@@ -91,6 +93,49 @@ def main():
             key="en_text" if tag in ("en","eng","english") else "vi_text" if tag in ("vi","vie","vn") else "unknown_text" if tag in ("","und","mul") else "other_text"
             out[key]+=1
             if key=="other_text" and re.fullmatch("[a-z]{2,3}",tag):out["lang"]=tag.upper()
+        # Read only a bounded subtitle prefix of the exact blocked selected file.
+        # No OCR/provider or translation job. Real FFmpeg decode; synthetic
+        # callback returns placeholder text only to exercise timestamp mapping.
+        if out["event"]!="BLOCKED" or out["mode"]!="EMBEDDED" or out["reason"]!="SMART_SEEK_EN_TEXT_TRACK_NOT_FOUND" or out["bitmap"]!=1 or len(pgs)!=1 or not 0<=pgs[0]<128:
+            return
+        import subprocess,tempfile,types
+        name="ttv_bitmap_ocr_probe"
+        m=types.ModuleType(name)
+        sys.modules[name]=m
+        exec(compile("\"\"\"Bounded PGS -> timed text acquisition prototype (no provider/TV effects).\n\nUse FFmpeg's PGS decoder, not video frames. SUP timestamps are 90 kHz.\nThe prefix contains only closed displays; it is never a full-film claim.\n\"\"\"\nfrom dataclasses import dataclass\nfrom pathlib import Path\nimport re\nimport subprocess\nimport tempfile\n\nMAX_SUP = 32 * 1024 * 1024\nMAX_CUES = 8\nMAX_WIDTH = 4096\nMAX_HEIGHT = 2160\n\n\nclass BitmapOCRUnavailable(ValueError):\n    pass\n\n\ndef fail(code):\n    raise BitmapOCRUnavailable(\"BITMAP_OCR_\" + code)\n\n\n@dataclass(frozen=True)\nclass BitmapCue:\n    start_ms: int\n    end_ms: int\n    text: str\n\n\ndef closed_prefix(raw, *, max_cues=MAX_CUES):\n    \"\"\"Return SUP through a complete END and closed (start, stop) 90k ticks.\n\n    Never invent an end time for the last open display. Epoch/palette/object\n    assembly is handled by the FFmpeg decoder, not by individual OCR calls.\n    \"\"\"\n    if not isinstance(raw, bytes) or not 0 < len(raw) <= MAX_SUP:\n        fail(\"SUP_SIZE\")\n    if type(max_cues) is not int or not 1 <= max_cues <= MAX_CUES:\n        fail(\"CUE_LIMIT\")\n    pos = 0\n    pcs = None\n    active = None\n    last = -1\n    spans = []\n    safe = 0\n    while pos < len(raw):\n        if pos + 13 > len(raw) or raw[pos:pos+2] != b\"PG\":\n            fail(\"SUP_HEADER\")\n        pts = int.from_bytes(raw[pos+2:pos+6], \"big\")\n        kind = raw[pos+10]\n        size = int.from_bytes(raw[pos+11:pos+13], \"big\")\n        end = pos + 13 + size\n        if end > len(raw):\n            fail(\"SUP_TRUNCATED\")\n        body = raw[pos+13:end]\n        if kind == 0x16:\n            if pcs is not None or len(body) < 11:\n                fail(\"PCS_INVALID\")\n            w = int.from_bytes(body[:2], \"big\")\n            h = int.from_bytes(body[2:4], \"big\")\n            if not 0 < w <= MAX_WIDTH or not 0 < h <= MAX_HEIGHT:\n                fail(\"CANVAS_LIMIT\")\n            if pts < last:\n                fail(\"PTS_ORDER\")\n            pcs = pts, bool(body[10])\n        elif kind == 0x80:\n            if pcs is None or body:\n                fail(\"DISPLAY_END_INVALID\")\n            stamp, visible = pcs\n            if active is not None and stamp > active:\n                spans.append((active, stamp))\n                if len(spans) == max_cues:\n                    return raw[:end], tuple(spans)\n            active = stamp if visible else None\n            last = stamp\n            pcs = None\n            safe = end\n        elif kind not in (0x14, 0x15, 0x17):\n            fail(\"SEGMENT_UNSUPPORTED\")\n        pos = end\n    if not spans:\n        fail(\"NO_CLOSED_CUES\")\n    return raw[:safe], tuple(spans)\n\n\n_FRAME = re.compile(r\"\\bn:\\s*(\\d+)\\s+pts:\\s*(-?\\d+)\\s+pts_time:\")\n\n\ndef read_gray_crop(raw):\n    \"\"\"FFmpeg PGM -> inverted, cropped PGM with white margin for OCR.\"\"\"\n    try:\n        magic, dims, depth, pixels = raw.split(b\"\\n\", 3)\n        w, h = map(int, dims.split())\n    except (ValueError, TypeError):\n        fail(\"PGM_HEADER\")\n    if magic != b\"P5\" or depth != b\"255\" or not 0 < w <= MAX_WIDTH or not 0 < h <= MAX_HEIGHT or len(pixels) != w*h:\n        fail(\"PGM_SIZE\")\n    left, top, right, bottom = w, h, 0, 0\n    for y in range(h):\n        row = pixels[y*w:(y+1)*w]\n        if not row.strip(b\"\\0\"):\n            continue\n        left = min(left, w-len(row.lstrip(b\"\\0\")))\n        right = max(right, len(row.rstrip(b\"\\0\")))\n        top = min(top, y)\n        bottom = y+1\n    if bottom <= top or right <= left:\n        return None\n    pad = 12\n    width = right-left+2*pad\n    height = bottom-top+2*pad\n    white = b\"\\xff\" * width\n    invert = bytes(range(255, -1, -1))\n    rows = [white]*pad\n    for y in range(top, bottom):\n        rows.append(b\"\\xff\"*pad + pixels[y*w+left:y*w+right].translate(invert) + b\"\\xff\"*pad)\n    rows.extend([white]*pad)\n    return f\"P5\\n{width} {height}\\n255\\n\".encode(\"ascii\") + b\"\".join(rows)\n\n\ndef _run(args, *, timeout, data=None):\n    try:\n        result = subprocess.run(args, input=data, stdout=subprocess.PIPE,\n                                stderr=subprocess.PIPE, timeout=timeout, check=False)\n    except (OSError, subprocess.TimeoutExpired):\n        fail(\"TOOL_UNAVAILABLE\")\n    if result.returncode:\n        fail(\"TOOL_FAILED\")\n    return result\n\n\ndef tesseract_text(image, language, *, executable=\"tesseract\"):\n    if not isinstance(language, str) or not re.fullmatch(r\"[a-z]{3}(?:_vert)?\", language):\n        fail(\"OCR_LANGUAGE\")\n    result = _run([executable, \"stdin\", \"stdout\", \"-l\", language, \"--psm\", \"5\" if language.endswith(\"_vert\") else \"6\"], timeout=15, data=image)\n    try:\n        text = result.stdout.decode(\"utf-8\", \"strict\").strip()\n    except UnicodeError:\n        fail(\"TEXT_ENCODING\")\n    if not text or \"\\0\" in text or len(text.encode(\"utf-8\")) > 65536:\n        fail(\"TEXT_EMPTY_OR_INVALID\")\n    return text\n\n\ndef recognize_sup_prefix(raw, *, language, private_root, max_cues=MAX_CUES,\n                         ffmpeg=\"ffmpeg\", ocr=tesseract_text):\n    \"\"\"Decode and OCR only a bounded, closed prefix; input stays owner-local.\"\"\"\n    prefix, spans = closed_prefix(raw, max_cues=max_cues)\n    if not isinstance(private_root, Path) or not private_root.is_absolute() or private_root.is_symlink() or not private_root.is_dir():\n        fail(\"PRIVATE_ROOT\")\n    if not callable(ocr):\n        fail(\"OCR_CALLBACK\")\n    with tempfile.TemporaryDirectory(prefix=\".pgs-ocr-\", dir=private_root) as tmp:\n        folder = Path(tmp)\n        src = folder/\"source.sup\"\n        src.write_bytes(prefix)\n        # showinfo timestamps map the decoder's duplicate/clear frames to\n        # the real SUP timeline. Do not treat frame number as a cue number.\n        frame_limit = 4*max_cues+8\n        result = _run([ffmpeg, \"-nostdin\", \"-hide_banner\", \"-loglevel\", \"info\",\n                       \"-copyts\", \"-i\", str(src), \"-filter_complex\",\n                       \"[0:s:0]format=gray,showinfo\", \"-fps_mode\", \"passthrough\",\n                       \"-frames:v\", str(frame_limit), \"-c:v\", \"pgm\", \"-threads\", \"1\",\n                       str(folder/\"frame-%05d.pgm\")], timeout=30)\n        log = result.stderr.decode(\"utf-8\", \"replace\")\n        if \"config in time_base: 1/1000000,\" not in log:\n            fail(\"DECODER_TIME_BASE\")\n        frames = [(int(n), int(t)) for n, t in _FRAME.findall(log)]\n        if not frames or [n for n,_ in frames] != list(range(len(frames))):\n            fail(\"DECODER_FRAME_MAP\")\n        files = sorted(folder.glob(\"frame-*.pgm\"))\n        if len(files) != len(frames) or len(files) > frame_limit:\n            fail(\"DECODER_FRAME_COUNT\")\n        cues = []\n        for start, stop in spans:\n            pts = (start*1000000+45000)//90000\n            # A duplicate at PTS-1 is a hold frame, not the new display.\n            hits = [n for n,t in frames if t == pts]\n            if not hits:\n                fail(\"DISPLAY_FRAME_MISSING\")\n            frame = files[hits[-1]]\n            if frame.stat().st_size > MAX_WIDTH*MAX_HEIGHT+128:\n                fail(\"PGM_SIZE\")\n            image = read_gray_crop(frame.read_bytes())\n            if image is None:\n                fail(\"DISPLAY_EMPTY\")\n            text = ocr(image, language)\n            if not isinstance(text, str) or not text.strip() or \"\\0\" in text or len(text.encode(\"utf-8\")) > 65536:\n                fail(\"TEXT_EMPTY_OR_INVALID\")\n            a, b = (start+45)//90, (stop+45)//90\n            if b <= a:\n                fail(\"CUE_DURATION\")\n            cues.append(BitmapCue(a,b,text.strip()))\n        return tuple(cues)\n","owner_bitmap_ocr.py","exec"),m.__dict__)
+        with tempfile.TemporaryDirectory(prefix=".pgs-source-probe-",dir=root) as temp:
+            folder=pathlib.Path(temp)
+            target=folder/"prefix.sup"
+            play="http://127.0.0.1:"+str(port)+"/play/"+a["torrent_hash"]+"/"+str(a["file_index"])
+            started=time.monotonic()
+            out["sample"]="EXTRACTING"
+            try:
+                proc=subprocess.run(["ffmpeg","-nostdin","-hide_banner","-loglevel","error","-copyts","-i",play,
+                    "-map","0:"+str(pgs[0]),"-vn","-an","-dn","-c:s","copy","-t","120","-fs","16777216","-f","sup",str(target)],
+                    stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,timeout=45,check=False)
+            except subprocess.TimeoutExpired:
+                out["sample"]="EXTRACT_TIMEOUT";out["sample_ms"]=round((time.monotonic()-started)*1000);return
+            except OSError:out["sample"]="EXTRACT_UNAVAILABLE";return
+            out["sample_ms"]=round((time.monotonic()-started)*1000)
+            if proc.returncode!=0 or not target.is_file() or not 0<target.stat().st_size<=16777216:
+                out["sample"]="EXTRACT_FAILED_OR_EMPTY";return
+            raw=target.read_bytes()
+            out["sample_bytes"]=len(raw)
+            started=time.monotonic()
+            try:
+                calls=[]
+                def placeholder(image,lang):
+                    calls.append(len(image))
+                    return "SYNTHETIC PROBE ONLY"
+                cues=m.recognize_sup_prefix(raw,language="jpn",private_root=folder,ocr=placeholder)
+                out["sample_cues"]=len(cues)
+                out["sample_first_ms"]=cues[0].start_ms
+                out["sample_last_ms"]=cues[-1].end_ms
+                out["sample"]="DECODED_NOT_OCR"
+            except m.BitmapOCRUnavailable as exc:
+                code=str(exc)
+                out["sample"]=code if re.fullmatch(r"BITMAP_OCR_[A-Z0-9_]{1,80}",code) else "DECODER_UNAVAILABLE"
+            out["decode_ms"]=round((time.monotonic()-started)*1000)
     except Exception:out["ffp"]="UNAVAILABLE"
 try:main()
 except Exception:out["trace"]="READ_INCOMPLETE"
