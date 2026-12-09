@@ -465,10 +465,21 @@ class R2RollingTests(unittest.TestCase):
         self.assertIs(processor.flow.torrent_embedded_en._config, read_selected.config)
         p4 = wiring.p4_gateway
         def step(capture, *, resume=False):
-            def warm(media, *, selected, private_root, direct_ranges=False, multilingual=False, allow_pgs=False):
+            def warm(media, *, selected, private_root, direct_ranges=False, multilingual=False,
+                     allow_pgs=False, capture_limit=None):
                 self.assertEqual(direct_ranges, manual or flow3)
                 self.assertTrue(multilingual)
                 self.assertEqual(allow_pgs, manual)
+                # Fixture intentionally returns a sparse/pre-captured snapshot.
+                # Assert the actual new admission contract, including PGS fallback.
+                if not (manual or flow3):
+                    self.assertIsNone(capture_limit)
+                elif not resume:
+                    self.assertEqual(capture_limit, 8)
+                elif bitmap:
+                    self.assertIsNone(capture_limit)
+                else:
+                    self.assertEqual(capture_limit, 48)
                 self.assertEqual(media.filename, MEDIA.filename)
                 self.assertEqual(selected.id, MEDIA.file_index)
                 self.assertEqual(private_root, self.cache)
