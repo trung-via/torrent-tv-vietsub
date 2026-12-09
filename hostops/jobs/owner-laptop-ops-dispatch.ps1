@@ -1358,17 +1358,19 @@ for ($i=0; $i -lt $waitSeconds; $i++) {
     if ($receipt.operation -ceq 'owner-multisub-live-rca') {
         $f=Join-Path $outbox ('multisub-live-rca-'+$nonce+'.json')
         $v=Get-Content -LiteralPath $f -Raw|ConvertFrom-Json
-        if($v.schema -cne 'TTV-MULTISUB-LIVE-RCA-V1' -or $v.nonce -cne $nonce){throw 'MULTISUB_RCA_RECEIPT_INVALID'}
-        foreach($key in @('health','event','mode','reason','capture','trace','ffp','container','lang','bitmap_codec','bitmap_lang','tesseract','ffmpeg','pyav','sample','index_state','index_compression','index_first_kind','candidate','seek')){
+        if($v.schema -cne 'TTV-MULTISUB-LIVE-RCA-V1' -or $v.nonce -cne $nonce){throw 'BENCH_RECEIPT_INVALID'}
+        foreach($key in @('health','event','mode','reason','capture','trace','cache_state')){
             $value=[string]$v.data.$key
-            if($value -cnotmatch '^[A-Z0-9_]{1,100}$'){throw 'MULTISUB_RCA_VALUE_INVALID'}
-            Write-Output ('MULTISUB_RCA_'+$key.ToUpperInvariant()+'='+$value)
+            if($value -cnotmatch '^[A-Z0-9_]{1,100}$'){throw 'BENCH_VALUE_INVALID'}
+            Write-Output ('PGS_BENCH_'+$key.ToUpperInvariant()+'='+$value)
         }
-        foreach($key in @('modules','age','claim','source_cues','vi_cues','en_text','other_text','unknown_text','bitmap','ass','vi_text','p4_200','sample_ms','sample_bytes','sample_cues','sample_first_ms','sample_last_ms','decode_ms','index_points','index_ms','index_first_ms','index_last_ms','index_samples','index_groups','index_simple','index_duration','index_visible','index_clear','index_end','index_epoch','index_decoded','index_raw_invalid','index_pts_match','candidate_cues','candidate_japanese','candidate_ms','candidate_first_ms','candidate_last_ms','seek_cues','seek_overlap')){
-            $value=[int]$v.data.$key
-            if($value -lt -1 -or $value -gt 1073741824){throw 'MULTISUB_RCA_COUNT_INVALID'}
-            Write-Output ('MULTISUB_RCA_'+$key.ToUpperInvariant()+'='+$value)
+        foreach($key in @('modules','age','claim','source_cues','vi_cues','p4_200','p4_session_200','event_trace_count','elapsed_ms','active_jobs','first_commit_ms','first_capture_ms','latest_end_ms','first_end_ms','clear_count','index_points')){
+            $value=[long]$v.data.$key
+            Write-Output ('PGS_BENCH_'+$key.ToUpperInvariant()+'='+$value)
         }
+        foreach($row in $v.data.steps){if($row.Count -ne 7 -or [string]$row[6] -cnotmatch '^[A-Z0-9_]{1,100}$'){throw 'BENCH_STEP_INVALID'};Write-Output ('PGS_BENCH_STEP='+($row -join ','))}
+        foreach($row in $v.data.snapshots){if($row.Count -ne 4 -or @($row|Where-Object{$_ -isnot [ValueType]}).Count){throw 'BENCH_SNAP_INVALID'};Write-Output ('PGS_BENCH_SNAPSHOT='+($row -join ','))}
+        foreach($row in $v.data.segments){if($row.Count -ne 8 -or @($row|Where-Object{$_ -isnot [ValueType]}).Count){throw 'BENCH_SEG_INVALID'};Write-Output ('PGS_BENCH_SEGMENT='+($row -join ','))}
     }
     if ($receipt.operation -ceq 'owner-g1-rca-install') {
         $f=Join-Path $outbox ('g1-rca-install-'+$nonce+'.json')
