@@ -85,6 +85,7 @@ class OwnerCurrentRedmiReader:
                     or first.torrent_hash != second.torrent_hash
                     or first.file_index != second.file_index
                     or first.kind != second.kind or first.boot_id != second.boot_id
+                    or first.native_p4_media_key != second.native_p4_media_key
                     or _source_mode(first.subtitle_choice) != _source_mode(second.subtitle_choice)):
                 raise OwnerTvStateUnavailable("P3_TV_STATE_CHANGED")
             if type(allowed) is not bool or type(rights) is not bool or vi not in (
@@ -119,4 +120,5 @@ class OwnerCurrentRedmiReader:
             viewer_choice=state.subtitle_choice.removeprefix("EMBEDDED_").removeprefix("F3_"),
             media_rights_approved=rights, local_vi_state=vi,
             native_p4_media_key=state.native_p4_media_key,
-            source_mode=_source_mode(state.subtitle_choice))
+            source_mode=_source_mode(state.subtitle_choice),
+            playback=state.playback)
