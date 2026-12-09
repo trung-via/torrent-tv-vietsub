@@ -8,13 +8,17 @@ $py=@'
 import ast,hashlib,json,os,pathlib,re,sys,time
 from urllib.request import Request,build_opener,ProxyHandler,HTTPRedirectHandler
 root=pathlib.Path(os.environ["LOCALAPPDATA"])/"TorrentTVVietsub"/"OwnerBridge"
-out=dict(health="UNVERIFIED",modules=0,event="NONE",mode="NONE",age=-1,claim=0,reason="NONE",capture="NONE",trace="NONE",source_cues=-1,vi_cues=-1,ffp="NOT_RUN",en_text=0,other_text=0,unknown_text=0,bitmap=0,ass=0,vi_text=0,container="UNKNOWN",p4_200=0,lang="UNKNOWN")
+out=dict(health="UNVERIFIED",modules=0,event="NONE",mode="NONE",age=-1,claim=0,reason="NONE",capture="NONE",trace="NONE",source_cues=-1,vi_cues=-1,ffp="NOT_RUN",en_text=0,other_text=0,unknown_text=0,bitmap=0,ass=0,vi_text=0,container="UNKNOWN",p4_200=0,lang="UNKNOWN",bitmap_codec="NONE",bitmap_lang="UNKNOWN",tesseract="MISSING",ffmpeg="MISSING",pyav="MISSING")
 def read(p,cap=8192):
     if p.is_symlink() or not p.is_file() or not 0<p.stat().st_size<=cap:raise ValueError("READ")
     return json.loads(p.read_bytes())
 class NR(HTTPRedirectHandler):
     def redirect_request(self,*args):return None
 def main():
+    import shutil,importlib.util
+    out["tesseract"]="AVAILABLE" if shutil.which("tesseract") or (pathlib.Path(os.environ.get("ProgramFiles","C:/Program Files"))/"Tesseract-OCR"/"tesseract.exe").is_file() else "MISSING"
+    out["ffmpeg"]="AVAILABLE" if shutil.which("ffmpeg") else "MISSING"
+    out["pyav"]="AVAILABLE" if importlib.util.find_spec("av") else "MISSING"
     recipe=[["p2-aisub/assumed_source_handoff.py","0265677f480b3da3e9216163dbc586f4478c4ff7"],["p2-aisub/translator_gateway.py","8263f1fb7f6857c6f8a0b6715ac085cd06011ad6"],["p2-sub-discovery/automatic_vietsub_flow.py","5bbcde4b273ce1b5257dd5e233aeeaaac780ae66"],["p2-sub-discovery/dual_subtitle_catalog.py","1411d5ed69c82608f9c2d855b1a078fe70f9c6ee"],["p2-sub-discovery/owner_embedded_smart_seek.py","a715d3fa7efc323aa8d94ca089c9142d42ea7ce6"],["p2-sub-discovery/owner_torrserver_embedded_en.py","c1b02fef2463b80a74fb9d84b6bdceac6d455be7"],["p2-sub-discovery/owner_torrserver_ffp_tracks.py","1f059566674602973680e7e74230df929a8bc824"]]
     for rel,expected in recipe:
         p=root/"app"/"poc"/rel
@@ -77,7 +81,11 @@ def main():
         for tr in streams:
             if tr.get("codec_type")!="subtitle":continue
             codec=tr.get("codec_name");tag=str(tr.get("tags",{}).get("language","und")).lower().split("-")[0]
-            if codec in ("hdmv_pgs_subtitle","dvd_subtitle","dvb_subtitle","xsub"):out["bitmap"]+=1;continue
+            if codec in ("hdmv_pgs_subtitle","dvd_subtitle","dvb_subtitle","xsub"):
+                out["bitmap"]+=1
+                out["bitmap_codec"]=codec.upper() if out["bitmap"]==1 else "MULTIPLE"
+                out["bitmap_lang"]=tag.upper() if re.fullmatch("[a-z]{2,3}",tag) else "UNKNOWN"
+                continue
             if codec in ("ass","ssa"):out["ass"]+=1
             if codec not in ("subrip","text","ass","ssa","webvtt","mov_text"):continue
             key="en_text" if tag in ("en","eng","english") else "vi_text" if tag in ("vi","vie","vn") else "unknown_text" if tag in ("","und","mul") else "other_text"

@@ -1359,7 +1359,7 @@ for ($i=0; $i -lt $waitSeconds; $i++) {
         $f=Join-Path $outbox ('multisub-live-rca-'+$nonce+'.json')
         $v=Get-Content -LiteralPath $f -Raw|ConvertFrom-Json
         if($v.schema -cne 'TTV-MULTISUB-LIVE-RCA-V1' -or $v.nonce -cne $nonce){throw 'MULTISUB_RCA_RECEIPT_INVALID'}
-        foreach($key in @('health','event','mode','reason','capture','trace','ffp','container','lang')){
+        foreach($key in @('health','event','mode','reason','capture','trace','ffp','container','lang','bitmap_codec','bitmap_lang','tesseract','ffmpeg','pyav')){
             $value=[string]$v.data.$key
             if($value -cnotmatch '^[A-Z0-9_]{1,100}$'){throw 'MULTISUB_RCA_VALUE_INVALID'}
             Write-Output ('MULTISUB_RCA_'+$key.ToUpperInvariant()+'='+$value)
