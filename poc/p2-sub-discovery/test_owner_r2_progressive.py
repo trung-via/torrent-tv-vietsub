@@ -323,6 +323,8 @@ class R2RollingTests(unittest.TestCase):
         def capture_step(*args, **kwargs):
             if not flow3:
                 self.fail("already durable early batch must precede capture")
+            # Actual signed advancing cache returns a float age above 15s.
+            self.assertEqual(kwargs.get("playback_position"), position)
             save_capture(self.cache, ready)
             return ready
         with patch.object(flow.torrent_embedded_en, "extract_warm", side_effect=capture_step) as extract, \

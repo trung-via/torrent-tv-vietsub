@@ -18,6 +18,7 @@ from pathlib import Path
 import re
 import secrets
 from time import monotonic
+from threading import Event
 from typing import Callable, Mapping
 
 from assumed_source_handoff import AssumedEnglishSubtitle
@@ -225,7 +226,7 @@ class AutomaticLean120Worker:
                              continuation: bool,
                              on_revision: Callable[[SubtitleRevision], object] | None = None,
                              capture_next: Callable[[], object] | None = None,
-                             stop_capture: Callable[[], object] | None = None
+                             capture_done: Event | None = None
                              ) -> SubtitleRevision:
         """Existing worker, separate segment job; no ordinary-prefix callback.
 
@@ -238,17 +239,19 @@ class AutomaticLean120Worker:
         return AutomaticLean120Worker.run(
             self, handoff, on_revision=on_revision,
             embedded_continuation=continuation, capture_next=capture_next,
-            stop_capture=stop_capture)
+            capture_done=capture_done)
 
     def run(self, handoff: AssumedEnglishSubtitle, *,
             on_revision: Callable[[SubtitleRevision], object] | None = None,
             max_new_windows: int | None = None,
             embedded_continuation: bool = False,
             capture_next: Callable[[], object] | None = None,
-            stop_capture: Callable[[], object] | None = None
+            capture_done: Event | None = None
             ) -> SubtitleRevision:
         if capture_next is not None and not callable(capture_next):
             raise ValueError("AUTO_LEAN120_CAPTURE_CALLBACK_INVALID")
+        if capture_done is not None and (not isinstance(capture_done, Event) or capture_next is None):
+            raise ValueError("AUTO_LEAN120_CAPTURE_SIGNAL_INVALID")
         # Explicit first-window-only pilot mode; default behavior still
         # completes the entire film. Rerunning this pilot never advances
         # beyond batch one, even when its checkpoint already exists.
@@ -396,8 +399,8 @@ class AutomaticLean120Worker:
             try:
                 translations = provider(window)
             finally:
-                if stop_capture is not None:
-                    stop_capture()
+                if capture_done is not None:
+                    capture_done.set()
             rows = [{"id": i, "vi": translations[i]} for i in window.ids]
             _commit_new(ready, _json_bytes({
                 "schema": "TTV-P2-LEAN120-RESULT-V1", "job": digest, "version": version,
@@ -513,8 +516,8 @@ class AutomaticLean120Worker:
         finally:
             # Cancel unstarted work; drain already-started calls so their
             # result/unknown-effect marker is preserved before releasing lock.
-            if stop_capture is not None:
-                stop_capture()
+            if capture_done is not None:
+                capture_done.set()
             if pool is not None:
                 pool.shutdown(wait=True, cancel_futures=True)
             lock.unlink(missing_ok=True)

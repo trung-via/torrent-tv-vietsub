@@ -198,7 +198,7 @@ class WarmRangeReader:
         self.optimize = bool(optimize and direct_ranges)
         self.group_hints = set()  # per-step indexed demand, never persisted
         self.metrics = dict(cache_calls=0, cache_ms=0, range_ms=0,
-                            warm_requests=0, cold_requests=0, timeouts=0,
+                            warm_requests=0, cold_requests=0, unclassified_requests=0, timeouts=0,
                             coalesced=0, fallback=0)
         self.hash = torrent_hash
         self.source_fingerprint = source_fingerprint
@@ -294,8 +294,13 @@ class WarmRangeReader:
                         raise SmartSeekUnavailable("SMART_SEEK_READ_BUDGET")
                     self.requests += 1
                     self.bytes += size
-                    if self.optimize:
-                        self.metrics["warm_requests" if self.warm(lo,last) else "cold_requests"] += 1
+                    # Diagnostic classification cannot impose new admission
+                    # checks on legacy/direct startup or bitmap readers.
+                    try:
+                        category = "warm_requests" if self.warm(lo,last) else "cold_requests"
+                    except SmartSeekUnavailable:
+                        category = "unclassified_requests"
+                    self.metrics[category] += 1
                     started = time.perf_counter()
                     try:
                         data = self._range_fetch(lo,last)
@@ -837,9 +842,15 @@ def capture(reader, *, prior=None, max_new=120, multilingual=False,
                 return False
             stamp = round(index.points[i][0]*index.scale/1000000)
             return playback_position-10000 <= stamp <= playback_position+120000
-        ready.sort(key=lambda i: (not near_playback(i), i not in warm_ordinals,
+        ready.sort(key=lambda i: (i not in warm_ordinals,
                     abs((index.segment + index.points[i][1]) // p - rp)
                     if rp is not None else 0, i))
+        # Preserve the existing next-cohort membership whenever its reads
+        # succeed. Playback is advisory read priority INSIDE that cohort,
+        # not permission to move a later cue into a new paid segment.
+        if playback_position is not None:
+            ready[:max_new] = sorted(ready[:max_new],
+                key=lambda i: (i not in warm_ordinals, not near_playback(i)))
     elif rp is not None:
         ready.sort(key=lambda i: (abs((index.segment + index.points[i][1]) // p - rp), i))
     if reader.optimize:
@@ -1204,7 +1215,7 @@ def aggregate_segments(root, saved, worker):
 
 def translate_segments(root, saved, worker, *, on_aggregate=None, fast_start=False,
                        early_ordinals=(), buffered=False, on_capture_next=None,
-                       stop_capture=None):
+                       capture_done=None):
     """Run only the existing checkpointed worker on committed EN segments.
 
     This candidate helper is not an Owner lifecycle entry point. Caller
@@ -1228,8 +1239,8 @@ def translate_segments(root, saved, worker, *, on_aggregate=None, fast_start=Fal
 
         capture_next = ({"capture_next": lambda: on_capture_next(plans)}
                         if on_capture_next is not None and seg == plans[-1] else {})
-        if capture_next and stop_capture is not None:
-            capture_next["stop_capture"] = stop_capture
+        if capture_next and capture_done is not None:
+            capture_next["capture_done"] = capture_done
         worker.run_embedded_segment(seg.handoff, continuation=seg.number > 1,
                                     on_revision=publish, **capture_next)
     return aggregate_segments(root, saved, worker)

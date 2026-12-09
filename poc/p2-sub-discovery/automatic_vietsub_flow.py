@@ -344,8 +344,12 @@ class AutomaticVietsubFlow:
             if limit is not None and callable(adaptive_playback):
                 try:
                     hint = adaptive_playback()
-                    if (hint is not None and type(hint[0]) is int and type(hint[1]) is int
-                            and hint[0] >= 0 and 0 <= hint[1] <= 15000):
+                    # SignedRedmiStateCache.read_advancing already verifies
+                    # freshness and continuity. Its age is float, including
+                    # 15s clock margin + 8s freshness + 2s queue + 15s skew.
+                    if (hint is not None and type(hint[0]) is int
+                            and type(hint[1]) in (int, float)
+                            and hint[0] >= 0 and 0 <= hint[1] <= 40000):
                         position = hint[0]
                 except Exception:
                     pass
@@ -429,7 +433,7 @@ class AutomaticVietsubFlow:
             aggregate = translate_segments(self.cache_root, saved, self.worker,
                 on_aggregate=deliver, fast_start=explicit, buffered=text_buffer(saved),
                 **({"early_ordinals": early} if early else {}),
-                **({"on_capture_next": capture_next, "stop_capture": finished.set} if text_buffer(saved)
+                **({"on_capture_next": capture_next, "capture_done": finished} if text_buffer(saved)
                    and getattr(self.worker, "parallel_batches", 1) > 1 else {}))
         except Lean120PreflightUnavailable:
             return AutoResult("REVIEW_REQUIRED", cue_count=len(saved.cues),
