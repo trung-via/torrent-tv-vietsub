@@ -339,11 +339,26 @@ class AutomaticVietsubFlow:
             return adaptive_membership(self.cache_root, snapshot, self.worker,
                                        adaptive_playback, self._adaptive_capture)
 
-        def capture_step(limit=None):
+        def capture_step(limit=None, *, stop=None):
+            position = None
+            if limit is not None and callable(adaptive_playback):
+                try:
+                    hint = adaptive_playback()
+                    # SignedRedmiStateCache.read_advancing already verifies
+                    # freshness and continuity. Its age is float, including
+                    # 15s clock margin + 8s freshness + 2s queue + 15s skew.
+                    if (hint is not None and type(hint[0]) is int
+                            and type(hint[1]) in (int, float)
+                            and hint[0] >= 0 and 0 <= hint[1] <= 40000):
+                        position = hint[0]
+                except Exception:
+                    pass
             return catalog.capture_embedded(
                 media, fingerprint, selected, self.torrent_embedded_en,
                 manual_embedded=manual_embedded, flow3=flow3,
-                **({"capture_limit": limit} if limit is not None else {}))
+                **({"capture_limit": limit} if limit is not None else {}),
+                **({"playback_position": position} if position is not None else {}),
+                **({"stop_capture": stop} if stop is not None else {}))
 
         def transient(code):
             return is_range_transient(code) or code in (
@@ -388,24 +403,37 @@ class AutomaticVietsubFlow:
                     self.emit("AUTO_EMBEDDED_P4_DEFERRED_CHECKPOINT_SAVED")
 
         # Only this local result crosses the existing LEAN120 pool boundary.
+        from threading import Event
+        finished = Event()
         lookahead = []
         def capture_next(frozen):
-            limit, waiting, _ = plan_state(saved, frozen)
-            if saved.index_complete or waiting >= limit:
-                return
-            started = monotonic()
-            try:
-                snapshot = capture_step(limit-waiting)
-                lookahead.append((snapshot, round((monotonic()-started)*1000), None))
-            except Exception as exc:
-                lookahead.append((None, round((monotonic()-started)*1000), exc))
+            snapshot = saved
+            # First step preserves AVD-15. Further steps use the same pool
+            # slot, only while the provider runs and source makes progress.
+            for step in range(3):
+                limit, waiting, _ = plan_state(snapshot, frozen)
+                if snapshot.index_complete or waiting >= limit or (step and finished.is_set()):
+                    break
+                started = monotonic()
+                try:
+                    next_snapshot = capture_step(limit-waiting,
+                        stop=finished.is_set if step else None)
+                    if next_snapshot.index != snapshot.index:
+                        raise SmartSeekUnavailable("SMART_SEEK_CHECKPOINT_IDENTITY")
+                    lookahead.append((next_snapshot, round((monotonic()-started)*1000), None))
+                    if len(next_snapshot.cues) <= len(snapshot.cues):
+                        break
+                    snapshot = next_snapshot
+                except Exception as exc:
+                    lookahead.append((None, round((monotonic()-started)*1000), exc))
+                    break
 
         started = monotonic()
         try:
             aggregate = translate_segments(self.cache_root, saved, self.worker,
                 on_aggregate=deliver, fast_start=explicit, buffered=text_buffer(saved),
                 **({"early_ordinals": early} if early else {}),
-                **({"on_capture_next": capture_next} if text_buffer(saved)
+                **({"on_capture_next": capture_next, "capture_done": finished} if text_buffer(saved)
                    and getattr(self.worker, "parallel_batches", 1) > 1 else {}))
         except Lean120PreflightUnavailable:
             return AutoResult("REVIEW_REQUIRED", cue_count=len(saved.cues),
@@ -413,8 +441,7 @@ class AutomaticVietsubFlow:
                               embedded_new_en=new_en, embedded_capture_ms=capture_ms,
                               embedded_translate_ms=round((monotonic()-started)*1000))
         deliver(aggregate)
-        if lookahead:
-            snapshot, duration, error = lookahead[0]
+        for snapshot, duration, error in lookahead:
             capture_ms += duration
             if error is not None:
                 if not isinstance(error, SmartSeekUnavailable) or not transient(error.code):
