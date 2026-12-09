@@ -65,7 +65,7 @@ class BitmapOCRTests(unittest.TestCase):
             with self.subTest(reason=reason), self.assertRaisesRegex(BitmapOCRUnavailable,reason):
                 closed_prefix(raw)
         with self.assertRaisesRegex(BitmapOCRUnavailable,"CUE_LIMIT"):
-            closed_prefix(fixture(),max_cues=9)
+            closed_prefix(fixture(),max_cues=65)
         with self.assertRaisesRegex(BitmapOCRUnavailable,"OCR_LANGUAGE"):
             tesseract_text(b"x","-bad")
 
@@ -147,6 +147,56 @@ class BitmapOCRTests(unittest.TestCase):
         with patch("owner_bitmap_ocr.read_indexed_display",side_effect=lambda r,t,o,c: rows[o]):
             with self.assertRaisesRegex(BitmapOCRUnavailable,"EPOCH_REQUIRED"):
                 indexed_sup_prefix(object(),track,start_ordinal=2,max_packets=3)
+
+
+    def test_pgs_checkpoint_clear_and_resume(self):
+        from owner_embedded_smart_seek import EmbeddedIndex, save_capture, load_manual_capture, _pgs_fingerprint
+        from owner_bitmap_ocr import capture_indexed_pgs
+        fp="b"*64
+        idx=EmbeddedIndex(fp,100000,1,1000000,1,99999,"c"*64,
+                          tuple((1000+i*1000,0,i) for i in range(6)),"ja")
+        track=IndexedPGSTrack(idx,"zlib")
+        rows=[]
+        for i in range(6):
+            raw=display(1000+i*1000,i+1,visible=i%2==0)
+            body=b""
+            pos=0
+            while pos<len(raw):
+                n=int.from_bytes(raw[pos+11:pos+13],"big")
+                body+=raw[pos+10:pos+13+n]
+                pos+=13+n
+            segs,epoch,visible=unpack_display(body,"none")
+            rows.append(((1000+i*1000)*90,segs,epoch,visible))
+        reader=SimpleNamespace(source_fingerprint=fp,size=100000)
+        calls=[]
+        def fake_recognize(raw,**kw):
+            spans=closed_prefix(raw,max_cues=64)[1]
+            calls.extend(kw["only_starts"])
+            return tuple(BitmapCue(a//90,b//90,"日本語") for a,b in spans if a in kw["only_starts"])
+        with tempfile.TemporaryDirectory() as tmp, \
+             patch("owner_bitmap_ocr.read_indexed_pgs",return_value=track), \
+             patch("owner_bitmap_ocr.read_indexed_display",side_effect=lambda r,t,o,c:rows[o]), \
+             patch("owner_bitmap_ocr.recognize_sup_prefix",side_effect=fake_recognize), \
+             patch("owner_bitmap_ocr.MAX_CUES",1):
+            root=Path(tmp).resolve()
+            first=capture_indexed_pgs(reader,root,ocr=lambda *_:"日本語")
+            self.assertEqual(first.cleared,(1,))
+            self.assertEqual(first.classified_count,2)
+            self.assertFalse(first.index_complete)
+            save_capture(root,first)
+            prior=load_manual_capture(root,fp,100000,allow_pgs=True)
+            self.assertEqual(prior.cues,first.cues)
+            self.assertIsNone(load_manual_capture(root,fp,100000))
+            second=capture_indexed_pgs(reader,root,prior=prior,ocr=lambda *_:"日本語")
+            save_capture(root,second)
+            final=capture_indexed_pgs(reader,root,prior=second,ocr=lambda *_:"日本語")
+            save_capture(root,final)
+            self.assertEqual(final.cleared,(1,3,5))
+            self.assertEqual(tuple(c[0] for c in final.cues),(0,2,4))
+            self.assertTrue(final.index_complete)
+            self.assertEqual(len(calls),3)
+            self.assertEqual(final.index.source_fingerprint,_pgs_fingerprint(fp))
+            self.assertEqual(load_manual_capture(root,fp,100000,allow_pgs=True).cleared,final.cleared)
 
 
 if __name__ == "__main__":

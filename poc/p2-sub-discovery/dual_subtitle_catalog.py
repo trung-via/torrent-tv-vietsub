@@ -191,7 +191,7 @@ class DualSubtitleCatalog:
         self._verify_embedded_selection(media, fingerprint, selected,
                                         manual_embedded=manual_embedded, flow3=flow3)
         # All embedded modes reuse the same durable capture; admission stays mode-specific.
-        return load_manual_capture(self.root, fingerprint, selected.length)
+        return load_manual_capture(self.root, fingerprint, selected.length, allow_pgs=manual_embedded)
 
     def capture_embedded(self, media, fingerprint, selected, reader, *, manual_embedded=False, flow3=False):
         """One bounded step through the existing Owner; manual intent permits demand reads."""
@@ -203,11 +203,12 @@ class DualSubtitleCatalog:
             raise SubtitleApiError("DUAL_EMBEDDED_READER_INVALID")
         saved = reader.extract_warm(media, selected=selected, private_root=self.root,
                                     direct_ranges=(manual_embedded or flow3),
-                                    multilingual=True)
+                                    multilingual=True, **({"allow_pgs": True} if manual_embedded else {}))
         durable = self.read_embedded(media, fingerprint, selected,
                                      manual_embedded=manual_embedded, flow3=flow3)
         if (not isinstance(saved, EmbeddedCapture) or durable is None
-                or saved.index != durable.index or saved.cues != durable.cues):
+                or saved.index != durable.index or saved.cues != durable.cues
+                or saved.cleared != durable.cleared):
             raise SubtitleApiError("DUAL_EMBEDDED_CAPTURE_UNCOMMITTED")
         return saved
 

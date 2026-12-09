@@ -38,7 +38,7 @@ def closed_prefix(raw, *, max_cues=MAX_CUES):
     """
     if not isinstance(raw, bytes) or not 0 < len(raw) <= MAX_SUP:
         fail("SUP_SIZE")
-    if type(max_cues) is not int or not 1 <= max_cues <= MAX_CUES:
+    if type(max_cues) is not int or not 1 <= max_cues <= 64:
         fail("CUE_LIMIT")
     pos = 0
     pcs = None
@@ -146,7 +146,7 @@ def tesseract_text(image, language, *, executable="tesseract"):
 
 
 def recognize_sup_prefix(raw, *, language, private_root, max_cues=MAX_CUES,
-                         ffmpeg="ffmpeg", ocr=tesseract_text):
+                         ffmpeg="ffmpeg", ocr=tesseract_text, only_starts=None):
     """Decode and OCR only a bounded, closed prefix; input stays owner-local."""
     prefix, spans = closed_prefix(raw, max_cues=max_cues)
     if not isinstance(private_root, Path) or not private_root.is_absolute() or private_root.is_symlink() or not private_root.is_dir():
@@ -159,7 +159,7 @@ def recognize_sup_prefix(raw, *, language, private_root, max_cues=MAX_CUES,
         src.write_bytes(prefix)
         # showinfo timestamps map the decoder's duplicate/clear frames to
         # the real SUP timeline. Do not treat frame number as a cue number.
-        frame_limit = 4*max_cues+8
+        frame_limit = 4*len(spans)+8
         result = _run([ffmpeg, "-nostdin", "-hide_banner", "-loglevel", "info",
                        "-copyts", "-i", str(src), "-filter_complex",
                        "[0:s:0]format=gray,showinfo", "-fps_mode", "passthrough",
@@ -176,6 +176,8 @@ def recognize_sup_prefix(raw, *, language, private_root, max_cues=MAX_CUES,
             fail("DECODER_FRAME_COUNT")
         cues = []
         for start, stop in spans:
+            if only_starts is not None and start not in only_starts:
+                continue
             pts = (start*1000000+45000)//90000
             # A duplicate at PTS-1 is a hold frame, not the new display.
             hits = [n for n,t in frames if t == pts]
@@ -410,3 +412,136 @@ def recognize_indexed_prefix(reader, track, *, private_root, start_ordinal=0,
         if (cue.start_ms,cue.end_ms) != ((a+45)//90,(b+45)//90):
             fail("INDEXED_CUE_TIMING")
     return tuple(IndexedPGSCue(o,cue) for o,cue in zip(ordinals,cues))
+
+
+def _local_ocr():
+    """Reuse the verified per-user portable runtime, without global PATH."""
+    import hashlib
+    import json
+    import os
+    home = os.environ.get("LOCALAPPDATA")
+    if not home:
+        fail("RUNTIME_UNAVAILABLE")
+    folder = Path(home)/"TorrentTVVietsub"/"OCR"/"tesseract-5.5.3-lab"
+    exe = folder/"tesseract.exe"
+    model = folder/"tessdata"/"jpn.traineddata"
+    record = folder/"ttv-lab-receipt.json"
+    try:
+        info = json.loads(record.read_bytes())
+        if (info["installer_sha256"] != "bee9e3434bd94fd65387d9be28cd467a41f61b1275383b55b0f59a1331270ae4"
+                or info["model_blob"] != "c4178f89991bde90b7fdc647e3e1901868423bd0"
+                or hashlib.sha256(exe.read_bytes()).hexdigest() != info["exe_sha256"]):
+            fail("RUNTIME_DRIFT")
+        raw = model.read_bytes()
+        if len(raw) != 2471260 or hashlib.sha1(("blob %d\0"%len(raw)).encode()+raw).hexdigest() != info["model_blob"]:
+            fail("RUNTIME_DRIFT")
+    except (OSError,ValueError,KeyError,TypeError):
+        fail("RUNTIME_UNAVAILABLE")
+
+    def recognize(image, language):
+        result = _run([str(exe),"stdin","stdout","--tessdata-dir",str(model.parent),
+                       "-l",language,"--psm","6"],timeout=15,data=image)
+        try:
+            text = result.stdout.decode("utf-8","strict").strip()
+        except UnicodeError:
+            fail("TEXT_ENCODING")
+        if not text or "\0" in text or len(text.encode("utf-8"))>65536:
+            fail("TEXT_EMPTY_OR_INVALID")
+        return text
+    return recognize
+
+
+def capture_indexed_pgs(reader, private_root, *, prior=None, ocr=None):
+    """One chronological bounded step in the existing Embedded checkpoint."""
+    import struct
+    from dataclasses import replace
+    import owner_embedded_smart_seek as s
+    try:
+        if prior is None:
+            track = read_indexed_pgs(reader)
+            original = track.index
+            index = replace(original, source_fingerprint=s._pgs_fingerprint(original.source_fingerprint),
+                            bitmap_compression=track.compression)
+            found = {}
+            cleared = set()
+            reader.source_fingerprint = index.source_fingerprint
+        else:
+            index = prior.index
+            found = s._validate_capture(prior, reader.source_fingerprint, reader.size)
+            cleared = set(prior.cleared)
+        track = IndexedPGSTrack(index,index.bitmap_compression)
+        before = len(found)
+        cursor = len(found)+len(cleared)
+        if cursor == len(index.points):
+            return replace(prior,state="SMART_SEEK_INDEX_CAPTURED",new_cues=0,range_reason=None)
+        if ocr is None:
+            ocr = _local_ocr()
+        clusters = {}
+        packets = {}
+        def get(o):
+            if o not in packets:
+                packets[o] = read_indexed_display(reader,track,o,clusters)
+            return packets[o]
+        start = cursor
+        while not get(start)[2]:
+            if start == 0 or cursor-start >= 32:
+                fail("EPOCH_CONTEXT_UNAVAILABLE")
+            start -= 1
+        raw = bytearray()
+        active = None
+        closed = {}
+        new_clear = set()
+        last = -1
+        for o in range(start,min(len(index.points),start+MAX_INDEXED_PACKETS)):
+            pts,rows,epoch,visible = get(o)
+            if pts <= last:
+                fail("INDEXED_PTS_ORDER")
+            last = pts
+            for kind,body in rows:
+                raw.extend(b"PG"+struct.pack(">IIBH",pts,pts,kind,len(body))+body)
+                if len(raw)>MAX_SUP:
+                    fail("SUP_SIZE")
+            if active is not None:
+                a,stamp = active
+                if a >= cursor:
+                    closed[a] = stamp,pts
+                elif a in found and found[a][:2] != ((stamp+45)//90,(pts+45)//90):
+                    fail("RESUME_TIMING_CHANGED")
+                elif a in cleared:
+                    fail("RESUME_CLASSIFICATION_CHANGED")
+            active = (o,pts) if visible else None
+            if not visible:
+                if o in found:
+                    fail("RESUME_CLASSIFICATION_CHANGED")
+                if o >= cursor:
+                    new_clear.add(o)
+            if len(closed) >= MAX_CUES:
+                break
+        classified = set(closed).union(new_clear)
+        end = cursor
+        while end in classified:
+            end += 1
+        if end == cursor:
+            fail("NO_CLOSED_PROGRESS")
+        closed = {o:span for o,span in closed.items() if o<end}
+        new_clear = {o for o in new_clear if o<end}
+        if closed:
+            cues = recognize_sup_prefix(bytes(raw),language="jpn",private_root=private_root,
+                     max_cues=MAX_INDEXED_PACKETS,ocr=ocr,
+                     only_starts={a for a,b in closed.values()})
+            by_start = {c.start_ms:c for c in cues}
+            if len(by_start)!=len(closed):
+                fail("INDEXED_CUE_COUNT")
+            for o,(a,b) in closed.items():
+                cue = by_start.get((a+45)//90)
+                if cue is None or cue.end_ms!=(b+45)//90:
+                    fail("INDEXED_CUE_TIMING")
+                found[o] = (cue.start_ms,cue.end_ms,cue.text)
+        cleared.update(new_clear)
+        state = "SMART_SEEK_INDEX_CAPTURED" if end==len(index.points) else "SMART_SEEK_PARTIAL"
+        saved = s.EmbeddedCapture(index,tuple((o,*found[o]) for o in sorted(found)),
+                    state,len(found)-before,cleared=tuple(sorted(cleared)))
+        s._validate_capture(saved,index.source_fingerprint,index.file_size)
+        return saved
+    except BitmapOCRUnavailable as exc:
+        raise s.SmartSeekUnavailable("SMART_SEEK_"+str(exc)) from None

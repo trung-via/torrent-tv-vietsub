@@ -314,6 +314,7 @@ class EmbeddedIndex:
     sha256: str
     points: tuple[tuple[int, int, int], ...]
     source_language: str = "en"
+    bitmap_compression: str | None = None
 
 
 @dataclass(frozen=True)
@@ -324,6 +325,15 @@ class EmbeddedCapture:
     state: str
     new_cues: int
     range_reason: str | None = None  # per-step diagnostic; not a checkpoint field
+    cleared: tuple[int, ...] = ()
+
+    @property
+    def classified_count(self):
+        return len(self.cues) + len(self.cleared)
+
+    @property
+    def index_complete(self):
+        return self.classified_count == len(self.index.points)
 
 
 def _end(q, n, limit):
@@ -592,6 +602,17 @@ def _validate_capture(saved, fingerprint, size):
         found[ordinal] = start, end, txt
     if tuple(found) != tuple(sorted(found)):
         raise SmartSeekUnavailable("SMART_SEEK_CHECKPOINT_CUE_INVALID")
+    cleared = saved.cleared
+    if (not isinstance(cleared, tuple) or
+            any(type(o) is not int or not 0 <= o < len(idx.points) for o in cleared) or
+            tuple(sorted(set(cleared))) != cleared or set(cleared).intersection(found)):
+        raise SmartSeekUnavailable("SMART_SEEK_CHECKPOINT_CLEAR_INVALID")
+    if idx.bitmap_compression is None:
+        if cleared:
+            raise SmartSeekUnavailable("SMART_SEEK_CHECKPOINT_CLEAR_INVALID")
+    elif (idx.bitmap_compression not in ("none", "zlib") or idx.source_language != "ja"
+          or set(found).union(cleared) != set(range(saved.classified_count))):
+        raise SmartSeekUnavailable("SMART_SEEK_PGS_CHECKPOINT_INVALID")
     return found
 
 
@@ -631,16 +652,19 @@ def load_capture(root, fingerprint, size):
             raise ValueError()
         payload = doc["payload"]
         if (hashlib.sha256(_json_bytes(payload)).hexdigest() != doc["sha256"] or
-                set(payload) != {"schema", "index", "cues"} or
-                payload["schema"] != "TTV-EMBEDDED-EN-CAPTURE-V1"):
+                (payload["schema"], frozenset(payload)) not in (
+                    ("TTV-EMBEDDED-EN-CAPTURE-V1", frozenset(("schema","index","cues"))),
+                    ("TTV-EMBEDDED-PGS-CAPTURE-V1", frozenset(("schema","index","cues","cleared"))))):
             raise ValueError()
         d = dict(payload["index"])
         d["points"] = tuple(tuple(x) for x in d["points"])
         idx = EmbeddedIndex(**d)
         cues = tuple(tuple(x) for x in payload["cues"])
-        if len(cues) != count:
+        cleared = tuple(payload.get("cleared", ()))
+        if ((idx.bitmap_compression is not None) != (payload["schema"] == "TTV-EMBEDDED-PGS-CAPTURE-V1")
+                or len(cues) + len(cleared) != count):
             raise ValueError()
-        saved = EmbeddedCapture(idx, cues, "SMART_SEEK_RESTORED", 0)
+        saved = EmbeddedCapture(idx, cues, "SMART_SEEK_RESTORED", 0, cleared=cleared)
         _validate_capture(saved, fingerprint, size)
         return saved
     except SmartSeekUnavailable:
@@ -653,14 +677,24 @@ def _manual_fallback_fingerprint(fingerprint):
     return hashlib.sha256(("TTV-MANUAL-EMBEDDED-MULTI-V1:" + fingerprint).encode("ascii")).hexdigest()
 
 
-def load_manual_capture(root, fingerprint, size):
+def _pgs_fingerprint(fingerprint):
+    return hashlib.sha256(("TTV-EMBEDDED-PGS-JPN-V1:" + fingerprint).encode("ascii")).hexdigest()
+
+
+def load_manual_capture(root, fingerprint, size, *, allow_pgs=False):
+    if allow_pgs:
+        saved = load_capture(root, _pgs_fingerprint(fingerprint), size)
+        if saved is not None:
+            if saved.index.bitmap_compression is None:
+                raise SmartSeekUnavailable("SMART_SEEK_CHECKPOINT_IDENTITY")
+            return saved
     saved = load_capture(root, _manual_fallback_fingerprint(fingerprint), size)
     if saved is not None:
-        if saved.index.source_language == "en":
+        if saved.index.source_language == "en" or saved.index.bitmap_compression is not None:
             raise SmartSeekUnavailable("SMART_SEEK_CHECKPOINT_IDENTITY")
         return saved
     saved = load_capture(root, fingerprint, size)
-    if saved is not None and saved.index.source_language != "en":
+    if saved is not None and (saved.index.source_language != "en" or saved.index.bitmap_compression is not None):
         raise SmartSeekUnavailable("SMART_SEEK_CHECKPOINT_IDENTITY")
     return saved
 
@@ -673,23 +707,28 @@ def save_capture(root, saved):
     folder = _checkpoint_dir(root, fingerprint)
     old = load_capture(root, fingerprint, size)
     if old is not None:
-        if old.index != saved.index or any(found.get(n) != (a, b, text)
-                                          for n, a, b, text in old.cues):
+        if (old.index != saved.index or not set(old.cleared).issubset(saved.cleared)
+                or any(found.get(n) != (a, b, text) for n, a, b, text in old.cues)):
             raise SmartSeekUnavailable("SMART_SEEK_CHECKPOINT_CONFLICT")
-        if len(old.cues) == len(saved.cues):
+        if old.classified_count == saved.classified_count:
             return
     index_data = asdict(saved.index)
     if saved.index.source_language == "en":
         index_data.pop("source_language")
-    payload = {"schema": "TTV-EMBEDDED-EN-CAPTURE-V1",
-               "index": index_data, "cues": saved.cues}
+    if saved.index.bitmap_compression is None:
+        index_data.pop("bitmap_compression")
+        payload = {"schema": "TTV-EMBEDDED-EN-CAPTURE-V1",
+                   "index": index_data, "cues": saved.cues}
+    else:
+        payload = {"schema": "TTV-EMBEDDED-PGS-CAPTURE-V1",
+                   "index": index_data, "cues": saved.cues, "cleared": saved.cleared}
     raw = _json_bytes({"payload": payload,
                       "sha256": hashlib.sha256(_json_bytes(payload)).hexdigest()})
     if len(raw) > MAX_CHECKPOINT_BYTES:
         raise SmartSeekUnavailable("SMART_SEEK_CHECKPOINT_SIZE")
     try:
         folder.mkdir(parents=True, exist_ok=True, mode=0o700)
-        _commit_new(folder / ("capture-%05d.json" % len(saved.cues)), raw)
+        _commit_new(folder / ("capture-%05d.json" % saved.classified_count), raw)
     except OSError:
         raise SmartSeekUnavailable("SMART_SEEK_CHECKPOINT_COMMIT_FAILED") from None
 
@@ -820,11 +859,12 @@ class EmbeddedAggregate:
     sha256: str
     payload: bytes
     voice_runs: tuple[tuple[int, ...], ...] = ()
+    cleared_count: int = 0
 
     @property
     def index_complete(self):
         # Matroska Cues coverage is NOT proof of full-film subtitle coverage.
-        return len(self.ordinals) == self.indexed_count
+        return len(self.ordinals) + self.cleared_count == self.indexed_count
 
 
 def _segment_handoff(index, found, ordinals):
@@ -902,7 +942,8 @@ def prepare_segments(root, saved, worker, *, fast_start=False):
     from automatic_lean120_worker import _commit_new, _json_bytes
     durable = load_capture(root, saved.index.source_fingerprint,
                            saved.index.file_size)
-    if durable is None or durable.index != saved.index or durable.cues != saved.cues:
+    if (durable is None or durable.index != saved.index or durable.cues != saved.cues
+            or durable.cleared != saved.cleared):
         raise SmartSeekUnavailable("SMART_SEEK_SEGMENT_CAPTURE_NOT_COMMITTED")
     found = _validate_capture(saved, saved.index.source_fingerprint,
                               saved.index.file_size)
@@ -915,7 +956,7 @@ def prepare_segments(root, saved, worker, *, fast_start=False):
         limit = STARTUP_CUES if startup else 20 if not result else 120
         # The first manual segment can use already validated partial EN.
         # Historical segments retain their exact immutable membership.
-        if not startup and len(pending) < limit and len(found) != len(saved.index.points):
+        if not startup and len(pending) < limit and not saved.index_complete:
             break
         seg = _segment_from_capture(saved, found, worker, len(result) + 1,
                                     tuple(pending[:limit]))
@@ -971,7 +1012,7 @@ def aggregate_segments(root, saved, worker):
     return EmbeddedAggregate(saved.index.source_fingerprint, saved.index.sha256,
                              saved.index.track, ordinals, len(saved.index.points),
                              hashlib.sha256(payload).hexdigest(), payload,
-                             tuple(sorted(voice_runs)))
+                             tuple(sorted(voice_runs)), len(saved.cleared))
 
 
 def translate_segments(root, saved, worker, *, on_aggregate=None, fast_start=False):
@@ -1001,7 +1042,7 @@ def translate_segments(root, saved, worker, *, on_aggregate=None, fast_start=Fal
 
 
 def selected_capture(config, media, selected, *, private_root=None, prior=None,
-                     direct_ranges=False, multilingual=False):
+                     direct_ranges=False, multilingual=False, allow_pgs=False):
     """Entry seam for Owner: caller already authenticated the selected film.
     No global state, no title enumeration, no /ffp or FFmpeg.
     """
@@ -1026,19 +1067,24 @@ def selected_capture(config, media, selected, *, private_root=None, prior=None,
     if private_root is not None:
         if prior is not None:
             raise SmartSeekUnavailable("SMART_SEEK_CHECKPOINT_SOURCE_AMBIGUOUS")
-        prior = (load_manual_capture(private_root, fingerprint, selected.length)
+        prior = (load_manual_capture(private_root, fingerprint, selected.length, allow_pgs=allow_pgs)
                  if multilingual else load_capture(private_root, fingerprint, selected.length))
     if prior is not None:
-        expected = (_manual_fallback_fingerprint(fingerprint)
-                    if multilingual and prior.index.source_language != "en" else fingerprint)
+        if prior.index.bitmap_compression is not None:
+            if not allow_pgs or not direct_ranges or not multilingual:
+                raise SmartSeekUnavailable("SMART_SEEK_CHECKPOINT_IDENTITY")
+            expected = _pgs_fingerprint(fingerprint)
+        else:
+            expected = (_manual_fallback_fingerprint(fingerprint)
+                        if multilingual and prior.index.source_language != "en" else fingerprint)
         _validate_capture(prior, expected, selected.length)
         if prior.index.source_language != "en" and not multilingual:
             raise SmartSeekUnavailable("SMART_SEEK_CHECKPOINT_IDENTITY")
         fingerprint = expected
-    if prior is not None and len(prior.cues) == len(prior.index.points):
+    if prior is not None and prior.index_complete:
         _validate_capture(prior, fingerprint, selected.length)
         # All indexed EN is durable; no cache endpoint or range needed.
-        return EmbeddedCapture(prior.index, prior.cues, "SMART_SEEK_INDEX_CAPTURED", 0)
+        return replace(prior, state="SMART_SEEK_INDEX_CAPTURED", new_cues=0, range_reason=None)
 
     def current_cache():
         c = _post(base, "/cache", {"action": "get", "hash": h}, 8*1024*1024)
@@ -1064,8 +1110,19 @@ def selected_capture(config, media, selected, *, private_root=None, prior=None,
                          direct_ranges=direct_ranges,
                          cache_fetch=current_cache,
                          range_fetch=lambda lo, hi: _range(base, h, selected.id, selected.length, lo, hi))
-    saved = capture(rd, prior=prior, max_new=STARTUP_CUES if startup else 120,
-                    multilingual=multilingual)
+    if prior is not None and prior.index.bitmap_compression is not None:
+        from owner_bitmap_ocr import capture_indexed_pgs
+        saved = capture_indexed_pgs(rd, private_root, prior=prior)
+    else:
+        try:
+            saved = capture(rd, prior=prior, max_new=STARTUP_CUES if startup else 120,
+                            multilingual=multilingual)
+        except SmartSeekUnavailable as exc:
+            if (not allow_pgs or not direct_ranges or not multilingual or prior is not None
+                    or private_root is None or exc.code != "SMART_SEEK_EN_TEXT_TRACK_NOT_FOUND"):
+                raise
+            from owner_bitmap_ocr import capture_indexed_pgs
+            saved = capture_indexed_pgs(rd, private_root)
     if private_root is not None:
         save_capture(private_root, saved)
     return saved

@@ -105,11 +105,11 @@ class OwnerTorrServerEmbeddedEnglishReader:
         self._timeout = float(timeout_sec)
 
     def extract_warm(self, media: Media, *, selected, private_root: Path,
-                     direct_ranges=False, multilingual=False):
+                     direct_ranges=False, multilingual=False, allow_pgs=False):
         """Bounded partial text; explicit manual mode can demand cold ranges."""
         from owner_embedded_smart_seek import selected_capture
         return selected_capture(self._config, media, selected, private_root=private_root,
-                                direct_ranges=direct_ranges, multilingual=multilingual)
+                                direct_ranges=direct_ranges, multilingual=multilingual, allow_pgs=allow_pgs)
 
     def inspect_english(self, media: Media, *, multilingual: bool = False) -> str:
         """Use the existing exact-file /ffp reader; do not infer EN absence
