@@ -17,6 +17,7 @@ from urllib.error import HTTPError, URLError
 from http.client import HTTPException
 
 WINDOW = 65536
+WARM_GROUP_WINDOWS = 4
 STARTUP_CUES = 8
 SECOND_BUFFER_CUES = 60
 MAX_PAYLOAD = 16 * 1024 * 1024
@@ -179,7 +180,8 @@ def selected_file_layout(doc, torrent_hash, file_index, path, size, *, defer_mis
 
 class WarmRangeReader:
     def __init__(self, *, size, torrent_hash, source_fingerprint, cache_fetch, range_fetch,
-                 torrent_size=None, stream_buffer=0, direct_ranges=False):
+                 torrent_size=None, stream_buffer=0, direct_ranges=False,
+                 optimize=False):
         if (type(size) is not int or size <= 0 or not isinstance(torrent_hash, str)
                 or not _HASH.fullmatch(torrent_hash) or not isinstance(source_fingerprint, str)
                 or not re.fullmatch(r"[0-9a-f]{64}", source_fingerprint)):
@@ -193,6 +195,10 @@ class WarmRangeReader:
         self.max_offset = total - size
         self.stream_buffer = stream_buffer
         self.direct_ranges = direct_ranges
+        self.optimize = bool(optimize and direct_ranges)
+        self.metrics = dict(cache_calls=0, cache_ms=0, range_ms=0,
+                            warm_requests=0, cold_requests=0, timeouts=0,
+                            coalesced=0, fallback=0)
         self.hash = torrent_hash
         self.source_fingerprint = source_fingerprint
         self._cache_fetch = cache_fetch
@@ -209,7 +215,12 @@ class WarmRangeReader:
     def refresh(self):
         if time.monotonic() > self.deadline:
             raise SmartSeekUnavailable("SMART_SEEK_TIME_BUDGET")
-        c = self._cache_fetch()
+        started = time.perf_counter()
+        self.metrics["cache_calls"] += 1
+        try:
+            c = self._cache_fetch()
+        finally:
+            self.metrics["cache_ms"] += round((time.perf_counter()-started)*1000)
         if not isinstance(c, dict) or str(c.get("Hash", "")).lower() != self.hash:
             raise SmartSeekUnavailable("SMART_SEEK_CACHE_IDENTITY")
         p, count = c.get("PiecesLength"), c.get("PiecesCount")
@@ -263,24 +274,61 @@ class WarmRangeReader:
                 self.refresh()
                 if not self.direct_ranges and not self.warm(lo, hi):
                     raise SmartSeekUnavailable("SMART_SEEK_WAIT_CACHE")
-                self.requests += 1
-                # Charge attempted bytes even if the server times out.
-                self.bytes += length
+                # Coalesce only a fully warm aligned group, within the
+                # existing byte/request budget. Cold requests remain 64 KiB.
+                end = hi
+                if self.optimize and self.warm(lo, hi):
+                    for j in range(1, WARM_GROUP_WINDOWS):
+                        nxt = hi + 1 + (j-1)*WINDOW
+                        candidate = min(nxt+WINDOW-1, self.size-1)
+                        if (nxt >= self.size or nxt in self.windows or nxt in self.failed_windows
+                                or self.bytes+candidate-lo+1 > MAX_PAYLOAD
+                                or not self.warm(lo, candidate)):
+                            break
+                        end = candidate
+                def fetch(last):
+                    size = last-lo+1
+                    if self.bytes+size > MAX_PAYLOAD or self.requests >= 300:
+                        raise SmartSeekUnavailable("SMART_SEEK_READ_BUDGET")
+                    self.requests += 1
+                    self.bytes += size
+                    if self.optimize:
+                        self.metrics["warm_requests" if self.warm(lo,last) else "cold_requests"] += 1
+                    started = time.perf_counter()
+                    try:
+                        data = self._range_fetch(lo,last)
+                        if not isinstance(data,bytes) or len(data)!=size:
+                            raise SmartSeekUnavailable("SMART_SEEK_RANGE_SHORT")
+                        return data
+                    except SmartSeekUnavailable as exc:
+                        self.metrics["timeouts"] += int(exc.code=="SMART_SEEK_RANGE_TIMEOUT")
+                        raise
+                    finally:
+                        self.metrics["range_ms"] += round((time.perf_counter()-started)*1000)
                 try:
-                    raw = self._range_fetch(lo, hi)
-                    if not isinstance(raw, bytes) or len(raw) != length:
-                        raise SmartSeekUnavailable("SMART_SEEK_RANGE_SHORT")
+                    try:
+                        group = fetch(end)
+                    except SmartSeekUnavailable as exc:
+                        if end == hi or not is_range_transient(exc.code):
+                            raise
+                        # A warm group may be evicted. Retry the requested
+                        # original window only; never admit incomplete bytes.
+                        self.metrics["fallback"] += 1
+                        self.refresh()
+                        end = hi
+                        group = fetch(end)
                 except SmartSeekUnavailable as exc:
                     if self.direct_ranges and is_range_transient(exc.code):
                         self.failed_windows[lo] = exc.code
                     raise
-                # Warm-only callers still reject observed eviction. Direct
-                # callers admit only the exact, complete HTTP range after
-                # revalidating identity; cache residency is not a prerequisite.
                 self.refresh()
                 if not self.direct_ranges and not self.warm(lo, hi):
                     raise SmartSeekUnavailable("SMART_SEEK_WAIT_CACHE")
-                self.windows[lo] = raw
+                if end > hi:
+                    self.metrics["coalesced"] += 1
+                for offset in range(lo,end+1,WINDOW):
+                    self.windows[offset] = group[offset-lo:offset-lo+WINDOW]
+                raw = self.windows[lo]
             n = min(count, hi - at + 1)
             out.extend(raw[at - lo:at - lo + n])
             at += n
@@ -735,7 +783,7 @@ def save_capture(root, saved):
 
 
 def capture(reader, *, prior=None, max_new=120, multilingual=False,
-            buffered_continuation=False):
+            buffered_continuation=False, playback_position=None, stop_capture=None):
     if type(max_new) is not int or not 1 <= max_new <= 120:
         raise SmartSeekUnavailable("SMART_SEEK_CAPTURE_LIMIT")
     if prior is None:
@@ -782,7 +830,12 @@ def capture(reader, *, prior=None, max_new=120, multilingual=False,
     if reader.direct_ranges:
         # Prefer available windows, then the existing unique Reader hint
         # (not an attested TV playhead); unknown/multi-file stays chronological.
-        ready.sort(key=lambda i: (i not in warm_ordinals,
+        def near_playback(i):
+            if playback_position is None:
+                return False
+            stamp = round(index.points[i][0]*index.scale/1000000)
+            return playback_position-10000 <= stamp <= playback_position+120000
+        ready.sort(key=lambda i: (not near_playback(i), i not in warm_ordinals,
                     abs((index.segment + index.points[i][1]) // p - rp)
                     if rp is not None else 0, i))
     elif rp is not None:
@@ -797,7 +850,8 @@ def capture(reader, *, prior=None, max_new=120, multilingual=False,
                             and (max_new == 120 or buffered_continuation))
     cold_timeout_streak = 0
     for ordinal in ready:
-        if len(found) - before >= max_new:
+        if (len(found) - before >= max_new or
+                (stop_capture is not None and stop_capture())):
             break
         failures_before = len(reader.failed_windows) if yield_after_progress else 0
         try:
@@ -1138,7 +1192,8 @@ def aggregate_segments(root, saved, worker):
 
 
 def translate_segments(root, saved, worker, *, on_aggregate=None, fast_start=False,
-                       early_ordinals=(), buffered=False, on_capture_next=None):
+                       early_ordinals=(), buffered=False, on_capture_next=None,
+                       stop_capture=None):
     """Run only the existing checkpointed worker on committed EN segments.
 
     This candidate helper is not an Owner lifecycle entry point. Caller
@@ -1162,6 +1217,8 @@ def translate_segments(root, saved, worker, *, on_aggregate=None, fast_start=Fal
 
         capture_next = ({"capture_next": lambda: on_capture_next(plans)}
                         if on_capture_next is not None and seg == plans[-1] else {})
+        if capture_next and stop_capture is not None:
+            capture_next["stop_capture"] = stop_capture
         worker.run_embedded_segment(seg.handoff, continuation=seg.number > 1,
                                     on_revision=publish, **capture_next)
     return aggregate_segments(root, saved, worker)
@@ -1169,7 +1226,7 @@ def translate_segments(root, saved, worker, *, on_aggregate=None, fast_start=Fal
 
 def selected_capture(config, media, selected, *, private_root=None, prior=None,
                      direct_ranges=False, multilingual=False, allow_pgs=False,
-                     capture_limit=None):
+                     capture_limit=None, playback_position=None, stop_capture=None):
     """Entry seam for Owner: caller already authenticated the selected film.
     No global state, no title enumeration, no /ffp or FFmpeg.
     """
@@ -1235,6 +1292,8 @@ def selected_capture(config, media, selected, *, private_root=None, prior=None,
     rd = WarmRangeReader(size=selected.length, torrent_hash=h, torrent_size=total,
                          stream_buffer=STREAM_BUFFER, source_fingerprint=fingerprint,
                          direct_ranges=direct_ranges,
+                         optimize=(capture_limit is not None and
+                                   (prior is None or prior.index.bitmap_compression is None)),
                          cache_fetch=current_cache,
                          range_fetch=lambda lo, hi: _range(base, h, selected.id, selected.length, lo, hi))
     if prior is not None and prior.index.bitmap_compression is not None:
@@ -1248,7 +1307,9 @@ def selected_capture(config, media, selected, *, private_root=None, prior=None,
                     raise SmartSeekUnavailable("SMART_SEEK_CAPTURE_LIMIT")
                 limit = min(limit, capture_limit)
             saved = capture(rd, prior=prior, max_new=limit, multilingual=multilingual,
-                            buffered_continuation=(capture_limit is not None and not startup))
+                            buffered_continuation=(capture_limit is not None and not startup),
+                            playback_position=playback_position if not startup else None,
+                            stop_capture=stop_capture)
         except SmartSeekUnavailable as exc:
             if (not allow_pgs or not direct_ranges or not multilingual or prior is not None
                     or private_root is None or exc.code != "SMART_SEEK_EN_TEXT_TRACK_NOT_FOUND"):
@@ -1257,4 +1318,13 @@ def selected_capture(config, media, selected, *, private_root=None, prior=None,
             saved = capture_indexed_pgs(rd, private_root)
     if private_root is not None:
         save_capture(private_root, saved)
+    if capture_limit is not None:
+        try:
+            from owner_session_bridge import owner_full_trace
+            owner_full_trace("P2_SMART_SEEK_RANGE_TIMING",
+                source_fingerprint=_fingerprint(config.profile_id,h,selected.id),
+                requests=rd.requests, attempted_bytes=rd.bytes, new_cues=saved.new_cues,
+                reason=saved.range_reason or saved.state, **rd.metrics)
+        except Exception:
+            pass
     return saved

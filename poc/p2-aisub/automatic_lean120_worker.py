@@ -224,7 +224,8 @@ class AutomaticLean120Worker:
     def run_embedded_segment(self, handoff: AssumedEnglishSubtitle, *,
                              continuation: bool,
                              on_revision: Callable[[SubtitleRevision], object] | None = None,
-                             capture_next: Callable[[], object] | None = None
+                             capture_next: Callable[[], object] | None = None,
+                             stop_capture: Callable[[], object] | None = None
                              ) -> SubtitleRevision:
         """Existing worker, separate segment job; no ordinary-prefix callback.
 
@@ -236,13 +237,15 @@ class AutomaticLean120Worker:
             raise ValueError("AUTO_LEAN120_EMBEDDED_LAYOUT_INVALID")
         return AutomaticLean120Worker.run(
             self, handoff, on_revision=on_revision,
-            embedded_continuation=continuation, capture_next=capture_next)
+            embedded_continuation=continuation, capture_next=capture_next,
+            stop_capture=stop_capture)
 
     def run(self, handoff: AssumedEnglishSubtitle, *,
             on_revision: Callable[[SubtitleRevision], object] | None = None,
             max_new_windows: int | None = None,
             embedded_continuation: bool = False,
-            capture_next: Callable[[], object] | None = None
+            capture_next: Callable[[], object] | None = None,
+            stop_capture: Callable[[], object] | None = None
             ) -> SubtitleRevision:
         if capture_next is not None and not callable(capture_next):
             raise ValueError("AUTO_LEAN120_CAPTURE_CALLBACK_INVALID")
@@ -390,7 +393,11 @@ class AutomaticLean120Worker:
                                                 job=digest)
                         except Exception:
                             pass
-            translations = provider(window)
+            try:
+                translations = provider(window)
+            finally:
+                if stop_capture is not None:
+                    stop_capture()
             rows = [{"id": i, "vi": translations[i]} for i in window.ids]
             _commit_new(ready, _json_bytes({
                 "schema": "TTV-P2-LEAN120-RESULT-V1", "job": digest, "version": version,
@@ -506,6 +513,8 @@ class AutomaticLean120Worker:
         finally:
             # Cancel unstarted work; drain already-started calls so their
             # result/unknown-effect marker is preserved before releasing lock.
+            if stop_capture is not None:
+                stop_capture()
             if pool is not None:
                 pool.shutdown(wait=True, cancel_futures=True)
             lock.unlink(missing_ok=True)

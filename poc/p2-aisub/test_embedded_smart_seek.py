@@ -782,6 +782,63 @@ class EmbeddedSmartSeekTests(unittest.TestCase):
                 print("AVD15_OFFLINE_SCHEDULE="+"-".join(map(str,schedule))+
                       " CUES=502 CALLS="+str(len(provider.calls))+" RESUME_NO_REPLAY")
 
+    def test_avd16_warm_group_reduces_round_trips_without_cold_overread(self):
+        from owner_embedded_smart_seek import WINDOW
+        size=WINDOW*8
+        blob=bytes(range(256))*(size//256)
+        for optimize,warm,expected in ((False,True,4),(True,True,1),(True,False,4)):
+            with self.subTest(optimize=optimize,warm=warm):
+                calls=[]
+                def fetch(lo,hi):
+                    calls.append((lo,hi))
+                    return blob[lo:hi+1]
+                cache={"Hash":H,"PiecesLength":WINDOW,"PiecesCount":8,
+                    "Pieces":{str(i):{"Id":i,"Completed":warm} for i in range(8)},"Readers":[]}
+                reader=WarmRangeReader(size=size,torrent_hash=H,source_fingerprint="b"*64,
+                    direct_ranges=True,optimize=optimize,cache_fetch=lambda:cache,range_fetch=fetch)
+                for i in range(4):
+                    self.assertEqual(reader.get(i*WINDOW+19,12),blob[i*WINDOW+19:i*WINDOW+31])
+                self.assertEqual(len(calls),expected)
+                self.assertEqual(reader.metrics["cache_calls"],1+2*expected)
+                self.assertEqual(reader.bytes,4*WINDOW)
+                if optimize and not warm:
+                    self.assertTrue(all(hi-lo+1==WINDOW for lo,hi in calls))
+    def test_avd16_warm_group_transient_falls_back_but_identity_does_not(self):
+        from owner_embedded_smart_seek import WINDOW
+        size=WINDOW*4
+        cache={"Hash":H,"PiecesLength":WINDOW,"PiecesCount":4,
+               "Pieces":{str(i):{"Id":i,"Completed":True} for i in range(4)},"Readers":[]}
+        for code in ("SMART_SEEK_RANGE_TIMEOUT","SMART_SEEK_RANGE_MISMATCH"):
+            with self.subTest(code=code):
+                calls=[]
+                def fetch(lo,hi):
+                    calls.append((lo,hi))
+                    if hi-lo+1>WINDOW:raise SmartSeekUnavailable(code)
+                    return b"x"*(hi-lo+1)
+                reader=WarmRangeReader(size=size,torrent_hash=H,source_fingerprint="b"*64,
+                    direct_ranges=True,optimize=True,cache_fetch=lambda:cache,range_fetch=fetch)
+                if code.endswith("MISMATCH"):
+                    with self.assertRaisesRegex(SmartSeekUnavailable,code):reader.get(0,12)
+                    self.assertEqual(len(calls),1)
+                    self.assertEqual(reader.windows,{})
+                else:
+                    self.assertEqual(reader.get(0,12),b"x"*12)
+                    self.assertEqual(len(calls),2)
+                    self.assertEqual(reader.metrics["fallback"],1)
+    def test_avd16_playback_priority_and_cooperative_stop(self):
+        blob=fixture(100)
+        count=(len(blob)+65535)//65536
+        cache={"Hash":H,"PiecesLength":65536,"PiecesCount":count,
+            "Pieces":{str(i):{"Id":i,"Completed":True} for i in range(count)},"Readers":[]}
+        def reader():
+            return WarmRangeReader(size=len(blob),torrent_hash=H,source_fingerprint="b"*64,
+                direct_ranges=True,cache_fetch=lambda:cache,range_fetch=lambda lo,hi:blob[lo:hi+1])
+        first=capture(reader(),max_new=8)
+        later=capture(reader(),prior=first,max_new=2,playback_position=150000)
+        self.assertEqual(tuple(x[0] for x in later.cues if x[0]>=8),(70,71))
+        stopped=capture(reader(),prior=later,max_new=2,stop_capture=lambda:True)
+        self.assertEqual(stopped.cues,later.cues)
+
     def test_avd15_fixed_buffer_and_existing_pool_overlap(self):
         from owner_embedded_smart_seek import (
             EmbeddedIndex, read_segments, translate_segments, next_segment_limit,

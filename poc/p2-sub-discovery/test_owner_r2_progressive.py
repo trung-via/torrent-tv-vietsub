@@ -574,7 +574,7 @@ class R2RollingTests(unittest.TestCase):
         p4 = wiring.p4_gateway
         def step(capture, *, resume=False):
             def warm(media, *, selected, private_root, direct_ranges=False, multilingual=False,
-                     allow_pgs=False, capture_limit=None):
+                     allow_pgs=False, capture_limit=None, playback_position=None, stop_capture=None):
                 self.assertEqual(direct_ranges, manual or flow3)
                 self.assertTrue(multilingual)
                 self.assertEqual(allow_pgs, manual)

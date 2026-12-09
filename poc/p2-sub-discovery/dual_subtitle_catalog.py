@@ -202,7 +202,7 @@ class DualSubtitleCatalog:
         return load_manual_capture(self.root, fingerprint, selected.length, allow_pgs=manual_embedded)
 
     def capture_embedded(self, media, fingerprint, selected, reader, *, manual_embedded=False, flow3=False,
-                         capture_limit=None):
+                         capture_limit=None, playback_position=None, stop_capture=None):
         """One bounded step through the existing Owner; manual intent permits demand reads."""
         from owner_torrserver_embedded_en import OwnerTorrServerEmbeddedEnglishReader
         from owner_embedded_smart_seek import EmbeddedCapture
@@ -213,7 +213,9 @@ class DualSubtitleCatalog:
         saved = reader.extract_warm(media, selected=selected, private_root=self.root,
                                     direct_ranges=(manual_embedded or flow3),
                                     multilingual=True, **({"allow_pgs": True} if manual_embedded else {}),
-                                    **({"capture_limit": capture_limit} if capture_limit is not None else {}))
+                                    **({"capture_limit": capture_limit} if capture_limit is not None else {}),
+                                    **({"playback_position": playback_position} if playback_position is not None else {}),
+                                    **({"stop_capture": stop_capture} if stop_capture is not None else {}))
         durable = self.read_embedded(media, fingerprint, selected,
                                      manual_embedded=manual_embedded, flow3=flow3)
         if (not isinstance(saved, EmbeddedCapture) or durable is None
