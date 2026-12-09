@@ -8,7 +8,7 @@ $py=@'
 import ast,hashlib,json,os,pathlib,re,sys,time
 from urllib.request import Request,build_opener,ProxyHandler,HTTPRedirectHandler
 root=pathlib.Path(os.environ["LOCALAPPDATA"])/"TorrentTVVietsub"/"OwnerBridge"
-out=dict(health="UNVERIFIED",modules=0,event="NONE",mode="NONE",age=-1,claim=0,reason="NONE",capture="NONE",trace="NONE",source_cues=-1,vi_cues=-1,ffp="NOT_RUN",en_text=0,other_text=0,unknown_text=0,bitmap=0,ass=0,vi_text=0,container="UNKNOWN",p4_200=0,lang="UNKNOWN",bitmap_codec="NONE",bitmap_lang="UNKNOWN",tesseract="MISSING",ffmpeg="MISSING",pyav="MISSING",sample="NOT_RUN",sample_ms=-1,sample_bytes=0,sample_cues=0,sample_first_ms=-1,sample_last_ms=-1,decode_ms=-1,index_state="NOT_RUN",index_points=0,index_ms=-1,index_first_ms=-1,index_last_ms=-1,index_samples=0,index_groups=0,index_simple=0,index_duration=0,index_visible=0,index_clear=0,index_end=0,index_epoch=0)
+out=dict(health="UNVERIFIED",modules=0,event="NONE",mode="NONE",age=-1,claim=0,reason="NONE",capture="NONE",trace="NONE",source_cues=-1,vi_cues=-1,ffp="NOT_RUN",en_text=0,other_text=0,unknown_text=0,bitmap=0,ass=0,vi_text=0,container="UNKNOWN",p4_200=0,lang="UNKNOWN",bitmap_codec="NONE",bitmap_lang="UNKNOWN",tesseract="MISSING",ffmpeg="MISSING",pyav="MISSING",sample="NOT_RUN",sample_ms=-1,sample_bytes=0,sample_cues=0,sample_first_ms=-1,sample_last_ms=-1,decode_ms=-1,index_state="NOT_RUN",index_points=0,index_ms=-1,index_first_ms=-1,index_last_ms=-1,index_samples=0,index_groups=0,index_simple=0,index_duration=0,index_visible=0,index_clear=0,index_end=0,index_epoch=0,index_compression="NONE",index_decoded=0,index_raw_invalid=0,index_pts_match=0,index_first_kind="NONE")
 def read(p,cap=8192):
     if p.is_symlink() or not p.is_file() or not 0<p.stat().st_size<=cap:raise ValueError("READ")
     return json.loads(p.read_bytes())
@@ -110,19 +110,28 @@ def main():
                 if s.selected_file_layout(c["Torrent"],th,idx,row["path"],size,defer_missing=True)!=total:raise s.SmartSeekUnavailable("SMART_SEEK_PIECE_MAPPING_CHANGED")
                 return c
             reader=s.WarmRangeReader(size=size,torrent_hash=th,torrent_size=total,stream_buffer=s.STREAM_BUFFER,source_fingerprint=fp,direct_ranges=True,cache_fetch=cache,range_fetch=lambda lo,hi:s._range(base,th,idx,size,lo,hi))
+            encoding={}
             def select(raw,**kw):
                 choices=[]
                 for ident,value,_ in s.children(raw):
                     if ident!=0xAE:continue
                     f=s.fields(value)
-                    if s.number(f.get(0x83,b"\0"))==17 and f.get(0x86)==b"S_HDMV/PGS" and s._source_language(f.get(0x22B59D,f.get(0x22B59C,b"und")))=="ja":choices.append(s.number(f[0xD7]))
+                    if s.number(f.get(0x83,b"\0"))==17 and f.get(0x86)==b"S_HDMV/PGS" and s._source_language(f.get(0x22B59D,f.get(0x22B59C,b"und")))=="ja":
+                        choices.append(s.number(f[0xD7]))
+                        if 0x6D80 in f:
+                            enc=[s.fields(b) for i,b,_ in s.children(f[0x6D80]) if i==0x6240]
+                            if len(enc)!=1 or s.number(enc[0].get(0x5033,b"\0"))!=0 or s.number(enc[0].get(0x5032,b"\1"))!=1 or 0x5034 not in enc[0]:raise s.SmartSeekUnavailable("SMART_SEEK_PGS_ENCODING_UNSUPPORTED")
+                            comp=s.fields(enc[0][0x5034])
+                            encoding["algo"]=s.number(comp.get(0x4254,b"\0"))
+                            encoding["settings"]=comp.get(0x4255,b"")
+                            out["index_compression"]={0:"ZLIB",3:"HEADER_STRIP"}.get(encoding["algo"],"OTHER")
                 if len(choices)!=1:raise s.SmartSeekUnavailable("SMART_SEEK_PGS_TRACK_UNVERIFIED")
                 return choices[0],"ja"
             # Diagnostic override in this disposable process only, no writes to Owner source.
             s._select_track=select
             ix=s.read_index(reader,multilingual=True)
             out.update(index_points=len(ix.points),index_first_ms=round(ix.points[0][0]*ix.scale/1000000),index_last_ms=round(ix.points[-1][0]*ix.scale/1000000),index_state="INDEX_READ")
-            for ct,co,rel in ix.points[:16]:
+            for ct,co,rel in ix.points[:32]:
                 eid,q,n=reader.header(ix.segment+co)
                 if eid!=0x1F43B675:raise s.SmartSeekUnavailable("SMART_SEEK_CLUSTER_INVALID")
                 end=s._end(q,n,ix.segment_end)
@@ -140,7 +149,19 @@ def main():
                 track,width=s.vint(block,0,size=True)
                 if track!=ix.track or len(block)<width+3 or block[width+2]&6:raise s.SmartSeekUnavailable("SMART_SEEK_BLOCK_INVALID")
                 out["index_samples"]+=1;out["index_duration"]+=int(duration)
-                body=block[width+3:];pos=0
+                body=block[width+3:]
+                if encoding.get("algo")==0:
+                    import zlib
+                    dec=zlib.decompressobj()
+                    body=dec.decompress(body,262145)
+                    if len(body)>262144 or not dec.eof or dec.unused_data or dec.unconsumed_tail:raise s.SmartSeekUnavailable("SMART_SEEK_PGS_ZLIB_INVALID")
+                elif encoding.get("algo")==3:
+                    body=encoding["settings"]+body
+                elif encoding:
+                    raise s.SmartSeekUnavailable("SMART_SEEK_PGS_ENCODING_UNSUPPORTED")
+                out["index_decoded"]+=1
+                if out["index_first_kind"]=="NONE" and body:out["index_first_kind"]="KIND_%02X"%body[0]
+                pos=0
                 while pos<len(body):
                     if pos+3>len(body):raise s.SmartSeekUnavailable("SMART_SEEK_PGS_SEGMENT_INVALID")
                     kind=body[pos];n=int.from_bytes(body[pos+1:pos+3],"big");stop=pos+3+n
