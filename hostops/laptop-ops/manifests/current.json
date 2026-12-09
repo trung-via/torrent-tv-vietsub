@@ -1,9 +1,9 @@
 {
   "schema": "TTV-LAPTOP-HOSTOPS-OPERATION-V1",
-  "operation": "owner-avd15-preflight",
-  "category": "diagnostics",
+  "operation": "owner-r04-tv-pair-resume",
+  "category": "owner-maintenance",
   "risk": "ROUTINE",
-  "script_path": "hostops/laptop-ops/operations/owner-avd15-preflight.ps1",
-  "script_sha256": "71d004f5e34068431dca2d116f6d8197002934452e2619daa797175bf35eff74",
+  "script_path": "hostops/laptop-ops/operations/r04-tv-pair-resume.ps1",
+  "script_sha256": "611418a162237d0bb80149200fd425387047803fc32955f3b1157870a32bd288",
   "arguments": []
 }

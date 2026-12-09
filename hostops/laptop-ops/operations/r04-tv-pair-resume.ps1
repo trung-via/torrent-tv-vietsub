@@ -1,4 +1,4 @@
-# R04 continuation: reuse current PC identity and stage only the Redmi P4 pairing.
+# Human-authorized re-pair after accidental revoke; reuse existing PC identity and ADB.
 Set-StrictMode -Version Latest
 $ErrorActionPreference='Stop'
 if($env:GITHUB_ACTIONS -eq 'true' -or -not [Environment]::UserInteractive){throw 'OWNER_CONTEXT_REQUIRED'}
@@ -88,59 +88,43 @@ function VerifyPair {
     Hold 'LAN_EXISTING_ENDPOINT_NOT_READY'
 }
 function StageTV {
-    if (-not $newPair) { $script:tvStage = 'NOT_NEEDED'; return }
-    if (-not $tvReady) { $script:tvStage = 'ADB_NOT_READY'; return }
-    # Recheck the same authorized device immediately before its app-only change.
-    $original = $tvSerial
-    $script:tvReady = $false
-    ProbeTV
-    if (-not $tvReady -or $tvSerial -cne $original) { $script:tvStage = 'ADB_NOT_READY'; return }
-    $token = Join-Path $p4 'pairing-token.txt'
-    $staged = @(& $adb -s $tvSerial shell run-as $pkg sha256sum files/p4-owner-bootstrap-v1.txt 2>$null)
-    if ($LASTEXITCODE -eq 0 -and $staged.Count -eq 1 -and ([string]$staged[0]).Split(' ')[0] -ceq (Hash $token)) {
-        $script:tvStage = 'STAGED_PENDING_PLAYER_IMPORT'
-        return
+    if (!$tvReady) { $script:tvStage='ADB_NOT_READY';return }
+    $original=$tvSerial;$script:tvReady=$false;ProbeTV
+    if (!$tvReady -or $tvSerial -cne $original) { $script:tvStage='ADB_NOT_READY';return }
+    $token=Join-Path $p4 'pairing-token.txt'
+    $bootstrap='files/p4-owner-bootstrap-v1.txt'
+    $prefs='shared_prefs/p4-tv-paired-pc-v2-tls.xml'
+    function Imported {
+        foreach($key in @('host','port','iv','sealed')){
+            & $adb -s $tvSerial shell run-as $pkg grep -q $key $prefs 2>$null | Out-Null
+            if($LASTEXITCODE -ne 0){return $false}
+        }
+        return $true
     }
-    # Do not interrupt a foreground player; preserve any existing session.
-    $activity=((& $adb -s $tvSerial shell dumpsys activity activities 2>$null)|Out-String)
-    if($LASTEXITCODE -ne 0 -or -not $activity){$script:tvStage='ACTIVITY_UNVERIFIED';return}
-    if($activity -match '(?im)(?:mResumedActivity|topResumedActivity).*com\.spacesarmat\.omp\.test/.*(?:PlayerActivity|NativePlayer)'){$script:tvStage='PLAYER_ACTIVE';return}
-    $nonce = [Guid]::NewGuid().ToString('N')
-    $bootstrap = 'files/p4-owner-bootstrap-v1.txt'
-    $prefs = 'shared_prefs/p4-tv-paired-pc-v2-tls.xml'
-    $oldNames = @($prefs,($prefs + '.bak'),$bootstrap)
-    $moved = [System.Collections.Generic.List[object]]::new()
-    $wrote = $false
-    try {
-        & $adb -s $tvSerial shell am force-stop $pkg 2>$null | Out-Null
-        if ($LASTEXITCODE -ne 0) { throw 'LAN_TV_APP_STOP_FAILED' }
-        foreach ($old in $oldNames) {
-            & $adb -s $tvSerial shell run-as $pkg ls $old 2>$null | Out-Null
-            if ($LASTEXITCODE -ne 0) { continue }
-            $saved = $old + '.pre-rebind-' + $nonce
-            & $adb -s $tvSerial shell run-as $pkg mv $old $saved 2>$null | Out-Null
-            if ($LASTEXITCODE -ne 0) { throw 'LAN_TV_PAIR_BACKUP_FAILED' }
-            $moved.Add(@{old=$old;saved=$saved})
+    if(Imported){$script:tvStage='LOCAL_IMPORT_PRESENT';return}
+    $existing=@(& $adb -s $tvSerial shell run-as $pkg sha256sum $bootstrap 2>$null)
+    if($LASTEXITCODE -eq 0){
+        if($existing.Count -eq 1 -and ([string]$existing[0]).Split(' ')[0] -ceq (Hash $token)){
+            $script:tvStage='STAGED_PENDING_PLAYER_IMPORT';return
         }
-        $token = Join-Path $p4 'pairing-token.txt'
-        $wrote = $true
-        $proc = Start-Process -FilePath $adb -ArgumentList @('-s',$tvSerial,'shell','-T','run-as',$pkg,'dd',('of=' + $bootstrap)) -NoNewWindow -Wait -PassThru -RedirectStandardInput $token -RedirectStandardOutput (Join-Path $pairBackup 'adb-private-out.log') -RedirectStandardError (Join-Path $pairBackup 'adb-private-err.log') -ErrorAction Stop
-        if ($proc.ExitCode -ne 0) { throw 'LAN_TV_TOKEN_STAGE_FAILED' }
-        $hash = @(& $adb -s $tvSerial shell run-as $pkg sha256sum $bootstrap 2>$null)
-        if ($LASTEXITCODE -ne 0 -or $hash.Count -ne 1 -or ([string]$hash[0]).Split(' ')[0] -cne (Hash $token)) { throw 'LAN_TV_TOKEN_VERIFY_FAILED' }
-        $script:tvStage = 'STAGED_PENDING_PLAYER_IMPORT'
-    } catch {
-        $rollback = $true
-        if ($wrote) {
-            & $adb -s $tvSerial shell run-as $pkg mv $bootstrap ($bootstrap + '.failed-' + $nonce) 2>$null | Out-Null
-            if ($LASTEXITCODE -ne 0) { $rollback = $false }
-        }
-        foreach ($row in $moved) {
-            & $adb -s $tvSerial shell run-as $pkg mv $row.saved $row.old 2>$null | Out-Null
-            if ($LASTEXITCODE -ne 0) { $rollback = $false }
-        }
-        $script:tvStage = if ($rollback) { 'STAGE_FAILED_ROLLED_BACK' } else { 'STAGE_FAILED_RECONCILE' }
+        $script:tvStage='EXISTING_BOOTSTRAP_CONFLICT';return
     }
+    # Stage only into the preauthorized app UID. No force-stop, preference
+    # removal, new PC identity, cache clearing or provider activation.
+    $tmp=$bootstrap+'.'+$rq.nonce
+    $proc=Start-Process -FilePath $adb -ArgumentList @('-s',$tvSerial,'shell','-T','run-as',$pkg,'dd',('of='+$tmp)) -NoNewWindow -Wait -PassThru -RedirectStandardInput $token -RedirectStandardOutput (Join-Path $pairBackup 'adb-private-out.log') -RedirectStandardError (Join-Path $pairBackup 'adb-private-err.log') -ErrorAction Stop
+    if($proc.ExitCode -ne 0){$script:tvStage='PRIVATE_STAGE_FAILED';return}
+    $hash=@(& $adb -s $tvSerial shell run-as $pkg sha256sum $tmp 2>$null)
+    if($LASTEXITCODE -ne 0 -or $hash.Count -ne 1 -or ([string]$hash[0]).Split(' ')[0] -cne (Hash $token)){
+        $script:tvStage='PRIVATE_STAGE_HASH_FAILED';return
+    }
+    & $adb -s $tvSerial shell run-as $pkg mv -n $tmp $bootstrap 2>$null | Out-Null
+    if($LASTEXITCODE -ne 0){$script:tvStage='PUBLISH_UNCERTAIN';return}
+    $pending=@(& $adb -s $tvSerial shell run-as $pkg sha256sum $bootstrap 2>$null)
+    if($LASTEXITCODE -eq 0 -and $pending.Count -eq 1 -and ([string]$pending[0]).Split(' ')[0] -ceq (Hash $token)){
+        $script:tvStage='STAGED_PENDING_PLAYER_IMPORT'
+    }elseif(Imported){$script:tvStage='LOCAL_IMPORT_PRESENT'}
+    else{$script:tvStage='PUBLISH_UNCERTAIN'}
 }
 
 function Ready {
