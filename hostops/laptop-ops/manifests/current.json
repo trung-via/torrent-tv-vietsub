@@ -1,9 +1,9 @@
 {
   "schema": "TTV-LAPTOP-HOSTOPS-OPERATION-V1",
-  "operation": "owner-r04-tv-pair-resume",
-  "category": "diagnostics",
+  "operation": "owner-avd17-cinematic-demo",
+  "category": "development",
   "risk": "ROUTINE",
-  "script_path": "hostops/laptop-ops/operations/r04-tv-pair-resume.ps1",
-  "script_sha256": "38def4c13ec7f334f08e1ab8d57835b1e5d5355325d164a31788fd518d22cd00",
+  "script_path": "hostops/laptop-ops/operations/owner-avd17-cinematic-demo.ps1",
+  "script_sha256": "3c2745938cbd6f2c1b766bb0db53014f0df901301bdd45cbfc8f08a9d453060a",
   "arguments": []
 }
