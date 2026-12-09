@@ -307,6 +307,8 @@ class AutomaticVietsubFlow:
         saved = catalog.read_embedded(media, fingerprint, selected,
                                       manual_embedded=manual_embedded, flow3=flow3)
         prior_count = len(saved.cues) if saved is not None else 0
+        if not (manual_embedded or flow3):
+            adaptive_playback = None
         early = adaptive_membership(self.cache_root, saved, self.worker,
                                     adaptive_playback, self._adaptive_capture)
         if early:
