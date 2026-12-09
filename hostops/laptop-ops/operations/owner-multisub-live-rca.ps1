@@ -8,7 +8,7 @@ $py=@'
 import ast,hashlib,json,os,pathlib,re,sys,time
 from urllib.request import Request,build_opener,ProxyHandler,HTTPRedirectHandler
 root=pathlib.Path(os.environ["LOCALAPPDATA"])/"TorrentTVVietsub"/"OwnerBridge"
-out=dict(health="UNVERIFIED",modules=0,event="NONE",mode="NONE",age=-1,claim=0,reason="NONE",capture="NONE",trace="NONE",source_cues=-1,vi_cues=-1,steps=[],snapshots=[],segments=[],p4_200=0,p4_session_200=0,voice_status=0,cache_state="NOT_READ",event_trace_count=0,elapsed_ms=-1,active_jobs=0,first_commit_ms=-1,first_capture_ms=-1,latest_end_ms=-1,first_end_ms=-1,clear_count=0,index_points=0)
+out=dict(health="UNVERIFIED",modules=0,event="NONE",mode="NONE",age=-1,claim=0,reason="NONE",capture="NONE",trace="NONE",source_cues=-1,vi_cues=-1,steps=[],snapshots=[],segments=[],p4_200=0,p4_session_200=0,voice_status=0,cache_state="NOT_READ",event_trace_count=0,elapsed_ms=-1,active_jobs=0,first_commit_ms=-1,first_capture_ms=-1,latest_end_ms=-1,first_end_ms=-1,clear_count=0,index_points=0,block_type="NONE",block_code="NONE",block_site="NONE",handoff="NOT_RUN",pending_count=0,ocr_blank_lines=0,ocr_cr_count=0,ocr_arrow_count=0)
 
 def read(p,cap=8192):
     if p.is_symlink() or not p.is_file() or not 0<p.stat().st_size<=cap:raise ValueError("READ")
@@ -63,6 +63,24 @@ def main():
                     m=re.fullmatch(r"(?:[A-Za-z_][A-Za-z0-9_.]*): ((?:SMART_SEEK|EMBEDDED_EN|AUTO_LEAN120|LEAN120|P4|V3|DUAL|AGY|OWNER_BRIDGE|AUTO|ASSUMED_SOURCE)_[A-Z0-9_]{1,80}|INVALID_VINT|TRUNCATED_EBML)",z.strip())
                     if m:out["reason"]=m.group(1)
             if k=="'P2_EVENT_FINISHED'":out["trace"]="EVENT_FINISHED"
+        except Exception:continue
+    # Extract only controlled exception type/code and Python function, no raw messages.
+    for i,line in enumerate(ls):
+        if not line.startswith("OWNER_FULL_TRACE 'P2_EVENT_BLOCKED' "):continue
+        try:
+            ctx=ast.literal_eval(line.split(" ",2)[2])
+            if ctx.get("event_id")!=eid:continue
+            for z in ls[i+1:i+100]:
+                if z.startswith("OWNER_FULL_TRACE "):break
+                loc=re.search(r'File "[^"]+[/\\]([A-Za-z_][A-Za-z0-9_]*\.py)", line (\d+), in ([A-Za-z_][A-Za-z0-9_]*)$',z.strip())
+                if loc:out["block_site"]=(loc.group(1).replace(".py","")+"_"+loc.group(2)+"_"+loc.group(3)).upper()[:100]
+                m=re.fullmatch(r"(?:[A-Za-z_][A-Za-z0-9_.]*\.)?([A-Za-z_][A-Za-z0-9_]*):(?: (.*))?",z.strip())
+                if m:
+                    typ=m.group(1)
+                    if typ.endswith(("Error","Unavailable","Rejected","Exception")):
+                        out["block_type"]=typ.upper()
+                        msg=m.group(2) or ""
+                        out["block_code"]=msg if re.fullmatch(r"[A-Z][A-Z0-9_]{2,100}",msg) else "MESSAGE_NOT_CODE"
         except Exception:continue
     # Aggregate trace from exact event; do not emit text, identities or paths.
     prev=None
@@ -125,6 +143,32 @@ def main():
             out["segments"].append([int(v["number"]),len(v["ordinals"]),ms(q),len(times),min(times,default=-1),max(times,default=-1),len(pending),min(pending,default=-1)])
             if times and (out["first_commit_ms"]<0 or min(times)<out["first_commit_ms"]):out["first_commit_ms"]=min(times)
         except Exception:continue
+
+    try:
+        # Reconstruct the pending handoff in memory using exact installed source.
+        for name in ("p2-aisub","p2-sub-discovery"):
+            sys.path.insert(0,str(root/"app"/"poc"/name))
+        import owner_embedded_smart_seek as smart
+        if not snaps: return
+        latest=read(snaps[-1],16*1024*1024)["payload"]
+        saved=smart.load_manual_capture(cache,fp,latest["index"]["file_size"],allow_pgs=True)
+        used=set()
+        for q in sorted(folder.glob("segment-*.json"))[:64]:
+            used.update(read(q)["ordinals"])
+        found=smart._validate_capture(saved,saved.index.source_fingerprint,saved.index.file_size)
+        pending=tuple(sorted(set(found)-used))[:120]
+        out["pending_count"]=len(pending)
+        for o in pending:
+            txt=found[o][2]
+            out["ocr_blank_lines"]+=int(bool(re.search(r"\n[ \t\r]*\n",txt)))
+            out["ocr_cr_count"]+=int("\r" in txt)
+            out["ocr_arrow_count"]+=int("-->" in txt)
+        if pending:
+            smart._segment_handoff(saved.index,found,pending)
+            out["handoff"]="IN_MEMORY_PASS"
+    except Exception as exc:
+        code=str(exc)
+        out["handoff"]=code if re.fullmatch(r"[A-Z][A-Z0-9_]{2,100}",code) else "OTHER_EXCEPTION"
 
 try:main()
 except Exception:out["trace"]="READ_INCOMPLETE"

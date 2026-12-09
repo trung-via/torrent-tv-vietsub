@@ -4,6 +4,6 @@
   "category": "diagnostics",
   "risk": "ROUTINE",
   "script_path": "hostops/laptop-ops/operations/owner-multisub-live-rca.ps1",
-  "script_sha256": "26274dc313b0fee408fbde32d2452eb0b4e91b95356028d8af634bee9c1aed28",
+  "script_sha256": "43d224369d0a937d5f5484b8b5a43597bdc552170ea7909ae6efb290959be110",
   "arguments": []
 }

@@ -1359,12 +1359,12 @@ for ($i=0; $i -lt $waitSeconds; $i++) {
         $f=Join-Path $outbox ('multisub-live-rca-'+$nonce+'.json')
         $v=Get-Content -LiteralPath $f -Raw|ConvertFrom-Json
         if($v.schema -cne 'TTV-MULTISUB-LIVE-RCA-V1' -or $v.nonce -cne $nonce){throw 'BENCH_RECEIPT_INVALID'}
-        foreach($key in @('health','event','mode','reason','capture','trace','cache_state')){
+        foreach($key in @('health','event','mode','reason','capture','trace','cache_state','block_type','block_code','block_site','handoff')){
             $value=[string]$v.data.$key
             if($value -cnotmatch '^[A-Z0-9_]{1,100}$'){throw 'BENCH_VALUE_INVALID'}
             Write-Output ('PGS_BENCH_'+$key.ToUpperInvariant()+'='+$value)
         }
-        foreach($key in @('modules','age','claim','source_cues','vi_cues','p4_200','p4_session_200','event_trace_count','elapsed_ms','active_jobs','first_commit_ms','first_capture_ms','latest_end_ms','first_end_ms','clear_count','index_points')){
+        foreach($key in @('modules','age','claim','source_cues','vi_cues','p4_200','p4_session_200','event_trace_count','elapsed_ms','active_jobs','first_commit_ms','first_capture_ms','latest_end_ms','first_end_ms','clear_count','index_points','pending_count','ocr_blank_lines','ocr_cr_count','ocr_arrow_count')){
             $value=[long]$v.data.$key
             Write-Output ('PGS_BENCH_'+$key.ToUpperInvariant()+'='+$value)
         }
