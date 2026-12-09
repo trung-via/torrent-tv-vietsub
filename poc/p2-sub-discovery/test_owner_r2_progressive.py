@@ -953,6 +953,41 @@ class R2RollingTests(unittest.TestCase):
         self.assertIsNone(self.registry._recover_handoff(self.flow, FP, MEDIA))
         self.assertEqual(self.provider.calls, [])
 
+    def test_native_multilingual_catalog_to_rolling_and_final(self):
+        from agy_v13_browser_evidence import make_v13_acquirer, VERIFICATION_REVISION
+        from agy_v13_native_producer import _job, _write
+        self.flow.source_acquirer = make_v13_acquirer(lambda *_: None)
+        self.flow.dual_mode = True
+        raw = self.source.read_bytes().replace(b"_EN_", b"_FR_")
+        asset = Asset(0, "fr", "srt", raw, hashlib.sha256(raw).hexdigest(), 240)
+        file = write_private_cache(self.cache, MEDIA, asset)
+        job = _job(self.cache, MEDIA)
+        job.mkdir(parents=True)
+        _write(job / "verified.json", {"filename": MEDIA.filename, "sha256": asset.sha256,
+              "cues": asset.cues, "verification_revision": VERIFICATION_REVISION,
+              "language": "fr"})
+        receipt = DualSubtitleCatalog(self.cache, native=True).record(
+            MEDIA, FP, "ai_en", asset, file, release_matched=True)
+        self.assertEqual(receipt.language, "fr")
+        self.handoff = self.registry._recover_handoff(self.flow, FP, MEDIA)
+        self.assertEqual(self.handoff.source_language, "fr")
+        self.assertEqual(self.handoff.source_bytes, raw)
+        feed = self.activate("1" * 32)
+        self.assertIsNone(feed.latest())
+        result = self.run_worker()
+        self.assertTrue(result.complete)
+        self.assertEqual(decode_latest_test_only(feed)["translated_count"], 240)
+        calls = list(self.provider.calls)
+        self.registry.register(media=MEDIA, source_fingerprint=FP, tv_session_id=SESSION,
+            flow=self.flow, result=AutoResult("VIETSUB_READY", cue_count=240, translated_cues=240))
+        ready = self.registry.resolve_ai_default(MEDIA_KEY)
+        self.assertEqual(ready.source_language, "fr")
+        self.assertEqual(ready.payload, result.payload)
+        restored = self.registry._recover_handoff(self.flow, FP, MEDIA)
+        self.assertEqual(restored, self.handoff)
+        self.run_worker()
+        self.assertEqual(self.provider.calls, calls)
+
     def test_native_p4_uses_active_pointer_for_rolling_and_completed_source(self):
         from agy_v13_browser_evidence import make_v13_acquirer, VERIFICATION_REVISION
         from agy_v13_native_producer import _job, _write

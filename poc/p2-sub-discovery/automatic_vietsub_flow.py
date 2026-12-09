@@ -30,6 +30,7 @@ from owner_vietsub_pipeline import (
 )
 from vi_en_fallback import discover_dual_candidates, select_vi_then_en
 from dual_subtitle_catalog import DualSubtitleCatalog
+from translator_gateway import valid_source_language
 
 @dataclass(frozen=True)
 class AutoPermissions:
@@ -474,7 +475,7 @@ class AutomaticVietsubFlow:
                     # the existing native OpenSubtitles EN route.
                     ai = catalog.read(media, fingerprint, "ai_en")
                     if ai is not None:
-                        asset = Asset(0, "en", "srt", ai.file.read_bytes(), ai.sha256, ai.cues)
+                        asset = Asset(0, ai.language, "srt", ai.file.read_bytes(), ai.sha256, ai.cues)
                         ai = catalog.record(media, fingerprint, "f3_en", asset,
                                             ai.file, release_matched=True)
         else:
@@ -495,7 +496,7 @@ class AutomaticVietsubFlow:
             return AutoResult("REVIEW_REQUIRED")
         if ai is not None:
             data = ai.file.read_bytes()
-            source = Asset(0, "en", "srt", data, ai.sha256, ai.cues)
+            source = Asset(0, ai.language, "srt", data, ai.sha256, ai.cues)
             translated = self._reuse_finished_translation(source, ai.file)
             if translated is None:
                 translated = self.after_en_cached(source, ai.file)
@@ -546,7 +547,8 @@ class AutomaticVietsubFlow:
                     self.emit("AUTO_EN_SOURCE=AGY_OPENSUB_NO_MATCH")
                     return AutoResult("REVIEW_REQUIRED")
                 raise
-            if (not isinstance(en_asset, Asset) or en_asset.language != "en"
+            if (not isinstance(en_asset, Asset)
+                    or not (valid_source_language(en_asset.language) if native else en_asset.language == "en")
                     or en_asset.fmt != "srt"):
                 raise ValueError("AUTO_AGY_EN_SOURCE_INVALID")
             # Persist verified EN before checking translation availability.

@@ -137,8 +137,11 @@ def _digest(data):
 
 
 def _receipt(media, asset):
-    return {"filename": media.filename, "sha256": asset.sha256,
-            "cues": asset.cues, "verification_revision": VERIFICATION_REVISION}
+    row = {"filename": media.filename, "sha256": asset.sha256,
+           "cues": asset.cues, "verification_revision": VERIFICATION_REVISION}
+    if asset.language != "en":
+        row["language"] = asset.language
+    return row
 
 
 def _receipt_matches(row, media, asset):
@@ -206,7 +209,7 @@ def recover_comparison_rejected(run, media):
     return asset
 
 
-def native_cache_verified(root, media, sha, cues):
+def native_cache_verified(root, media, sha, cues, *, language="en"):
     """A V13 receipt or a previously independently staged exact EN source."""
     try:
         job = _job(root, media)
@@ -215,17 +218,19 @@ def native_cache_verified(root, media, sha, cues):
         row = _json(job / "verified.json", 4096)
         expected = {"filename": media.filename, "sha256": sha, "cues": cues,
                     "verification_revision": VERIFICATION_REVISION}
+        if language != "en":
+            expected["language"] = language
         if row == expected:
             return True
         if isinstance(row, dict) and all(row.get(k) == expected[k] for k in ("filename", "sha256", "cues")):
             _, asset = _retained_verified(job, media)
-            return (asset.sha256, asset.cues) == (sha, cues)
+            return (asset.sha256, asset.cues, asset.language) == (sha, cues, language)
     except (OSError, ValueError, TypeError, KeyError, AgyEnglishUnavailable):
         pass
     from brain_english_inbox import acquire_brain_english
     try:
         staged = acquire_brain_english(media, root)
-        return staged.sha256 == sha and staged.cues == cues
+        return language == "en" and staged.sha256 == sha and staged.cues == cues
     except (OSError, ValueError):
         return False
 

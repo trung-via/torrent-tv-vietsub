@@ -113,7 +113,7 @@ class R2OwnerProgressiveRegistry(P3OwnerReadyRegistry):
             if getattr(getattr(flow, "source_acquirer", None), "native_v13", False) is True:
                 active = DualSubtitleCatalog(flow.cache_root, native=True).read(
                     receipt.media, receipt.fingerprint, "f3_en" if mode == "f3" else "ai_en")
-                if active is None or (active.sha256, active.cues) != (receipt.source_sha256, receipt.total_cues):
+                if active is None or (active.sha256, active.cues, active.language) != (receipt.source_sha256, receipt.total_cues, receipt.origin):
                     return None  # Never publish an old ready pointer.
             if getattr(flow, "source_acquirer", None) is acquire_brain_english:
                 # Completed P2 artifacts must obey the SAME verified staged
@@ -194,7 +194,7 @@ class R2OwnerProgressiveRegistry(P3OwnerReadyRegistry):
                 raise P3ReadyRejected("P4_BRAIN_EN_CACHE_CONFLICT")
             if dual is not None:
                 handoff = prepare_local_translation_source(
-                    CachedEnReceipt(dual.file, dual.sha256, dual.cues),
+                    CachedEnReceipt(dual.file, dual.sha256, dual.cues, language=dual.language),
                     private_root=root)
                 cls._cached_en(flow, fingerprint, handoff, media, source_mode=source_mode)
                 return handoff
@@ -353,7 +353,8 @@ class R2OwnerProgressiveRegistry(P3OwnerReadyRegistry):
         if getattr(getattr(flow, "source_acquirer", None), "native_v13", False) is True:
             with self._lock:
                 prior = self._rolling.get(media_key)
-                if prior is not None and (handoff is None or prior.source_sha256 != handoff.source_sha256):
+                if prior is not None and (handoff is None or prior.source_sha256 != handoff.source_sha256
+                                          or prior.worker_media_key != handoff.media_key):
                     del self._rolling[media_key]  # Old feed invalid; no disk changes.
         if handoff is None:
             # May be a VI source or an early request before EN cache exists.
@@ -412,9 +413,10 @@ class R2OwnerProgressiveRegistry(P3OwnerReadyRegistry):
                 raw = cls._file(root, dual.file,
                                 sha=handoff.source_sha256, cues=handoff.cue_count)
                 expected = prepare_local_translation_source(
-                    CachedEnReceipt(dual.file, dual.sha256, dual.cues),
+                    CachedEnReceipt(dual.file, dual.sha256, dual.cues, language=dual.language),
                     private_root=root)
                 if (dual.sha256 != handoff.source_sha256
+                        or dual.language != handoff.source_language
                         or dual.cues != handoff.cue_count
                         or expected.media_key != handoff.media_key
                         or expected.source_bytes != handoff.source_bytes):

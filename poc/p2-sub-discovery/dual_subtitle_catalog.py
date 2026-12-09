@@ -23,6 +23,13 @@ _HEX = re.compile(r"[0-9a-f]{64}\Z")
 _SRT = re.compile(r"[0-9a-f]{64}\.srt\Z")
 _SCHEMA = "TTV-DUAL-SOURCE-V1"
 _KIND_LANGUAGE = {"ai_en": "en", "downloaded_vi": "vi", "f3_en": "en"}
+
+
+def _valid_kind_language(kind, language, native):
+    if kind == "downloaded_vi" or not native:
+        return language == _KIND_LANGUAGE[kind]
+    from translator_gateway import valid_source_language
+    return valid_source_language(language)
 _NATIVE_INDEX_LOCK = Lock()
 
 
@@ -33,6 +40,7 @@ class SourceReceipt:
     sha256: str
     cues: int
     release_matched: bool
+    language: str = "en"
 
 
 class DualSubtitleCatalog:
@@ -61,7 +69,7 @@ class DualSubtitleCatalog:
         if (not isinstance(row, dict)
                 or set(row) != {"schema", "kind", "file", "language", "sha256", "cues", "release_matched"}
                 or row["schema"] != _SCHEMA or row["kind"] != kind
-                or row["language"] != _KIND_LANGUAGE[kind]
+                or not _valid_kind_language(kind, row["language"], self.native)
                 or not isinstance(row["file"], str) or not _SRT.fullmatch(row["file"])
                 or not isinstance(row["sha256"], str) or not _HEX.fullmatch(row["sha256"])
                 or type(row["cues"]) is not int or row["cues"] < 1
@@ -77,7 +85,7 @@ class DualSubtitleCatalog:
         if (hashlib.sha256(raw).hexdigest() != row["sha256"]
                 or validate_timed_text(raw, "srt") != row["cues"]):
             raise SubtitleApiError("DUAL_SOURCE_CONTENT_CHANGED")
-        return SourceReceipt(kind, file, row["sha256"], row["cues"], row["release_matched"])
+        return SourceReceipt(kind, file, row["sha256"], row["cues"], row["release_matched"], row["language"])
 
     def read(self, media: Media, fingerprint: str, kind: str) -> SourceReceipt | None:
         self._verify_binding(media, fingerprint)
@@ -93,7 +101,7 @@ class DualSubtitleCatalog:
                     return None
                 if legacy is not None and legacy.release_matched:
                     from agy_v13_native_producer import native_cache_verified
-                    if native_cache_verified(self.root, media, legacy.sha256, legacy.cues):
+                    if native_cache_verified(self.root, media, legacy.sha256, legacy.cues, language=legacy.language):
                         return legacy
             return None
         if index.is_symlink() or not index.is_file() or not 0 < index.stat().st_size <= 512:
@@ -105,7 +113,7 @@ class DualSubtitleCatalog:
         receipt = self._file(row, kind)
         if self.native and (kind == "ai_en" or (kind == "f3_en" and receipt.release_matched)):
             from agy_v13_native_producer import native_cache_verified
-            if not receipt.release_matched or not native_cache_verified(self.root, media, receipt.sha256, receipt.cues):
+            if not receipt.release_matched or not native_cache_verified(self.root, media, receipt.sha256, receipt.cues, language=receipt.language):
                 raise SubtitleApiError("DUAL_NATIVE_SOURCE_UNVERIFIED")
         return receipt
 
@@ -115,7 +123,7 @@ class DualSubtitleCatalog:
         if (kind not in _KIND_LANGUAGE or type(release_matched) is not bool
                 or (kind == "f3_en" and not self.native)):
             raise SubtitleApiError("DUAL_SOURCE_KIND_INVALID")
-        if (not isinstance(asset, Asset) or asset.language != _KIND_LANGUAGE[kind]
+        if (not isinstance(asset, Asset) or not _valid_kind_language(kind, asset.language, self.native)
                 or asset.fmt != "srt" or not isinstance(file, Path)
                 or not file.is_absolute() or file.parent != self.root
                 or not _SRT.fullmatch(file.name)):
@@ -137,7 +145,7 @@ class DualSubtitleCatalog:
             # denotes exact-media local EN, never an external release claim.
             if kind == "ai_en" or release_matched:
                 from agy_v13_native_producer import native_cache_verified
-                if not release_matched or not native_cache_verified(self.root, media, receipt.sha256, receipt.cues):
+                if not release_matched or not native_cache_verified(self.root, media, receipt.sha256, receipt.cues, language=receipt.language):
                     raise SubtitleApiError("DUAL_NATIVE_SOURCE_UNVERIFIED")
             # Owner is the sole writer. Publish atomically to P4 readers;
             # the old pointer, SRT and checkpoint remain intact.
