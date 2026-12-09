@@ -1,0 +1,15 @@
+# Embedded PGS OCR R1 — research candidate (2026-12-09)
+
+Human approved research and implementation after PR #290. Exact baseline f9f9884a2f3ceff4f105ff8723622db493b416d3.
+HostOps run 48195561963: fresh Owner, 7/7 modules, latest Embedded event blocked, MKV with one Japanese (jpn) HDMV PGS bitmap track and no text tracks. FFmpeg available; Tesseract/PyAV missing in observed Windows Python context. No media identifiers or dialogue retained in public evidence.
+
+## Design and experiment
+
+- Prefer the existing FFmpeg PGS decoder rather than implementing palette, RLE, composition and epoch state separately. Matroska maps S_HDMV/PGS segments to blocks; not every block is a subtitle cue. See https://www.matroska.org/technical/subtitles.html#hdmv-presentation-graphics-subtitles and https://www.ffmpeg.org/doxygen/5.1/pgssubdec_8c_source.html.
+- Tesseract is a local OCR CLI with language packs, including jpn; https://tesseract-ocr.github.io/tessdoc/Installation.html. RapidOCR is an alternative benchmark if Japanese accuracy is inadequate; https://rapidai.github.io/RapidOCRDocs/main/en/model_list/.
+- Synthetic two-cue Japanese SUP: FFmpeg 7.1.5 emitted duplicate hold and clear frames. With copyts, the actual display frames matched source 90k PTS. Tesseract 5.5.0 jpn correctly read both generated Japanese sentences; 1000–3000 ms, 4000–6000 ms, about 0.45 seconds combined on the separate lab container. No real-film accuracy or Windows latency claim.
+- R1 adapter parses closed display intervals, decodes only subtitle plane, crops/inverts, OCRs up to 8 cues, refuses missing end/invalid frame map. No provider, new service, new worker, or runtime change. Exact existing Owner/LEAN120/P4 behavior unaffected.
+- R2: verify selected-file PGS extraction from TorrServer (FFmpeg exact stream copy to SUP; test PTS against MKV timestamps, no video decode). Benchmark actual Windows jpn OCR and obtain a bounded prefix from the observed film. Need to validate partial source acquisition and resume/seek at decoder epoch boundaries. Do not manufacture a complete Smart Seek Cues index from dynamic SUP prefixes: existing EmbeddedIndex points are immutable and bound to P4 identity. Decide how the actual PGS composition index can be bound to the existing capture/segment/aggregate contract before wiring.
+- R3: wire the chosen exact PGS source into existing LEAN120/P4 only after timing, identity and resume are proven. Preserve PR #290 text behavior, historical blocked claims, source fingerprints and existing checkpoint semantics. No fake whole-film completion, no automatic blocked-event replay. Actual Redmi cue and seek are runtime acceptance, not implied by unit tests.
+
+R1 is a narrow experimental candidate, not production integration. Current limits: PGS only, horizontal Japanese initial model, grayscale rendering may be inadequate for unusual dark/color palettes, requires real decoder output mapping, no OCR confidence benchmark, no install or provider request. Missing closed display intervals are not guessed.
