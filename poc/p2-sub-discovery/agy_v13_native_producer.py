@@ -24,7 +24,7 @@ from urllib.request import build_opener, ProxyHandler
 from agy_opensubtitles_acquisition import AgyEnglishUnavailable
 from agy_v13_browser_evidence import (
     BrowserEvidence, BrowserRequest, MAX_DOWNLOAD_BYTES, _valid_probe,
-    verify_evidence, VERIFICATION_REVISION,
+    verify_evidence, VERIFICATION_REVISION, LEGACY_VERIFICATION_REVISION,
 )
 from matcher import Media
 from owner_selected_file_resolver import _one_basename
@@ -82,7 +82,7 @@ def _job(root, media):
     return root / ".native-v13" / key
 
 
-def retained_native_no_source(cache_root, media):
+def retained_native_no_source(cache_root, media, *, multilingual=False):
     """Return only a fully reconciled native NO_SOURCE receipt for this file.
 
     The existing native acquisition job directory is the identity binding.
@@ -106,6 +106,8 @@ def retained_native_no_source(cache_root, media):
                 return False
         if any((run / name).exists() or (run / name).is_symlink()
                for name in ("verified.json", "download.bin")):
+            return False
+        if multilingual and _json(run / "search_scope.json", 4096) != {"scope": "all_languages"}:
             return False
         terminal = _json(run / "terminal.json", 4096)
         if terminal != {"status": "NO_SOURCE", "error_type": "NativeTerminalNoSource",
@@ -220,7 +222,8 @@ def native_cache_verified(root, media, sha, cues, *, language="en"):
                     "verification_revision": VERIFICATION_REVISION}
         if language != "en":
             expected["language"] = language
-        if row == expected:
+        if row == expected or (language == "en" and
+                row == dict(expected, verification_revision=LEGACY_VERIFICATION_REVISION)):
             return True
         if isinstance(row, dict) and all(row.get(k) == expected[k] for k in ("filename", "sha256", "cues")):
             _, asset = _retained_verified(job, media)
@@ -770,14 +773,19 @@ class NativeBrowserProducer:
                         pending.unlink()
         # Recover only a known no-call attempt and preserve its audit.
         recover = False
+        legacy_no_source = False
         if run.exists():
             # A reconciled terminal NO_SOURCE is a stable acquisition result.
             # Resume it without probing, launching AGY or changing the receipt.
             # Unverified terminal/unknown/access-blocked attempts keep HOLD.
-            if retained_native_no_source(cache_root, request.media):
+            if retained_native_no_source(cache_root, request.media, multilingual=True):
                 raise NativeTerminalNoSource("AGY_EN_NATIVE_NO_SOURCE")
+            legacy_no_source = (not (run / "search_scope.json").exists()
+                                and not (run / "search_scope.json").is_symlink()
+                                and retained_native_no_source(cache_root, request.media)
+                                and not pending.exists() and not pending.is_symlink())
             terminal = _json(run / "terminal.json", 4096)
-            recover = (terminal.get("status") == "PRE_PROVIDER_BLOCKED"
+            recover = legacy_no_source or (terminal.get("status") == "PRE_PROVIDER_BLOCKED"
                        and not (run / "provider.started.json").exists()
                        and not (run / "provider.started.json").is_symlink()
                        and not pending.exists() and not pending.is_symlink())
@@ -803,8 +811,10 @@ class NativeBrowserProducer:
         completed_artifact = False
         try:
             if recover:
-                run.rename(parent / (run.name + ".preprovider-" + uuid.uuid4().hex))
+                suffix = ".en-no-source-" if legacy_no_source else ".preprovider-"
+                run.rename(parent / (run.name + suffix + uuid.uuid4().hex))
             run.mkdir()
+            _write(run / "search_scope.json", {"scope": "all_languages"})
             proof = self.execute(request, run, self.profile, duration, fps)
             # A returned synchronous browser receipt proves the invocation
             # finished. A later source-quality rejection is not an uncertain

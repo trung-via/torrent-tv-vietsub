@@ -516,7 +516,11 @@ class AutomaticVietsubFlow:
             # On resume, bypass the acquirer entirely, not just its provider.
             if native and selected is not None and on_embedded_aggregate is not None:
                 from agy_v13_native_producer import retained_native_no_source
-                if retained_native_no_source(self.cache_root, media):
+                # Only a multilingual NO_SOURCE may suppress a fresh external search.
+                # Keep an existing embedded capture on its proven historical lane.
+                if (retained_native_no_source(self.cache_root, media, multilingual=True)
+                        or (not flow3 and retained_native_no_source(self.cache_root, media)
+                            and catalog.read_embedded(media, fingerprint, selected) is not None)):
                     if flow3:
                         return AutoResult("REVIEW_REQUIRED")
                     return self._embedded_step(media, fingerprint, selected,
@@ -539,7 +543,7 @@ class AutomaticVietsubFlow:
                         self.emit("AUTO_EN_SOURCE=AGY_NATIVE_NO_SOURCE")
                         if not flow3 and selected is not None and on_embedded_aggregate is not None:
                             from agy_v13_native_producer import retained_native_no_source
-                            if retained_native_no_source(self.cache_root, media):
+                            if retained_native_no_source(self.cache_root, media, multilingual=True):
                                 return self._embedded_step(media, fingerprint, selected,
                                                            on_embedded_aggregate)
                         return AutoResult("REVIEW_REQUIRED")

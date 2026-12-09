@@ -64,8 +64,8 @@ class V13EvidenceTests(unittest.TestCase):
         self.assertNotIn("a" * 40, prompt)
 
     def test_compact_recipe_keeps_verifier_contract_and_rollback(self):
-        self.assertEqual(RECIPE_VERSION, "V13.5")
-        self.assertEqual(VERIFICATION_REVISION, "V13.5-FLAT-ADVISORY-2")
+        self.assertEqual(RECIPE_VERSION, "V13.6-MULTI")
+        self.assertEqual(VERIFICATION_REVISION, "V13.6-MULTI-1")
         self.assertLess(len(RECIPE), len(RECIPE_V13_1) * 0.75)
         self.assertLess(len(RECIPE), len(RECIPE_V13_4))
         self.assertIn('Return ONLY compact JSON', RECIPE)
@@ -77,11 +77,29 @@ class V13EvidenceTests(unittest.TestCase):
             self.assertIn(guidance, RECIPE)
         prompt = BrowserRequest(MEDIA).prompt(duration_seconds=7200, fps=24)
         self.assertTrue(prompt.startswith(RECIPE))
-        for key in ("total_english", "count_scope", "count_label", "has_next",
+        for key in ("language_code", "all available languages", "has_next",
                     "next_href", "fieldsetText", "downloadHref", "downloaderChecked",
                     "clicked:true", "pageId", "once", "runtime", "Stop browser actions"):
             self.assertIn(key, prompt)
         self.assertEqual(self.verify(proof()).cues, 125)
+
+    def test_multilingual_bound_candidate_preserves_language(self):
+        p = proof()
+        for tag in ("fr", "ja", "ko", "ru"):
+            with self.subTest(tag=tag):
+                listing = dict(p.outcomes[0]["output"], url=URL+"/en/search/moviename-example")
+                listing["rows"] = [dict(listing["rows"][0], lang=tag,
+                    href=f"/en/subtitles/111/example-{tag}"), listing["rows"][1]]
+                detail = dict(p.outcomes[2]["output"], url=URL+f"/en/subtitles/111/example-{tag}",
+                              language_code=tag)
+                click = dict(p.outcomes[-1]["output"], pageUrl=detail["url"])
+                candidate = replace(p, outcomes=(out(1,listing), out(2,detail), out(3,click)))
+                asset = self.verify(candidate)
+                self.assertEqual(asset.language, tag)
+                self.assertEqual(asset.contents, p.download_bytes)
+                with self.assertRaises(AgyEnglishUnavailable):
+                    self.verify(replace(candidate, outcomes=(out(1,listing),
+                        out(2,dict(detail,language_code="en")),out(3,click))))
 
     def test_zip_only_one_srt(self):
         b = io.BytesIO()

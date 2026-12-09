@@ -399,6 +399,7 @@ class NativeProducerTests(unittest.TestCase):
             (run/"agy-stdout.jsonl").write_text("synthetic terminal",encoding="utf-8")
             with mock.patch.object(native,"_terminal_no_source",return_value=True) as proof:
                 self.assertTrue(native.retained_native_no_source(root,MEDIA))
+                self.assertFalse(native.retained_native_no_source(root,MEDIA,multilingual=True))
                 proof.assert_called_once()
                 (run.parent/"browser.pending").write_text(run.name,encoding="utf-8")
                 self.assertFalse(native.retained_native_no_source(root,MEDIA))
