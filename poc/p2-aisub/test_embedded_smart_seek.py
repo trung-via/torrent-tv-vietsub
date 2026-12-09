@@ -711,6 +711,73 @@ class EmbeddedSmartSeekTests(unittest.TestCase):
             save_capture(root,final)
             self.assertEqual(prepare_segments(root,final,worker,fast_start=True)[0],legacy)
 
+    def test_avd15_offline_compare_startup_schedules(self):
+        """Test-only schedule harness; production selection is unchanged."""
+        from owner_embedded_smart_seek import (
+            _checkpoint_dir, _segment_from_capture, _segment_record,
+            _validate_capture, read_segments, translate_segments,
+        )
+        from automatic_lean120_worker import AutomaticLean120Worker, _commit_new, _json_bytes
+        from test_automatic_lean120_worker import FakeAntigravity, PROFILE
+        from hashlib import sha256
+        blob = fixture(502)
+        count = (len(blob) + 65535) // 65536
+        cache = {"Hash": H, "PiecesLength": 65536, "PiecesCount": count,
+                 "Pieces": {str(i): {"Id": i, "Completed": True}
+                            for i in range(count)}, "Readers": []}
+        def reader():
+            return WarmRangeReader(size=len(blob), torrent_hash=H,
+                source_fingerprint="b"*64, direct_ranges=True,
+                cache_fetch=lambda: cache, range_fetch=lambda lo, hi: blob[lo:hi+1])
+        expected = ((8,120,120,120,120,14),
+                    (8,60,120,120,120,74),
+                    (8,30,90,120,120,120,14))
+        for schedule in expected:
+            with self.subTest(schedule=schedule), tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                provider = FakeAntigravity()
+                worker = AutomaticLean120Worker(state_root=root/"p2", profile=PROFILE,
+                    glossary={}, runner=provider, first_window_cues=20)
+                saved = None
+                previous = ()
+                frozen = {}
+                for n in schedule:
+                    saved = capture(reader(), prior=saved, max_new=n)
+                    self.assertEqual(saved.new_cues, n)
+                    save_capture(root, saved)
+                    saved = load_capture(root, "b"*64, len(blob))
+                    found = _validate_capture(saved, "b"*64, len(blob))
+                    prior = read_segments(root, saved, worker)
+                    self.assertEqual(prior, previous)
+                    used = {o for seg in prior for o in seg.ordinals}
+                    pending = tuple(sorted(set(found)-used))
+                    self.assertEqual(len(pending), n)
+                    # Simulate only the proposed admission boundary, through the
+                    # original immutable segment record and job fingerprint.
+                    seg = _segment_from_capture(saved, found, worker,
+                                                len(prior)+1, pending)
+                    _commit_new(_checkpoint_dir(root, "b"*64) /
+                                ("segment-%05d.json" % seg.number),
+                                _json_bytes(_segment_record(seg)))
+                    aggregate = translate_segments(root, saved, worker, fast_start=True)
+                    self.assertEqual(aggregate.ordinals, tuple(sorted(found)))
+                    self.assertEqual(aggregate.sha256, sha256(aggregate.payload).hexdigest())
+                    previous = read_segments(root, saved, worker)
+                    self.assertEqual(previous, prior+(seg,))
+                    self.assertEqual({p:p.read_bytes() for p in frozen}, frozen)
+                    frozen.update({p:p.read_bytes() for p in root.rglob("segment-*.json")})
+                    frozen.update({p:p.read_bytes() for p in root.rglob("batch-*.json")})
+                    calls = len(provider.calls)
+                    self.assertEqual(translate_segments(root, saved, worker, fast_start=True),
+                                     aggregate)
+                    self.assertEqual(len(provider.calls), calls)
+                self.assertTrue(aggregate.index_complete)
+                self.assertEqual(len(aggregate.ordinals), 502)
+                self.assertEqual([len(c) for c in provider.calls], list(schedule))
+                self.assertEqual({p:p.read_bytes() for p in frozen}, frozen)
+                print("AVD15_OFFLINE_SCHEDULE="+"-".join(map(str,schedule))+
+                      " CUES=502 CALLS="+str(len(provider.calls))+" RESUME_NO_REPLAY")
+
     def test_pgs_blank_lines_repair_handoff_without_rewriting_capture_or_jobs(self):
         from owner_embedded_smart_seek import (
             EmbeddedIndex, _segment_handoff, read_segments, translate_segments,
