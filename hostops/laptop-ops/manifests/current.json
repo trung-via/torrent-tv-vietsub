@@ -1,9 +1,9 @@
 {
   "schema": "TTV-LAPTOP-HOSTOPS-OPERATION-V1",
   "operation": "owner-r04-tv-pair-resume",
-  "category": "owner-maintenance",
+  "category": "diagnostics",
   "risk": "ROUTINE",
   "script_path": "hostops/laptop-ops/operations/r04-tv-pair-resume.ps1",
-  "script_sha256": "611418a162237d0bb80149200fd425387047803fc32955f3b1157870a32bd288",
+  "script_sha256": "38def4c13ec7f334f08e1ab8d57835b1e5d5355325d164a31788fd518d22cd00",
   "arguments": []
 }

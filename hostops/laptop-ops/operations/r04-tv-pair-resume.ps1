@@ -1,4 +1,4 @@
-# Human-authorized re-pair after accidental revoke; reuse existing PC identity and ADB.
+# Independent read-only verification after authorized re-pair.
 Set-StrictMode -Version Latest
 $ErrorActionPreference='Stop'
 if($env:GITHUB_ACTIONS -eq 'true' -or -not [Environment]::UserInteractive){throw 'OWNER_CONTEXT_REQUIRED'}
@@ -88,43 +88,30 @@ function VerifyPair {
     Hold 'LAN_EXISTING_ENDPOINT_NOT_READY'
 }
 function StageTV {
-    if (!$tvReady) { $script:tvStage='ADB_NOT_READY';return }
-    $original=$tvSerial;$script:tvReady=$false;ProbeTV
-    if (!$tvReady -or $tvSerial -cne $original) { $script:tvStage='ADB_NOT_READY';return }
-    $token=Join-Path $p4 'pairing-token.txt'
     $bootstrap='files/p4-owner-bootstrap-v1.txt'
     $prefs='shared_prefs/p4-tv-paired-pc-v2-tls.xml'
-    function Imported {
-        foreach($key in @('host','port','iv','sealed')){
-            & $adb -s $tvSerial shell run-as $pkg grep -q $key $prefs 2>$null | Out-Null
-            if($LASTEXITCODE -ne 0){return $false}
-        }
-        return $true
-    }
-    if(Imported){$script:tvStage='LOCAL_IMPORT_PRESENT';return}
-    $existing=@(& $adb -s $tvSerial shell run-as $pkg sha256sum $bootstrap 2>$null)
-    if($LASTEXITCODE -eq 0){
-        if($existing.Count -eq 1 -and ([string]$existing[0]).Split(' ')[0] -ceq (Hash $token)){
-            $script:tvStage='STAGED_PENDING_PLAYER_IMPORT';return
-        }
-        $script:tvStage='EXISTING_BOOTSTRAP_CONFLICT';return
-    }
-    # Stage only into the preauthorized app UID. No force-stop, preference
-    # removal, new PC identity, cache clearing or provider activation.
-    $tmp=$bootstrap+'.'+$rq.nonce
-    $proc=Start-Process -FilePath $adb -ArgumentList @('-s',$tvSerial,'shell','-T','run-as',$pkg,'dd',('of='+$tmp)) -NoNewWindow -Wait -PassThru -RedirectStandardInput $token -RedirectStandardOutput (Join-Path $pairBackup 'adb-private-out.log') -RedirectStandardError (Join-Path $pairBackup 'adb-private-err.log') -ErrorAction Stop
-    if($proc.ExitCode -ne 0){$script:tvStage='PRIVATE_STAGE_FAILED';return}
-    $hash=@(& $adb -s $tvSerial shell run-as $pkg sha256sum $tmp 2>$null)
-    if($LASTEXITCODE -ne 0 -or $hash.Count -ne 1 -or ([string]$hash[0]).Split(' ')[0] -cne (Hash $token)){
-        $script:tvStage='PRIVATE_STAGE_HASH_FAILED';return
-    }
-    & $adb -s $tvSerial shell run-as $pkg mv -n $tmp $bootstrap 2>$null | Out-Null
-    if($LASTEXITCODE -ne 0){$script:tvStage='PUBLISH_UNCERTAIN';return}
     $pending=@(& $adb -s $tvSerial shell run-as $pkg sha256sum $bootstrap 2>$null)
-    if($LASTEXITCODE -eq 0 -and $pending.Count -eq 1 -and ([string]$pending[0]).Split(' ')[0] -ceq (Hash $token)){
-        $script:tvStage='STAGED_PENDING_PLAYER_IMPORT'
-    }elseif(Imported){$script:tvStage='LOCAL_IMPORT_PRESENT'}
-    else{$script:tvStage='PUBLISH_UNCERTAIN'}
+    if($LASTEXITCODE -eq 0){
+        $script:tvStage=if($pending.Count -eq 1 -and ([string]$pending[0]).Split(' ')[0] -ceq (Hash (Join-Path $p4 'pairing-token.txt'))){'STAGED_PENDING_PLAYER_IMPORT'}else{'BOOTSTRAP_CONFLICT'}
+        return
+    }
+    foreach($key in @('host','port','iv','sealed')){
+        & $adb -s $tvSerial shell run-as $pkg grep -q $key $prefs 2>$null | Out-Null
+        if($LASTEXITCODE -ne 0){$script:tvStage='IMPORT_NOT_VERIFIED';return}
+    }
+    $script:tvStage='LOCAL_IMPORT_PRESENT'
+    $diag=Get-Content -LiteralPath (Join-Path $root 'p3-p4-runtime-diagnostic.json') -Raw|ConvertFrom-Json
+    $health=Get-Content -LiteralPath $healthPath -Raw|ConvertFrom-Json
+    $now=[DateTimeOffset]::UtcNow.ToUnixTimeSeconds()
+    if($diag.state -cne 'READY' -or $diag.pid -ne $health.pid -or $now-[long]$diag.observed_utc_epoch -lt 0 -or $now-[long]$diag.observed_utc_epoch -ge [int]$diag.p3_remaining_seconds -or [string]$diag.p3 -cnotmatch '^FRESH_'){return}
+    $script:tvStage='LOCAL_IMPORT_P3_FRESH'
+    $appPid=((& $adb -s $tvSerial shell pidof $pkg 2>$null)|Out-String).Trim()
+    if($appPid -notmatch '^\d+$'){return}
+    $lines=@(& $adb -s $tvSerial logcat -d -t 3000 -v epoch --pid=$appPid -s 'TorrentTV-Vietsub:I' 2>$null)
+    if($LASTEXITCODE -ne 0){return}
+    foreach($line in $lines){
+        if($line -match '^\s*(\d{10})(?:\.\d+)?\s+.*P4_TV_SESSION_ACCEPTED\s*$' -and [long]$Matches[1] -ge 1796841638){$script:tvStage='LOCAL_IMPORT_P3_FRESH_P4_ACCEPTED'}
+    }
 }
 
 function Ready {
@@ -146,9 +133,6 @@ try {
     VerifyPair
     ProbeTV
     if (!$tvReady) { Hold 'ADB_NOT_READY' }
-    $script:pairBackup=Join-Path $p4 ('tv-pair-resume-'+$rq.nonce)
-    [IO.Directory]::CreateDirectory($pairBackup)|Out-Null
-    $script:newPair=$true
     StageTV
     $code='R04_TV_PAIR_'+$tvStage
 } catch {
