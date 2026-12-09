@@ -4,11 +4,76 @@ if($env:GITHUB_ACTIONS -eq 'true' -or -not [Environment]::UserInteractive){throw
 $spool=Join-Path $env:ProgramData 'TorrentTVVietsub\LaptopHostOps'
 $rq=Get-Content -LiteralPath (Join-Path $spool 'Requests\request.json') -Raw|ConvertFrom-Json
 if($rq.schema -cne 'TTV-LAPTOP-HOSTOPS-REQUEST-V1' -or $rq.nonce -cnotmatch '^[a-f0-9]{32}$'){throw 'REQUEST_INVALID'}
+# Isolated, version-pinned experimental OCR runtime. No system PATH, services or installer execution.
+$ocrRoot=Join-Path $env:LOCALAPPDATA 'TorrentTVVietsub\OCR'
+$ocrDest=Join-Path $ocrRoot 'tesseract-5.5.3-lab'
+$env:TTV_OCR_STATE='NOT_RUN'
+$env:TTV_OCR_EXE=''
+$expected='bee9e3434bd94fd65387d9be28cd467a41f61b1275383b55b0f59a1331270ae4'
+$modelBlob='c4178f89991bde90b7fdc647e3e1901868423bd0'
+function ModelBlob([string]$file) {
+    $raw=[IO.File]::ReadAllBytes($file)
+    $header=[Text.Encoding]::ASCII.GetBytes(('blob '+$raw.Length+[char]0))
+    [Convert]::ToHexString([Security.Cryptography.SHA1]::HashData([byte[]]($header+$raw))).ToLowerInvariant()
+}
+$stage=$null
+try {
+    if(Test-Path -LiteralPath $ocrDest) {
+        $env:TTV_OCR_STATE='EXISTING_REQUIRES_RECEIPT'
+        $receipt=Get-Content -LiteralPath (Join-Path $ocrDest 'ttv-lab-receipt.json') -Raw|ConvertFrom-Json
+        if($receipt.installer_sha256 -cne $expected -or $receipt.model_blob -cne $modelBlob -or
+           $receipt.exe_sha256 -cne (Get-FileHash -LiteralPath (Join-Path $ocrDest 'tesseract.exe') -Algorithm SHA256).Hash.ToLowerInvariant() -or
+           (ModelBlob (Join-Path $ocrDest 'tessdata\jpn.traineddata')) -cne $modelBlob){throw 'EXISTING_DRIFT'}
+    } else {
+        $env:TTV_OCR_STATE='EXTRACTOR_MISSING'
+        $zip=Get-Command 7z.exe -ErrorAction SilentlyContinue
+        $zipPath=if($zip){$zip.Source}else{Join-Path $env:ProgramFiles '7-Zip\7z.exe'}
+        if(!(Test-Path -LiteralPath $zipPath -PathType Leaf)){throw 'EXTRACTOR_MISSING'}
+        $env:TTV_OCR_STATE='DOWNLOAD_FAILED'
+        [IO.Directory]::CreateDirectory($ocrRoot)|Out-Null
+        $stage=Join-Path $ocrRoot ('.stage-'+$rq.nonce)
+        [IO.Directory]::CreateDirectory($stage)|Out-Null
+        $download=Join-Path $stage 'upstream.exe'
+        Invoke-WebRequest -Uri 'https://github.com/tesseract-ocr/tesseract/releases/download/5.5.3/tesseract-ocr-w64-setup-5.5.3.20260724.exe' -OutFile $download -TimeoutSec 90
+        $env:TTV_OCR_STATE='INSTALLER_HASH_MISMATCH'
+        if((Get-Item -LiteralPath $download).Length -ne 26573224 -or (Get-FileHash -LiteralPath $download -Algorithm SHA256).Hash.ToLowerInvariant() -cne $expected){throw 'INSTALLER_HASH_MISMATCH'}
+        $files=Join-Path $stage 'runtime'
+        [IO.Directory]::CreateDirectory($files)|Out-Null
+        $env:TTV_OCR_STATE='EXTRACTION_FAILED'
+        & $zipPath x -y "-o$files" $download *> $null
+        if($LASTEXITCODE -ne 0 -or !(Test-Path -LiteralPath (Join-Path $files 'tesseract.exe') -PathType Leaf)){throw 'EXTRACTION_FAILED'}
+        $td=Join-Path $files 'tessdata'
+        [IO.Directory]::CreateDirectory($td)|Out-Null
+        $jp=Join-Path $td 'jpn.traineddata'
+        $env:TTV_OCR_STATE='MODEL_DOWNLOAD_FAILED'
+        Invoke-WebRequest -Uri 'https://raw.githubusercontent.com/tesseract-ocr/tessdata_fast/87416418657359cb625c412a48b6e1d6d41c29bd/jpn.traineddata' -OutFile $jp -TimeoutSec 60
+        $env:TTV_OCR_STATE='MODEL_HASH_MISMATCH'
+        if((Get-Item -LiteralPath $jp).Length -ne 2471260 -or (ModelBlob $jp) -cne $modelBlob){throw 'MODEL_HASH_MISMATCH'}
+        $env:TTV_OCR_STATE='RUNTIME_PROBE_FAILED'
+        $env:TESSDATA_PREFIX=$td
+        $exe=Join-Path $files 'tesseract.exe'
+        $version=@(& $exe --version 2>$null)
+        if($LASTEXITCODE -ne 0 -or ($version -join ' ') -notmatch 'tesseract\s+v?5\.5\.3'){throw 'VERSION_MISMATCH'}
+        $langs=@(& $exe --list-langs 2>$null)
+        if($LASTEXITCODE -ne 0 -or 'jpn' -cnotin $langs){throw 'MODEL_UNAVAILABLE'}
+        $record=@{installer_sha256=$expected;model_blob=$modelBlob;exe_sha256=(Get-FileHash -LiteralPath $exe -Algorithm SHA256).Hash.ToLowerInvariant()}
+        [IO.File]::WriteAllText((Join-Path $files 'ttv-lab-receipt.json'),($record|ConvertTo-Json -Compress),[Text.UTF8Encoding]::new($false))
+        [IO.Directory]::Move($files,$ocrDest)
+    }
+    $env:TESSDATA_PREFIX=Join-Path $ocrDest 'tessdata'
+    $env:TTV_OCR_EXE=Join-Path $ocrDest 'tesseract.exe'
+    $env:TTV_OCR_STATE='PORTABLE_READY'
+} catch {
+    # Do not print private paths or re-run an uncertain install.
+    $env:TTV_OCR_EXE=''
+} finally {
+    if($stage -and (Test-Path -LiteralPath $stage)){Remove-Item -LiteralPath $stage -Recurse -Force -ErrorAction SilentlyContinue}
+}
 $py=@'
 import ast,hashlib,json,os,pathlib,re,sys,time
 from urllib.request import Request,build_opener,ProxyHandler,HTTPRedirectHandler
 root=pathlib.Path(os.environ["LOCALAPPDATA"])/"TorrentTVVietsub"/"OwnerBridge"
-out=dict(health="UNVERIFIED",modules=0,event="NONE",mode="NONE",age=-1,claim=0,reason="NONE",capture="NONE",trace="NONE",source_cues=-1,vi_cues=-1,ffp="NOT_RUN",en_text=0,other_text=0,unknown_text=0,bitmap=0,ass=0,vi_text=0,container="UNKNOWN",p4_200=0,lang="UNKNOWN",bitmap_codec="NONE",bitmap_lang="UNKNOWN",tesseract="MISSING",ffmpeg="MISSING",pyav="MISSING",sample="NOT_RUN",sample_ms=-1,sample_bytes=0,sample_cues=0,sample_first_ms=-1,sample_last_ms=-1,decode_ms=-1)
+out=dict(health="UNVERIFIED",modules=0,event="NONE",mode="NONE",age=-1,claim=0,reason="NONE",capture="NONE",trace="NONE",source_cues=-1,vi_cues=-1,ffp="NOT_RUN",en_text=0,other_text=0,unknown_text=0,bitmap=0,ass=0,vi_text=0,container="UNKNOWN",p4_200=0,lang="UNKNOWN",bitmap_codec="NONE",bitmap_lang="UNKNOWN",tesseract="MISSING",ffmpeg="MISSING",pyav="MISSING",sample="NOT_RUN",sample_ms=-1,sample_bytes=0,sample_cues=0,sample_first_ms=-1,sample_last_ms=-1,decode_ms=-1,ocr_state=os.environ.get("TTV_OCR_STATE","NOT_RUN"),ocr_count=0,ocr_japanese=0,ocr_chars=0,ocr_ms=-1)
 def read(p,cap=8192):
     if p.is_symlink() or not p.is_file() or not 0<p.stat().st_size<=cap:raise ValueError("READ")
     return json.loads(p.read_bytes())
@@ -94,8 +159,7 @@ def main():
             out[key]+=1
             if key=="other_text" and re.fullmatch("[a-z]{2,3}",tag):out["lang"]=tag.upper()
         # Read only a bounded subtitle prefix of the exact blocked selected file.
-        # No OCR/provider or translation job. Real FFmpeg decode; synthetic
-        # callback returns placeholder text only to exercise timestamp mapping.
+        # Actual local OCR only; no provider or translation job.
         if out["event"]!="BLOCKED" or out["mode"]!="EMBEDDED" or out["reason"]!="SMART_SEEK_EN_TEXT_TRACK_NOT_FOUND" or out["bitmap"]!=1 or len(pgs)!=1 or not 0<=pgs[0]<128:
             return
         import subprocess,tempfile,types
@@ -123,15 +187,23 @@ def main():
             out["sample_bytes"]=len(raw)
             started=time.monotonic()
             try:
-                calls=[]
-                def placeholder(image,lang):
-                    calls.append(len(image))
-                    return "SYNTHETIC PROBE ONLY"
-                cues=m.recognize_sup_prefix(raw,language="jpn",private_root=folder,ocr=placeholder)
+                exe=os.environ.get("TTV_OCR_EXE","")
+                if not exe:
+                    out["sample"]="OCR_RUNTIME_UNAVAILABLE";return
+                def recognize(image,lang):
+                    t=time.monotonic()
+                    text=m.tesseract_text(image,lang,executable=exe)
+                    elapsed=round((time.monotonic()-t)*1000)
+                    out["ocr_ms"]=max(0,out["ocr_ms"])+elapsed
+                    out["ocr_count"]+=1
+                    out["ocr_chars"]+=len(text)
+                    out["ocr_japanese"]+=int(bool(re.search(r"[\u3040-\u30ff\u3400-\u9fff]",text)))
+                    return text
+                cues=m.recognize_sup_prefix(raw,language="jpn",private_root=folder,ocr=recognize)
                 out["sample_cues"]=len(cues)
                 out["sample_first_ms"]=cues[0].start_ms
                 out["sample_last_ms"]=cues[-1].end_ms
-                out["sample"]="DECODED_NOT_OCR"
+                out["sample"]="OCR_COMPLETE_NOT_QA"
             except m.BitmapOCRUnavailable as exc:
                 code=str(exc)
                 out["sample"]=code if re.fullmatch(r"BITMAP_OCR_[A-Z0-9_]{1,80}",code) else "DECODER_UNAVAILABLE"

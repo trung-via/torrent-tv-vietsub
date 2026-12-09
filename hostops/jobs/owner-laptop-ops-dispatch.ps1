@@ -1359,12 +1359,12 @@ for ($i=0; $i -lt $waitSeconds; $i++) {
         $f=Join-Path $outbox ('multisub-live-rca-'+$nonce+'.json')
         $v=Get-Content -LiteralPath $f -Raw|ConvertFrom-Json
         if($v.schema -cne 'TTV-MULTISUB-LIVE-RCA-V1' -or $v.nonce -cne $nonce){throw 'MULTISUB_RCA_RECEIPT_INVALID'}
-        foreach($key in @('health','event','mode','reason','capture','trace','ffp','container','lang','bitmap_codec','bitmap_lang','tesseract','ffmpeg','pyav','sample')){
+        foreach($key in @('health','event','mode','reason','capture','trace','ffp','container','lang','bitmap_codec','bitmap_lang','tesseract','ffmpeg','pyav','sample','ocr_state')){
             $value=[string]$v.data.$key
             if($value -cnotmatch '^[A-Z0-9_]{1,100}$'){throw 'MULTISUB_RCA_VALUE_INVALID'}
             Write-Output ('MULTISUB_RCA_'+$key.ToUpperInvariant()+'='+$value)
         }
-        foreach($key in @('modules','age','claim','source_cues','vi_cues','en_text','other_text','unknown_text','bitmap','ass','vi_text','p4_200','sample_ms','sample_bytes','sample_cues','sample_first_ms','sample_last_ms','decode_ms')){
+        foreach($key in @('modules','age','claim','source_cues','vi_cues','en_text','other_text','unknown_text','bitmap','ass','vi_text','p4_200','sample_ms','sample_bytes','sample_cues','sample_first_ms','sample_last_ms','decode_ms','ocr_count','ocr_japanese','ocr_chars','ocr_ms')){
             $value=[int]$v.data.$key
             if($value -lt -1 -or $value -gt 1073741824){throw 'MULTISUB_RCA_COUNT_INVALID'}
             Write-Output ('MULTISUB_RCA_'+$key.ToUpperInvariant()+'='+$value)
