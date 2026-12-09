@@ -49,6 +49,7 @@ class AutoResult:
     embedded_reason: str | None = None
     # Per-invocation telemetry is not part of business-result identity.
     embedded_new_en: int = field(default=0, compare=False)
+    embedded_new_vi: int = field(default=0, compare=False)
     embedded_capture_ms: int | None = field(default=None, compare=False)
     embedded_translate_ms: int | None = field(default=None, compare=False)
 
@@ -345,6 +346,9 @@ class AutomaticVietsubFlow:
                     saved.index.sha256, new_en, capture_ms, monotonic())
             early = adaptive_membership(self.cache_root, saved, self.worker,
                                         adaptive_playback, self._adaptive_capture)
+        # adaptive_membership verifies every previously assigned ordinal is
+        # already durably translated. Its unassigned membership excludes them.
+        prior_vi = len(saved.cues) - len(early) if early else None
         if early:
             self.emit("AUTO_EMBEDDED_ADAPTIVE_HANDOFF=YES")
 
@@ -373,7 +377,9 @@ class AutomaticVietsubFlow:
                  else "PARTIAL" if count else "WAIT_CACHE")
         return AutoResult("REVIEW_REQUIRED", cue_count=len(saved.cues),
                           translated_cues=count, embedded_state=state, embedded_reason=reason,
-                          embedded_new_en=new_en, embedded_capture_ms=capture_ms,
+                          embedded_new_en=new_en,
+                          embedded_new_vi=max(0, count-prior_vi) if prior_vi is not None else 0,
+                          embedded_capture_ms=capture_ms,
                           embedded_translate_ms=round((monotonic()-started)*1000))
 
     def _selected_media_dual(self, media: Media, fingerprint: str,
