@@ -572,7 +572,7 @@ class R2RollingTests(unittest.TestCase):
                 self.assertEqual(external.read(MEDIA, FP, "ai_en").sha256, asset.sha256)
                 self.assertEqual(self.source.read_bytes(), raw)
 
-    def _f3_complete_fixture(self, embedded_state, sidecars):
+    def _f3_complete_fixture(self, embedded_state, sidecars, *, language="en"):
         from unittest.mock import Mock
         from owner_selected_file_resolver import TorrServerSelectedFile
         from owner_torrserver_readonly import OwnerLocalTorrServer
@@ -582,14 +582,15 @@ class R2RollingTests(unittest.TestCase):
         from agy_v13_native_producer import _job, _write
         from agy_v13_browser_evidence import VERIFICATION_REVISION
         raw = self.source.read_bytes()
-        asset = Asset(0, "en", "srt", raw, hashlib.sha256(raw).hexdigest(), 240)
+        asset = Asset(0, language, "srt", raw, hashlib.sha256(raw).hexdigest(), 240)
         def acquire(media, root):
             self.assertEqual((media, root), (MEDIA, self.cache))
             job = _job(root, media)
             job.mkdir(parents=True)
             _write(job / "verified.json", {"filename": MEDIA.filename,
                 "sha256": asset.sha256, "cues": 240,
-                "verification_revision": VERIFICATION_REVISION})
+                "verification_revision": VERIFICATION_REVISION,
+                **({"language": language} if language != "en" else {})})
             return asset
         acquirer = Mock(side_effect=acquire)
         acquirer.native_v13 = True
@@ -634,6 +635,24 @@ class R2RollingTests(unittest.TestCase):
         acquirer.assert_called_once()
         transport.assert_called_once()
         self.assertEqual(self.provider.calls, calls)
+
+    def test_f3_external_multilingual_source_preserves_language_and_resume(self):
+        acquirer, asset, transport, run = self._f3_complete_fixture("ABSENT", [], language="ko")
+        self.assertEqual(run().status, "VIETSUB_READY")
+        acquirer.assert_called_once_with(MEDIA, self.cache)
+        catalog = DualSubtitleCatalog(self.cache, native=True)
+        self.assertEqual(catalog.read(MEDIA, FP, "ai_en").language, "ko")
+        self.assertEqual(catalog.read(MEDIA, FP, "f3_en").language, "ko")
+        source = self.registry._recover_handoff(self.flow, FP, MEDIA, source_mode="f3")
+        self.assertEqual(source.source_language, "ko")
+        self.assertEqual(source.source_sha256, asset.sha256)
+        self.assertEqual(self.registry.resolve_progressive(MEDIA_KEY).source_sha256, asset.sha256)
+        calls = list(self.provider.calls)
+        self.assertTrue(calls)
+        self.assertEqual(run().status, "VIETSUB_READY")
+        self.assertEqual(self.provider.calls, calls)
+        acquirer.assert_called_once()
+        transport.assert_called_once()
 
     def test_f3_unknown_en_never_calls_opensubtitles(self):
         from owner_session_bridge import PreProviderTransient

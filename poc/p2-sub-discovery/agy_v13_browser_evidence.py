@@ -136,7 +136,10 @@ def filter_gate(outputs,artifacts):
             u=url(d.get("url"))
             event=out["event"]
             did=sid(d.get("url"))
-            if did and d.get("btnVisible") is True and isinstance(d.get("fieldsetText"),str) and d["fieldsetText"] and sid(d.get("downloadHref"))==did:
+            if (did and u and u.hostname in os_hosts
+                    and re.search(r"/subtitles/\d+(?:/|$)", u.path)
+                    and d.get("btnVisible") is True and isinstance(d.get("fieldsetText"),str)
+                    and d["fieldsetText"] and sid(d.get("downloadHref"))==did):
                 details.setdefault(did,[]).append(event)
                 detail_text[(did,event)]=d["fieldsetText"]
                 langs = observed_languages(d, d.get("url"))
@@ -237,7 +240,7 @@ def filter_gate(outputs,artifacts):
             compared_groups=len({group["release_groups"][candidate] for candidate in eligible if candidate in group["release_groups"]})
             compared_labels=len({group["release_labels"][candidate] for candidate in eligible if candidate in group["release_labels"]})
             missing_group=len(eligible-set(group["release_groups"]))
-    # Bind the one chosen English row to an observed detail and ordinary click.
+    # Bind the chosen language evidence to an observed detail and ordinary click.
     # No exhaustive scan, total count, terminal page or unique search group required.
     click_ok=False;chosen_release="";chosen_details=[];chosen_language=None
     if len(clicks)==1:
@@ -256,7 +259,7 @@ def filter_gate(outputs,artifacts):
             language_ok=valid_source_language(chosen_language)
             chosen_details=[detail_text[(chosen,x)] for x in detail_events]
             # List evidence is optional when the selected first-party detail
-            # identifies the English movie and binds the same ordinary download.
+            # identifies the movie/language and binds the same ordinary download.
             # Still reject contradictory observed rows and explicit languages.
             if labels:
                 chosen_release=next(iter(labels))

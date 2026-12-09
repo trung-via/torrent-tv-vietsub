@@ -101,6 +101,14 @@ class V13EvidenceTests(unittest.TestCase):
                     self.verify(replace(candidate, outcomes=(out(1,listing),
                         out(2,dict(detail,language_code="en")),out(3,click))))
 
+    def test_multilingual_detail_must_be_candidate_page(self):
+        p = proof()
+        detail = dict(p.outcomes[2]["output"], url=URL+"/en/download/sub/111",
+                      language_code="fr", title="Example Film (2017)")
+        click = p.outcomes[-1]["output"]
+        with self.assertRaises(AgyEnglishUnavailable):
+            self.verify(replace(p, outcomes=(out(1,detail),out(2,click))))
+
     def test_zip_only_one_srt(self):
         b = io.BytesIO()
         with zipfile.ZipFile(b, "w") as z:
