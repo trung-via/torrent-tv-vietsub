@@ -16,7 +16,7 @@ def read(p,cap=8192):
 class NR(HTTPRedirectHandler):
     def redirect_request(self,*args):return None
 def main():
-    recipe=[["p2-sub-discovery/owner_bitmap_ocr.py","acef15a160e4038c38fede8e5601abe2f87f5291"],["p2-sub-discovery/owner_embedded_smart_seek.py","d575a8639b02898a7a287b28cfe6cab7a10af5e0"],["p2-sub-discovery/owner_r2_progressive_registry.py","e5fe30d46bfd2020b1dc5258f311ca2a924faff0"],["p2-sub-discovery/dual_subtitle_catalog.py","cdda1ab0497e28c08b8d9f35c3dc847a60beeced"],["p2-sub-discovery/owner_torrserver_embedded_en.py","59dff8ba4e1d7b605aff9da3c7e04e4bedcc45b4"]]
+    recipe=[["p2-sub-discovery/owner_bitmap_ocr.py","acef15a160e4038c38fede8e5601abe2f87f5291"],["p2-sub-discovery/owner_embedded_smart_seek.py","c99d3e155d33f6d13bfde8e1dd8b7266b277a6ae"],["p2-sub-discovery/owner_r2_progressive_registry.py","62995bb731212375a82700515e31e4f2ac42d299"],["p2-sub-discovery/dual_subtitle_catalog.py","f740302f8f1e33e5f710c2c4555d4b4d18ecffae"],["p2-sub-discovery/owner_torrserver_embedded_en.py","59dff8ba4e1d7b605aff9da3c7e04e4bedcc45b4"]]
     for rel,expected in recipe:
         p=root/"app"/"poc"/rel
         b=p.read_text(encoding="utf-8-sig").encode("utf-8")
@@ -38,12 +38,15 @@ def main():
         try:
             e=read(p);a=e.get("authorized_selection",{});eid=e.get("event_id","");fp=e.get("source_fingerprint","")
             if e.get("schema")!="TTV-OWNER-VIDEO-EVENT-V4" or p.stem!="event-"+eid or not re.fullmatch("[a-f0-9]{32}",eid) or a.get("source_mode") not in ("embedded","f3","auto"):continue
+            # Only the actual Cunk session after the successful G1-MULTI installation.
+            tokens=re.findall(r"[a-z0-9]+",str(e.get("selected_video_filename","")).lower())
+            if "cunk" not in tokens or p.stat().st_ctime<1796825764:continue
             if not re.fullmatch("[a-f0-9]{40}|[a-f0-9]{64}",a.get("torrent_hash","")) or type(a.get("file_index")) is not int or not 0<=a["file_index"]<4096:continue
             if hashlib.sha256("\0".join((a["server_id"],a["torrent_hash"].lower(),str(a["file_index"]))).encode()).hexdigest()!=fp:continue
             hits.append((p.stat().st_mtime,p,e,a))
         except Exception:continue
     if not hits:return
-    t,p,e,a=max(hits,key=lambda x:x[0]);eid=e["event_id"];fp=e["source_fingerprint"];session=e.get("tv_session_id")
+    t,p,e,a=max(hits,key=lambda x:x[1].stat().st_ctime);eid=e["event_id"];fp=e["source_fingerprint"];session=e.get("tv_session_id")
     out.update(event={".json":"PENDING",".blocked":"BLOCKED",".review":"REVIEW",".done":"DONE"}[p.suffix],mode=a["source_mode"].upper(),age=max(0,round(time.time()-t)),claim=int((p.parent/("claim-"+eid)).exists()))
     for i,l in enumerate(ls):
         if not l.startswith("OWNER_FULL_TRACE "):continue
@@ -107,11 +110,13 @@ def main():
         except Exception:continue
     # Checkpoint commit times relative to original Windows event creation time.
     cache=root.parent/"subtitle-trials"
-    pgfp=hashlib.sha256(("TTV-EMBEDDED-PGS-JPN-V1:"+fp).encode("ascii")).hexdigest()
-    folder=cache/".embedded-en"/pgfp
+    # Resolve exact current film's text or bitmap cache, never unrelated cached films.
+    candidates=[("TEXT_EN",fp),("TEXT_MULTI",hashlib.sha256(("TTV-MANUAL-EMBEDDED-MULTI-V1:"+fp).encode("ascii")).hexdigest()),("PGS",hashlib.sha256(("TTV-EMBEDDED-PGS-JPN-V1:"+fp).encode("ascii")).hexdigest())]
+    matching=[(kind,key,cache/".embedded-en"/key) for kind,key in candidates if (cache/".embedded-en"/key).is_dir() and any((cache/".embedded-en"/key).glob("capture-*.json"))]
     state=root.parent/"P2"/"auto-lean120-state"
-    if not folder.is_dir():out["cache_state"]="PGS_NOT_FOUND";return
-    out["cache_state"]="PGS_FOUND"
+    if len(matching)!=1:out["cache_state"]="NO_CAPTURE" if not matching else "AMBIGUOUS_CAPTURE";return
+    kind,pgfp,folder=matching[0]
+    out["cache_state"]=kind+"_FOUND"
     def ms(path):
         return round((path.stat().st_mtime-event_birth)*1000)
     snaps=sorted(folder.glob("capture-*.json"))
@@ -119,9 +124,9 @@ def main():
         try:
             doc=read(q,16*1024*1024)
             payload=doc["payload"]
-            if payload["schema"]!="TTV-EMBEDDED-PGS-CAPTURE-V1" or payload["index"]["source_fingerprint"]!=pgfp:continue
+            if payload["schema"] not in ("TTV-EMBEDDED-PGS-CAPTURE-V1","TTV-EMBEDDED-EN-CAPTURE-V1") or payload["index"]["source_fingerprint"]!=pgfp:continue
             if hashlib.sha256(json.dumps(payload,sort_keys=True,ensure_ascii=False,separators=(",",":")).encode()).hexdigest()!=doc["sha256"]:continue
-            cues=payload["cues"];cleared=payload["cleared"]
+            cues=payload["cues"];cleared=payload.get("cleared",[])
             out["snapshots"].append([len(cues),len(cleared),ms(q),max((v[2] for v in cues),default=-1)])
             out["index_points"]=len(payload["index"]["points"])
             out["clear_count"]=len(cleared)
@@ -140,6 +145,7 @@ def main():
             if (job/"active.lock").is_file():out["active_jobs"]+=1
             times=[ms(b) for b in batches]
             pending=[ms(b) for b in inflight]
+            # Preserve checkpoint and inflight history; no worker call.
             out["segments"].append([int(v["number"]),len(v["ordinals"]),ms(q),len(times),min(times,default=-1),max(times,default=-1),len(pending),min(pending,default=-1)])
             if times and (out["first_commit_ms"]<0 or min(times)<out["first_commit_ms"]):out["first_commit_ms"]=min(times)
         except Exception:continue
@@ -151,7 +157,7 @@ def main():
         import owner_embedded_smart_seek as smart
         if not snaps: return
         latest=read(snaps[-1],16*1024*1024)["payload"]
-        saved=smart.load_manual_capture(cache,fp,latest["index"]["file_size"],allow_pgs=True)
+        saved=smart.load_capture(cache,pgfp,latest["index"]["file_size"])
         used=set()
         for q in sorted(folder.glob("segment-*.json"))[:64]:
             used.update(read(q)["ordinals"])
