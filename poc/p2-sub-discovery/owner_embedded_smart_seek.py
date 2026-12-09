@@ -947,8 +947,9 @@ def adaptive_membership(root, saved, worker, playback, capture_sample, *, now=No
     """Return only a new, short, useful continuation; no writes/provider.
 
     Estimates use actual same-source capture and completed provider-window
-    measurements. One short group must be followed by a normal group before
-    another early split. Missing data preserves the existing 8/20/120 plan.
+    measurements, scaled for a larger candidate (not a measured SLA).
+    At most one discretionary short continuation per immutable index, inferred
+    from retained membership. Missing data preserves the existing 8/20/120 plan.
     """
     if saved is None or saved.index_complete or not callable(playback):
         return ()
@@ -961,13 +962,14 @@ def adaptive_membership(root, saved, worker, playback, capture_sample, *, now=No
     if ((fp, index_sha) != (saved.index.source_fingerprint, saved.index.sha256)
             or not 0 <= now - measured_at <= 300
             or not 0 <= now - translated_at <= 300
-            or n <= 0 or capture_ms <= 0 or translate_ms <= 0):
+            or n <= 0 or capture_ms <= 0 or translate_ms <= 0
+            or previous_count <= 0 or previous_chars <= 0):
         return ()
     found = _validate_capture(saved, fp, saved.index.file_size)
     plans = read_segments(root, saved, worker)
     if not plans or plans[-1].job != job:
         return ()
-    if plans[-1].number > 1 and len(plans[-1].ordinals) != 120:
+    if any(len(seg.ordinals) < 120 for seg in plans[1:]):
         return ()
     used = {o for seg in plans for o in seg.ordinals}
     pending = tuple(sorted(set(found) - used))
@@ -979,15 +981,29 @@ def adaptive_membership(root, saved, worker, playback, capture_sample, *, now=No
         return ()
     try:
         candidate = _segment_from_capture(saved, found, worker, len(plans)+1, pending)
+        if worker.profile_for_source(candidate.handoff) != worker.profile_for_source(plans[-1].handoff):
+            return ()
         windows = worker.progressive_session(candidate.handoff,
                                              embedded_continuation=True).windows
     except (ValueError, AttributeError):
         return ()
-    # Bound the incremental admission to one actual LEAN120 window, not
-    # simply 120 cues. Require a comparable recent observed window.
-    if (len(windows) != 1 or len(pending) > previous_count
-            or sum(len(c.text) for c in windows[0].target) > previous_chars):
+    # Cost budget: one discretionary boundary for this index, one real
+    # LEAN120 window now. Compare projected cue-only calls across the remaining
+    # index; unclassified points may later be cleared, and future text lengths
+    # are unknown. This is NOT a token/price or whole-film window guarantee.
+    remaining = len(saved.index.points) - len(used) - len(saved.cleared)
+    if len(windows) != 1 or remaining < len(pending):
         return ()
+    baseline = (remaining + 119) // 120
+    projected = len(windows) + (remaining - len(pending) + 119) // 120
+    if projected - baseline > 1:
+        return ()
+    chars = sum(len(c.text) for c in windows[0].target)
+    # Startup 8 is a timing sample, NOT a ceiling on the next segment size.
+    # Conservative linear scaling of both observed cue and character load;
+    # retain the sample duration floor for smaller windows. Only an estimate.
+    estimate_ms = translate_ms * max(1, len(pending) / previous_count,
+                                     chars / previous_chars)
     try:
         hint = playback()
     except Exception:
@@ -1013,9 +1029,9 @@ def adaptive_membership(root, saved, worker, playback, capture_sample, *, now=No
     if deadline_ms is None:
         return ()
     wait_ms = capture_ms * (120-len(pending)) / n
-    # Compare one measured comparable translation window now vs that same
-    # window after estimated capture wait. Neither is a guaranteed SLA.
-    return pending if deadline_ms < wait_ms + translate_ms else ()
+    # Compare the estimated candidate duration now vs after capture wait.
+    # Earlier admission may reduce delay even when neither path meets deadline.
+    return pending if deadline_ms < wait_ms + estimate_ms else ()
 
 
 def prepare_segments(root, saved, worker, *, fast_start=False, early_ordinals=()):
@@ -1047,7 +1063,7 @@ def prepare_segments(root, saved, worker, *, fast_start=False, early_ordinals=()
             # Never split/rewrite a pre-existing segment or allow a stale hint
             # to change membership after another capture.
             if (not fast_start or not result or tuple(pending) != early_ordinals
-                    or (result[-1].number > 1 and len(result[-1].ordinals) != 120)):
+                    or any(len(seg.ordinals) < 120 for seg in result[1:])):
                 break
         seg = _segment_from_capture(saved, found, worker, len(result) + 1,
                                     tuple(pending[:limit]))
