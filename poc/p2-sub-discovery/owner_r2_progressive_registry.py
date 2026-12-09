@@ -645,6 +645,13 @@ class R2OwnerProgressiveRegistry(P3OwnerReadyRegistry):
                 if latest == aggregate:
                     # Identity and live source were revalidated above.
                     return
+                if (latest is not None and latest.ordinals == aggregate.ordinals
+                        and latest.payload == aggregate.payload
+                        and latest.voice_runs == aggregate.voice_runs):
+                    # A clear-only PGS checkpoint advances private coverage,
+                    # not the signed subtitle version or its stable payload.
+                    latest = aggregate
+                    return
                 if latest is not None:
                     # Existing committed ordinal/text pairs may never vanish
                     # or change. Insertion before/between/after is allowed.

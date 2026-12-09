@@ -719,7 +719,7 @@ class EmbeddedSmartSeekTests(unittest.TestCase):
                 self.assertEqual(catalog.capture_embedded(media, fp, selected, reader,
                     manual_embedded=True), saved)
                 step.assert_called_with(media, selected=selected, private_root=root,
-                                        direct_ranges=True, multilingual=True)
+                                        direct_ranges=True, multilingual=True, allow_pgs=True)
                 proof.assert_not_called()
                 with self.assertRaisesRegex(SubtitleApiError, "SELECTION_INVALID"):
                     catalog.read_embedded(media, fp, TorrServerSelectedFile(2, "Synthetic.mkv", 1000),

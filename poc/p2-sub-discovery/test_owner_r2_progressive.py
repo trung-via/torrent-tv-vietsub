@@ -215,10 +215,13 @@ class R2RollingTests(unittest.TestCase):
     def test_f3_multilingual_embedded_reuses_signed_p4(self):
         self._exercise_embedded_aggregate(manual=False, flow3=True, language="fr")
 
-    def _exercise_embedded_aggregate(self, *, manual, flow3=False, language="en"):
+    def test_manual_pgs_sparse_ordinals_signed_p4_and_voice_resume(self):
+        self._exercise_embedded_aggregate(manual=True, language="ja", bitmap=True)
+
+    def _exercise_embedded_aggregate(self, *, manual, flow3=False, language="en", bitmap=False):
         from owner_embedded_smart_seek import (
             EmbeddedIndex, EmbeddedCapture, save_capture, load_capture,
-            load_manual_capture, _manual_fallback_fingerprint,
+            load_manual_capture, _manual_fallback_fingerprint, _pgs_fingerprint,
         )
         from owner_selected_file_resolver import TorrServerSelectedFile
         from revision_delivery import SignedSubtitleOffer, PairedSubtitleReceiver
@@ -244,14 +247,16 @@ class R2RollingTests(unittest.TestCase):
             permissions=AutoPermissions(True, True), dual_mode=True,
             source_acquirer=acquirer)
         selected = TorrServerSelectedFile(MEDIA.file_index, MEDIA.filename, 10000)
-        capture_fp = FP if language == "en" else _manual_fallback_fingerprint(FP)
+        capture_fp = _pgs_fingerprint(FP) if bitmap else (FP if language == "en" else _manual_fallback_fingerprint(FP))
+        total = 25 if bitmap else 22
         index = EmbeddedIndex(capture_fp, 10000, 7, 1000000, 0, 10000,
-                              "c"*64, tuple((i*2000,i*10,0) for i in range(22)),
-                              source_language=language)
+                              "c"*64, tuple((i*2000,i*10,0) for i in range(total)),
+                              source_language=language, bitmap_compression="zlib" if bitmap else None)
         def captured(ids):
             return EmbeddedCapture(index, tuple((i,i*2000,i*2000+1000,
                  ("Synthetic EN %d" if language == "en" else "日本語の台詞 %d") % i)
-                 for i in ids), "SMART_SEEK_PARTIAL", len(ids))
+                 for i in ids), "SMART_SEEK_PARTIAL", len(ids),
+                 cleared=((0,1,24) if len(ids)==22 else (0,1)) if bitmap else ())
         def read_selected(*_):
             return selected
         read_selected.config = OwnerLocalTorrServer(MEDIA.server_profile_id, 8090)
@@ -286,9 +291,10 @@ class R2RollingTests(unittest.TestCase):
         self.assertIs(processor.flow.torrent_embedded_en._config, read_selected.config)
         p4 = wiring.p4_gateway
         def step(capture, *, resume=False):
-            def warm(media, *, selected, private_root, direct_ranges=False, multilingual=False):
+            def warm(media, *, selected, private_root, direct_ranges=False, multilingual=False, allow_pgs=False):
                 self.assertEqual(direct_ranges, manual or flow3)
                 self.assertTrue(multilingual)
+                self.assertEqual(allow_pgs, manual)
                 self.assertEqual(media.filename, MEDIA.filename)
                 self.assertEqual(selected.id, MEDIA.file_index)
                 self.assertEqual(private_root, self.cache)
@@ -320,7 +326,7 @@ class R2RollingTests(unittest.TestCase):
             outcome = step(first)
             if language != "en":
                 self.assertIsNone(load_capture(self.cache, FP, selected.length))
-                self.assertEqual(load_manual_capture(self.cache, FP, selected.length).index, index)
+                self.assertEqual(load_manual_capture(self.cache, FP, selected.length, allow_pgs=bitmap).index, index)
             startup_count = 8 if (manual or flow3) else 20
             self.assertEqual((outcome.embedded_state, outcome.translated_cues), ("PARTIAL", startup_count))
             a = activate(1)
@@ -328,7 +334,7 @@ class R2RollingTests(unittest.TestCase):
             feed = p4.feed_for(sid)
             old = decode(feed)
             self.assertEqual((old.version,old.translated_count,old.total_count),
-                             (startup_count,startup_count,22))
+                             (startup_count,startup_count,total))
             self.assertEqual(json.loads(feed.latest())["schema"],"TTV-P4-LAN-REVISION-V2")
             voice_consumer.offer.assert_not_called()
             self.assertTrue(p4.validate_voice_for(sid, voice_id=ADAPTIVE_VOICE_ID, at_ms=4000))
@@ -345,7 +351,7 @@ class R2RollingTests(unittest.TestCase):
             voice_consumer.request_media.assert_called_with(MEDIA_KEY,old.source_sha256,
                 voice_id=ADAPTIVE_VOICE_ID,at_ms=24000)
             self.assertIs(voice_consumer.offer.call_args.args[0],first_voice)
-            final = captured(range(22))
+            final = captured(range(2,24) if bitmap else range(22))
             outcome = step(final, resume=True)
             self.assertEqual((outcome.embedded_state, outcome.translated_cues), ("INDEX_TRANSLATED", 22))
             acquirer.assert_not_called()
@@ -354,7 +360,7 @@ class R2RollingTests(unittest.TestCase):
                 self.assertTrue(p4.refresh_for(sid))
                 new = decode(feed)
                 self.assertEqual(new.source_sha256,old.source_sha256)
-                self.assertEqual((new.version,new.translated_count,new.total_count),(22,22,22))
+                self.assertEqual((new.version,new.translated_count,new.total_count),(22,22,total))
                 self.assertFalse(SubtitleRevision(new.version,new.source_sha256,new.media_key,
                     new.fmt,new.translated_count,new.total_count,new.last_end_ms,
                     new.payload_sha256,new.payload,coverage=new.coverage).complete)
@@ -373,7 +379,7 @@ class R2RollingTests(unittest.TestCase):
                 recovered = plan_voiceover(full_voice, voice_id=ADAPTIVE_VOICE_ID,
                     completed_keys=tuple(c.tts_key for c in old_units))
                 self.assertEqual(tuple(c.number for c in recovered.new_cues),
-                                 (1, 2) + tuple(range(3+startup_count,23)))
+                                 tuple(range(3+startup_count,25)) if bitmap else (1, 2) + tuple(range(3+startup_count,23)))
                 self.assertEqual(recovered.completed_count, startup_count)
                 self.assertTrue(p4.validate_voice_for(sid, voice_id=HA_MY_VOICE_ID, at_ms=5000))
                 self.assertNotEqual(plan_voiceover(full_voice, voice_id=HA_MY_VOICE_ID).new_cues[-1].tts_key,
