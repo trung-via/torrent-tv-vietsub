@@ -1,0 +1,168 @@
+# S05: reuse the already verified staged APK; one in-place install, no rebuild.
+Set-StrictMode -Version Latest
+$ErrorActionPreference='Stop'
+$PSNativeCommandUseErrorActionPreference=$false
+if($env:GITHUB_REPOSITORY -cne 'trung-via/torrent-tv-vietsub' -or $env:RUNNER_NAME -cne 'torrent-tv-vietsub-win' -or $env:RUNNER_OS -cne 'Windows' -or $env:GITHUB_EVENT_NAME -cne 'issue_comment'){throw 'S05_RUNNER_MISMATCH'}
+$nonce=[Guid]::NewGuid().ToString('N')
+function Flow3DualTvRead([string]$requiredHash) {
+    $devices=@(& $adb devices 2>$null)
+    $auth=@($devices|Where-Object{$_ -match '^\S+\s+device(\s|$)'})
+    if($LASTEXITCODE -ne 0 -or $auth.Count -ne 1 -or @($devices|Where-Object{$_ -match '^\S+\s+(offline|unauthorized)(\s|$)'}).Count){throw 'DUAL_TV_ADB'}
+    $device=($auth[0] -split '\s+')[0]
+    if(((& $adb -s $device shell getprop ro.product.model 2>$null)|Out-String).Trim() -cne 'MiTV-ASTR0'){throw 'DUAL_TV_MODEL'}
+    $activity=((& $adb -s $device shell dumpsys activity activities 2>$null)|Out-String)
+    if($LASTEXITCODE -ne 0){throw 'DUAL_TV_ACTIVITY'}
+    if(@($activity -split '\r?\n'|Where-Object{$_ -match 'mResumedActivity|topResumedActivity' -and $_ -match 'com\.spacesarmat\.omp\.test/' -and $_ -match 'PlayerActivity'}).Count){throw 'DUAL_TV_ACTIVE_PLAYBACK'}
+    $paths=@(& $adb -s $device shell pm path com.spacesarmat.omp.test 2>$null|ForEach-Object{([string]$_).Trim()})
+    if($LASTEXITCODE -ne 0 -or $paths.Count -ne 1 -or $paths[0] -notmatch '^package:(/data/app/[^ \r\n]+/base\.apk)$'){throw 'DUAL_TV_PACKAGE'}
+    $remote=$Matches[1]
+    $hash=((& $adb -s $device shell sha256sum $remote 2>$null)|Out-String).Trim()
+    if($LASTEXITCODE -ne 0 -or $hash -notmatch '^([a-fA-F0-9]{64})\s' -or $Matches[1].ToLowerInvariant() -cne $requiredHash){throw 'DUAL_TV_INSTALLED_HASH'}
+    return $device
+}
+$candidate='33f7c01f0ed161f989142fe95cee99d5fd49c8fa'
+$cache=Join-Path $env:RUNNER_WORKSPACE '_omp-fast-cache'
+$stage=Join-Path $cache ('omp-upgrade-staged\'+$candidate)
+$apk=Join-Path $stage 'app-armeabi-v7a-sideload-debug.apk'
+$meta=Get-Content -LiteralPath (Join-Path $stage 'stage-receipt.txt')
+$shas=@($meta|Where-Object{$_ -cmatch '^sha256=[a-f0-9]{64}$'})
+if($shas.Count -ne 1){throw 'S05_STAGE_SHA_INVALID'}
+$sha=$shas[0].Substring(7)
+if($sha -cne '211424d88debe58589d1fb8b3d5572d54963fac9ee8212476a150044fb1898dc'){throw 'S05_EXPECTED_APK_SHA_MISMATCH'}
+foreach($line in @('schema=TTV-FLOW3-DUAL-APK-STAGE-V1',('app_commit='+$candidate),'baseline_commit=a6bd7882054b2d942809502c34c25c5b9c682cd1','omp_commit=92e3122880b9b7c0dd16224e001a03e837996393','submodule_commit=54ad1a13a398edfe324be1d4956424272df90d00','variant=app-armeabi-v7a-sideload-debug.apk','run_id=48250978835','real_lan_tested=no',('sha256='+$sha),'device_installed=no')){
+    if($meta -cnotcontains $line){throw 'S05_STAGE_RECEIPT_DRIFT'}
+}
+if((Get-FileHash -LiteralPath $apk -Algorithm SHA256).Hash.ToLowerInvariant() -cne $sha){throw 'S05_APK_DRIFT'}
+Write-Output 'FLOW3_DUAL_STAGED_APK_SHA256_PASS'
+$adb='C:\TOOL\Android-SDK\platform-tools\adb.exe'
+$devices=@(& $adb devices 2>$null)
+$auth=@($devices|Where-Object{$_ -match '^\S+\s+device(\s|$)'})
+if($LASTEXITCODE -ne 0 -or $auth.Count -ne 1 -or @($devices|Where-Object{$_ -match '^\S+\s+(offline|unauthorized)(\s|$)'}).Count){Write-Output 'FLOW3_DUAL_TV_HOLD_ADB_UNAVAILABLE';return}
+$serial=($auth[0] -split '\s+')[0]
+if(((& $adb -s $serial shell getprop ro.product.model 2>$null)|Out-String).Trim() -cne 'MiTV-ASTR0'){throw 'FLOW3_DUAL_TV_MODEL'}
+$abi=((& $adb -s $serial shell getprop ro.product.cpu.abilist 2>$null)|Out-String).Trim()
+if($LASTEXITCODE -ne 0 -or ($abi -split ',') -cnotcontains 'armeabi-v7a'){throw 'FLOW3_DUAL_TV_ABI'}
+$pkg='com.spacesarmat.omp.test'
+$act=((& $adb -s $serial shell dumpsys activity activities 2>$null)|Out-String)
+if($LASTEXITCODE -ne 0){throw 'FLOW3_DUAL_TV_ACTIVITY'}
+$playing=@($act -split '\r?\n'|Where-Object{$_ -match 'mResumedActivity|topResumedActivity' -and $_ -match 'com\.spacesarmat\.omp\.test/' -and $_ -match 'PlayerActivity'}).Count -gt 0
+$paths=@(& $adb -s $serial shell pm path $pkg 2>$null|ForEach-Object{([string]$_).Trim()})
+if($LASTEXITCODE -ne 0 -or $paths.Count -ne 1 -or $paths[0] -notmatch '^package:(/data/app/[^ \r\n]+/base\.apk)$'){Write-Output 'FLOW3_DUAL_TV_HOLD_OLD_APK_LAYOUT';return}
+$remote=$Matches[1]
+# Retain actual old base APK privately for rollback, no device writes.
+$rollback=Join-Path $cache ('omp-upgrade-rollback\'+$candidate)
+$installedRemoteHash=((& $adb -s $serial shell sha256sum $remote 2>$null)|Out-String).Trim()
+if($LASTEXITCODE -ne 0 -or $installedRemoteHash -notmatch '^([a-fA-F0-9]{64})\s'){throw 'S05_OLD_APK_HASH_UNAVAILABLE'}
+$currentSha=$Matches[1].ToLowerInvariant()
+if($currentSha -ceq $sha){Write-Output 'S05_TV_ALREADY_TARGET_NO_REINSTALL';return}
+if($playing){Write-Output 'FLOW3_DUAL_TV_HOLD_ACTIVE_PLAYBACK';return}
+if($currentSha -cne 'de14244740617c5d063739c8b2d406f380a971a0a8b4c5a99bfe8ec4018619b1'){throw 'S05_INSTALLED_BASELINE_DRIFT_NO_INSTALL'}
+if(Test-Path -LiteralPath $rollback){throw 'S05_PRIOR_ROLLBACK_OR_INTENT_RECONCILE'}
+New-Item -ItemType Directory -Path $rollback -ErrorAction Stop|Out-Null
+$old=Join-Path $rollback 'previous-base.apk'
+& $adb -s $serial pull $remote $old 2>$null|Out-Null
+if($LASTEXITCODE -ne 0 -or -not (Test-Path -LiteralPath $old -PathType Leaf)){throw 'FLOW3_DUAL_TV_OLD_APK_READ'}
+$oldsha=(Get-FileHash -LiteralPath $old -Algorithm SHA256).Hash.ToLowerInvariant()
+if($oldsha -cne $currentSha){throw 'S05_OLD_APK_CHANGED_DURING_BACKUP'}
+$tool=@(Get-ChildItem -LiteralPath 'C:\TOOL\Android-SDK\build-tools' -Directory|Where-Object{(Test-Path -LiteralPath (Join-Path $_.FullName 'apksigner.bat')) -and (Test-Path -LiteralPath (Join-Path $_.FullName 'aapt2.exe'))}|Sort-Object Name -Descending|Select-Object -First 1)
+if($tool.Count -ne 1){throw 'FLOW3_DUAL_SDK_TOOLS'}
+$signer=Join-Path $tool[0].FullName 'apksigner.bat'
+$aapt=Join-Path $tool[0].FullName 'aapt2.exe'
+$jdk=@(Get-ChildItem -LiteralPath 'C:\Program Files\Eclipse Adoptium' -Directory|Where-Object{$_.Name -like 'jdk-21*' -and (Test-Path -LiteralPath (Join-Path $_.FullName 'bin\java.exe'))}|Sort-Object Name -Descending|Select-Object -First 1)
+if($jdk.Count -ne 1){throw 'FLOW3_DUAL_JAVA'}
+$env:JAVA_HOME=$jdk[0].FullName
+function VerifySignerPair {
+    # The selected SDK ships the verifier used by apksigner itself. Do not parse
+    # its human-facing signer labels; verify all supported schemes and the TV API.
+    $jar=Join-Path $tool[0].FullName 'lib\apksigner.jar'
+    $java=Join-Path $env:JAVA_HOME 'bin\java.exe'
+    if(!(Test-Path -LiteralPath $jar -PathType Leaf) -or !(Test-Path -LiteralPath $java -PathType Leaf)){throw 'S05_APKSIG_SDK_UNAVAILABLE'}
+    $apiText=((& $adb -s $serial shell getprop ro.build.version.sdk 2>$null)|Out-String).Trim()
+    if($LASTEXITCODE -ne 0 -or $apiText -cnotmatch '^[1-9][0-9]{0,2}$'){throw 'S05_TV_API_UNAVAILABLE'}
+    $api=[int]$apiText
+    Write-Output ('S05_TV_API='+$api) | Out-Host
+    $javaSource=@'
+import com.android.apksig.ApkVerifier;
+import java.io.File;
+import java.security.cert.X509Certificate;
+import java.util.List;
+import java.util.Arrays;
+class TtvVerify {
+    private static byte[] verify(File apk, int api) throws Exception {
+        ApkVerifier.Result full = new ApkVerifier.Builder(apk).build().verify();
+        if (!full.isVerified() || full.getSignerCertificates().size() != 1) {
+            throw new IllegalStateException("FULL_SIGNATURE_OR_SIGNER_COUNT");
+        }
+        ApkVerifier.Result target = new ApkVerifier.Builder(apk)
+            .setMinCheckedPlatformVersion(api)
+            .setMaxCheckedPlatformVersion(api)
+            .build().verify();
+        List<X509Certificate> certs = target.getSignerCertificates();
+        if (!target.isVerified() || certs.size() != 1) {
+            throw new IllegalStateException("TARGET_SIGNATURE_OR_SIGNER_COUNT");
+        }
+        return certs.get(0).getEncoded();
+    }
+    public static void main(String[] args) throws Exception {
+        int api = Integer.parseInt(args[2]);
+        byte[] oldCert = verify(new File(args[0]), api);
+        System.out.println("S05_APKSIG_OLD_VERIFIED");
+        byte[] newCert = verify(new File(args[1]), api);
+        System.out.println("S05_APKSIG_NEW_VERIFIED");
+        System.out.println(Arrays.equals(oldCert,newCert)
+            ? "S05_APKSIG_CERT_MATCH" : "S05_APKSIG_CERT_MISMATCH");
+    }
+}
+'@
+    $temp=Join-Path $env:RUNNER_TEMP ('TtvVerify-'+$nonce+'.java')
+    try {
+        [IO.File]::WriteAllText($temp,$javaSource,[Text.UTF8Encoding]::new($false))
+        $result=@(& $java --class-path $jar $temp $old $apk $api 2>&1)
+        $exit=$LASTEXITCODE
+        Write-Output ('S05_APKSIG_EXIT='+$exit) | Out-Host
+        $codes=@($result|ForEach-Object{([string]$_).Trim()}|Where-Object{$_ -cmatch '^S05_APKSIG_(OLD_VERIFIED|NEW_VERIFIED|CERT_MATCH|CERT_MISMATCH)$'})
+        foreach($code in $codes){Write-Output $code | Out-Host}
+        if($exit -ne 0 -or $codes.Count -ne 3 -or $codes[0] -cne 'S05_APKSIG_OLD_VERIFIED' -or $codes[1] -cne 'S05_APKSIG_NEW_VERIFIED' -or $codes[2] -cnotin @('S05_APKSIG_CERT_MATCH','S05_APKSIG_CERT_MISMATCH')){
+            $known=@($result|ForEach-Object{[string]$_}|Where-Object{$_ -match 'FULL_SIGNATURE_OR_SIGNER_COUNT|TARGET_SIGNATURE_OR_SIGNER_COUNT|error:|Exception'})
+            Write-Output ('S05_APKSIG_DIAGNOSTIC_LINES='+$known.Count) | Out-Host
+            throw 'S05_APKSIG_VERIFY_UNAVAILABLE'
+        }
+        return ($codes[2] -ceq 'S05_APKSIG_CERT_MATCH')
+    }finally{
+        if(Test-Path -LiteralPath $temp){Remove-Item -LiteralPath $temp -Force}
+    }
+}
+function Version([string]$file){
+    $lines=@(& $aapt dump badging $file 2>$null)
+    if($LASTEXITCODE -ne 0){throw 'FLOW3_DUAL_APK_BADGING'}
+    $p=@($lines|Where-Object{$_ -match "^package: name='com\.spacesarmat\.omp\.test' versionCode='\d+'"})
+    if($p.Count -ne 1 -or $p[0] -notmatch "versionCode='(\d+)'"){throw 'FLOW3_DUAL_APK_PACKAGE'}
+    return [long]$Matches[1]
+}
+$signerMatch=VerifySignerPair
+$oldver=Version $old;$newver=Version $apk
+$proof=@{schema='TTV-FLOW3-DUAL-TV-PREFLIGHT-V1';nonce=$nonce;candidate=$candidate;new_sha256=$sha;old_sha256=$oldsha;old_version=$oldver;new_version=$newver;signer_match=$signerMatch;player_foreground=$playing;observed_utc=[DateTimeOffset]::UtcNow.ToUnixTimeSeconds()}
+[IO.File]::WriteAllText((Join-Path $rollback 'preflight.json'),($proof|ConvertTo-Json -Compress),[Text.UTF8Encoding]::new($false))
+if(!$signerMatch){Write-Output 'FLOW3_DUAL_TV_HOLD_SIGNER_MISMATCH';return}
+if($newver -lt $oldver){Write-Output 'FLOW3_DUAL_TV_HOLD_VERSION_DOWNGRADE';return}
+if($playing){Write-Output 'FLOW3_DUAL_TV_HOLD_ACTIVE_PLAYBACK';return}
+Write-Output 'FLOW3_DUAL_TV_PREFLIGHT_PASS_ARM32_SIGNER_VERSION_ROLLBACK'
+
+# Recheck same paired device/old bytes and idle player immediately before install.
+$device=Flow3DualTvRead $oldsha
+if($device -cne $serial){throw 'S05_TV_DEVICE_DRIFT'}
+if((Get-FileHash -LiteralPath $apk -Algorithm SHA256).Hash.ToLowerInvariant() -cne $sha){throw 'S05_STAGE_DRIFT'}
+$intent=Join-Path $rollback 'install-intent.json'
+$bytes=[Text.Encoding]::UTF8.GetBytes((@{schema='TTV-FLOW3-DUAL-INSTALL-INTENT-V1';nonce=$nonce;candidate=$candidate;old_sha256=$oldsha;new_sha256=$sha;utc=[DateTimeOffset]::UtcNow.ToUnixTimeSeconds()}|ConvertTo-Json -Compress))
+$fs=[IO.File]::Open($intent,[IO.FileMode]::CreateNew,[IO.FileAccess]::Write,[IO.FileShare]::None)
+try{$fs.Write($bytes,0,$bytes.Length);$fs.Flush($true)}finally{$fs.Dispose()}
+# One in-place update; no uninstall, clear data, launch or wake.
+$result=@(& $adb -s $device install -r $apk 2>&1)
+$exitCode=$LASTEXITCODE
+if($exitCode -ne 0 -or ($result|Out-String) -notmatch '(?m)^\s*Success\s*$'){Write-Output 'S05_TV_INSTALL_UNCERTAIN_NO_REPLAY';throw 'S05_INSTALL_UNCERTAIN'}
+$verified=Flow3DualTvRead $sha
+if($verified -cne $serial){throw 'S05_TV_READBACK_DEVICE'}
+[IO.File]::WriteAllText((Join-Path $rollback 'installed.json'),(@{schema='TTV-FLOW3-DUAL-INSTALLED-V1';nonce=$nonce;candidate=$candidate;new_sha256=$sha;data_clear=$false;utc=[DateTimeOffset]::UtcNow.ToUnixTimeSeconds()}|ConvertTo-Json -Compress),[Text.UTF8Encoding]::new($false))
+Write-Output ('S05_TV_INSTALLED_SHA256='+$sha)
+Write-Output ('S05_TV_ROLLBACK_SHA256='+$oldsha)
+Write-Output 'S05_TV_INSTALL_PASS_HASH_DATA_PRESERVED'
