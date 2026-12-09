@@ -1355,6 +1355,25 @@ for ($i=0; $i -lt $waitSeconds; $i++) {
             Write-Output ('G1_POSTINSTALL_'+$key.ToUpperInvariant()+'='+$value)
         }
     }
+    if ($receipt.operation -ceq 'owner-conan-timing-readonly') {
+        $f=Join-Path $outbox ('multisub-live-rca-'+$nonce+'.json')
+        $v=Get-Content -LiteralPath $f -Raw|ConvertFrom-Json
+        if($v.schema -cne 'TTV-CONAN-TIMING-READ-V1' -or $v.nonce -cne $nonce){throw 'CONAN_READ_RECEIPT_INVALID'}
+        foreach($key in @('scope','event','mode','language','source','model','source_scope')){
+            $value=[string]$v.data.$key
+            if($value -cnotmatch '^[A-Z0-9_]{1,100}$'){throw 'CONAN_READ_VALUE_INVALID'}
+            Write-Output ('CONAN_'+$key.ToUpperInvariant()+'='+$value)
+        }
+        foreach($key in @('candidates','cues','vi','event_age_ms','provider_start_ms','provider_cli_ms','download_ms','verified_ms','cache_ms','first_commit_ms','final_commit_ms','p4_session_200','p4_job_200','voice_commits','first_voice_build_ms')){
+            Write-Output ('CONAN_'+$key.ToUpperInvariant()+'='+[long]$v.data.$key)
+        }
+        foreach($lane in @('windows','provider_windows')){
+            foreach($row in $v.data.$lane){
+                if($row.Count -ne 3 -or @($row|Where-Object{$_ -isnot [ValueType]}).Count){throw 'CONAN_READ_ROW_INVALID'}
+                Write-Output ('CONAN_'+$lane.ToUpperInvariant()+'='+($row -join ','))
+            }
+        }
+    }
     if ($receipt.operation -ceq 'owner-multisub-live-rca') {
         $f=Join-Path $outbox ('multisub-live-rca-'+$nonce+'.json')
         $v=Get-Content -LiteralPath $f -Raw|ConvertFrom-Json

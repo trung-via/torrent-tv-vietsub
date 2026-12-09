@@ -1,9 +1,9 @@
 {
   "schema": "TTV-LAPTOP-HOSTOPS-OPERATION-V1",
-  "operation": "owner-multisub-live-rca",
+  "operation": "owner-conan-timing-readonly",
   "category": "diagnostics",
   "risk": "ROUTINE",
   "script_path": "hostops/laptop-ops/operations/owner-multisub-live-rca.ps1",
-  "script_sha256": "bfd5e97686ea1498da868d41ec0a8943d95700dc49ca88b18ea9b11db0c16896",
+  "script_sha256": "a4058d3c900f7f2a11fefcf02850a88908c0d9a630a03d4239b7ba97afb67d5b",
   "arguments": []
 }
