@@ -1,4 +1,4 @@
-# AVD-14: use exact main build, then one in-place Redmi install with typed signer verification.
+# PR #301: reuse exact main build, then one in-place Redmi install with typed signer verification.
 Set-StrictMode -Version Latest
 $ErrorActionPreference='Stop'
 $PSNativeCommandUseErrorActionPreference=$false
@@ -20,9 +20,9 @@ function Flow3DualTvRead([string]$requiredHash) {
     if($LASTEXITCODE -ne 0 -or $hash -notmatch '^([a-fA-F0-9]{64})\s' -or $Matches[1].ToLowerInvariant() -cne $requiredHash){throw 'DUAL_TV_INSTALLED_HASH'}
     return $device
 }
-$candidate='22fe603df19de57c9bb634f3e4ffc7ea0907fa98'
+$candidate='a043864a3eda363ccd9e77ae64c585183726987e'
 $source=(Resolve-Path -LiteralPath $env:GITHUB_WORKSPACE).Path
-# Owner receipt #48243028216 was independently verified before dispatch.
+# Owner pairing recovery receipt #48377365029: R04_TV_PAIR_LOCAL_IMPORT_P3_FRESH. Preserve playback and data.
 & git -C $source -c credential.helper= fetch --no-tags --depth 1 origin refs/heads/main
 if($LASTEXITCODE -ne 0 -or ((& git -C $source rev-parse FETCH_HEAD)|Out-String).Trim() -cne $candidate){throw 'AVD14_MAIN_DRIFT'}
 & git -C $source checkout --detach $candidate
