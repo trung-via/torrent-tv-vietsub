@@ -734,7 +734,8 @@ def save_capture(root, saved):
         raise SmartSeekUnavailable("SMART_SEEK_CHECKPOINT_COMMIT_FAILED") from None
 
 
-def capture(reader, *, prior=None, max_new=120, multilingual=False):
+def capture(reader, *, prior=None, max_new=120, multilingual=False,
+            buffered_continuation=False):
     if type(max_new) is not int or not 1 <= max_new <= 120:
         raise SmartSeekUnavailable("SMART_SEEK_CAPTURE_LIMIT")
     if prior is None:
@@ -792,7 +793,8 @@ def capture(reader, *, prior=None, max_new=120, multilingual=False):
     # AVD-13: a productive direct continuation should not spend its
     # remaining step on a run of stalled cold windows. The existing
     # durable progress retry resumes it; startup/no-progress stay unchanged.
-    yield_after_progress = reader.direct_ranges and before > 0
+    yield_after_progress = (reader.direct_ranges and before > 0
+                            and (max_new == 120 or buffered_continuation))
     cold_timeout_streak = 0
     for ordinal in ready:
         if len(found) - before >= max_new:
@@ -1245,7 +1247,8 @@ def selected_capture(config, media, selected, *, private_root=None, prior=None,
                 if not direct_ranges or type(capture_limit) is not int or not 1 <= capture_limit <= 120:
                     raise SmartSeekUnavailable("SMART_SEEK_CAPTURE_LIMIT")
                 limit = min(limit, capture_limit)
-            saved = capture(rd, prior=prior, max_new=limit, multilingual=multilingual)
+            saved = capture(rd, prior=prior, max_new=limit, multilingual=multilingual,
+                            buffered_continuation=(capture_limit is not None and not startup))
         except SmartSeekUnavailable as exc:
             if (not allow_pgs or not direct_ranges or not multilingual or prior is not None
                     or private_root is None or exc.code != "SMART_SEEK_EN_TEXT_TRACK_NOT_FOUND"):

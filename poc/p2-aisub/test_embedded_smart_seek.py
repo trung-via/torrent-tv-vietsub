@@ -317,7 +317,7 @@ class EmbeddedSmartSeekTests(unittest.TestCase):
         index = EmbeddedIndex("b"*64,size,7,1000000,0,size,"c"*64,
                               tuple((i*2000,i*p,0) for i in range(6)))
         prior = EmbeddedCapture(index,((0,0,1000,"EN0"),),"SMART_SEEK_RESTORED",0)
-        def run(failed, *, saved=prior, warm=(1,), max_new=120):
+        def run(failed, *, saved=prior, warm=(1,), max_new=120, buffered=False):
             calls = []
             cache = {"Hash":H,"PiecesLength":p,"PiecesCount":7,
                      "Pieces":{str(i):{"Id":i,"Completed":True} for i in warm}}
@@ -334,7 +334,7 @@ class EmbeddedSmartSeekTests(unittest.TestCase):
                 start = point[0]
                 return start,start+1000,"EN"+str(point[1]//p)
             with patch("owner_embedded_smart_seek._cue",side_effect=cue):
-                result = capture(rd,prior=saved,max_new=max_new)
+                result = capture(rd,prior=saved,max_new=max_new,buffered_continuation=buffered)
             return result,calls
         first,calls = run({2,3,4})
         self.assertEqual(calls,[1,2,3])
@@ -357,6 +357,10 @@ class EmbeddedSmartSeekTests(unittest.TestCase):
         recovered,calls=run({2,4},warm=())
         self.assertEqual(calls,[1,2,3,4,5])
         self.assertEqual(tuple(x[0] for x in recovered.cues),(0,1,3,5))
+        # Explicit AVD-15 continuation inherits the same productive yield.
+        short,calls=run({2,3,4},max_new=60,buffered=True)
+        self.assertEqual(calls,[1,2,3])
+        self.assertEqual(short.cues,first.cues)
         # Eight-cue startup retains AVD-12 behavior.
         startup,calls=run({2,3,4},max_new=8)
         self.assertEqual(calls,[1,2,3,4,5])
