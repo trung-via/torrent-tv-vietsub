@@ -19,7 +19,8 @@ from http.client import HTTPException
 WINDOW = 65536
 WARM_GROUP_WINDOWS = 4
 STARTUP_CUES = 8
-SECOND_BUFFER_CUES = 60
+SECOND_BUFFER_CUES = 30
+THIRD_BUFFER_CUES = 70
 MAX_PAYLOAD = 16 * 1024 * 1024
 MAX_INDEX = 2 * 1024 * 1024
 MAX_POINTS = 20000
@@ -1117,9 +1118,13 @@ def next_segment_limit(plans, *, fast_start=False, buffered=False):
     """Derive the next target from immutable membership, never retry count."""
     if not plans:
         return STARTUP_CUES if fast_start else 20
-    if (fast_start and buffered and len(plans) == 1
-            and len(plans[0].ordinals) <= STARTUP_CUES):
-        return SECOND_BUFFER_CUES
+    if fast_start and buffered and len(plans[0].ordinals) <= STARTUP_CUES:
+        if len(plans) == 1:
+            return SECOND_BUFFER_CUES
+        # Only the new 30-cue boundary leads to the 70-cue buffer.
+        # A retained 60/90/120 or other historical boundary is not split.
+        if len(plans) == 2 and len(plans[1].ordinals) == SECOND_BUFFER_CUES:
+            return THIRD_BUFFER_CUES
     return 120
 
 
@@ -1153,7 +1158,7 @@ def prepare_segments(root, saved, worker, *, fast_start=False, early_ordinals=()
             # Only the exact newly eligible continuation can be frozen early.
             # Never split/rewrite a pre-existing segment or allow a stale hint
             # to change membership after another capture.
-            if (limit == SECOND_BUFFER_CUES or not fast_start or not result or tuple(pending) != early_ordinals
+            if (limit in (SECOND_BUFFER_CUES, THIRD_BUFFER_CUES) or not fast_start or not result or tuple(pending) != early_ordinals
                     or any(len(seg.ordinals) < 120 for seg in result[1:])):
                 break
         seg = _segment_from_capture(saved, found, worker, len(result) + 1,
