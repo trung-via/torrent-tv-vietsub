@@ -379,7 +379,17 @@ class AutomaticLean120Worker:
             # Existing pool only: fresh single-window job, immutable source lookahead.
             if (capture_next is not None and pool is not None and len(session.windows) == 1
                     and capture_future is None):
-                capture_future = pool.submit(capture_next)
+                try:
+                    capture_future = pool.submit(capture_next)
+                except RuntimeError:
+                    # Optional source capture cannot strand an admitted
+                    # provider marker. Resume source capture next Owner step.
+                    if self.provider_trace is not None:
+                        try:
+                            self.provider_trace("P2_EMBEDDED_CAPTURE_SUBMIT_UNAVAILABLE",
+                                                job=digest)
+                        except Exception:
+                            pass
             translations = provider(window)
             rows = [{"id": i, "vi": translations[i]} for i in window.ids]
             _commit_new(ready, _json_bytes({
