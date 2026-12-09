@@ -114,6 +114,45 @@ class EmbeddedSmartSeekTests(unittest.TestCase):
         with self.assertRaisesRegex(RedmiStateRejected, "OFF_OR_INACTIVE"):
             cache.read_fresh(monotonic_s=105)
 
+    def test_ah04_advancing_sample_rejects_discontinuity_and_scope(self):
+        from p3_redmi_current_state import SignedRedmiStateCache, sign_synthetic_state, RedmiStateRejected
+        key = b"k"*32
+        def scenario(second, *, sequence=2, second_mode="EMBEDDED_ON",
+                     session="b"*32, interval=3):
+            cache = SignedRedmiStateCache(key)
+            def wire(seq, sample, choice, sid, time):
+                return sign_synthetic_state(key, boot_id="a"*32, sequence=seq,
+                    kind="PLAY_REQUEST_ACCEPTED", tv_session_id=sid,
+                    torrent_hash="c"*40, file_index=1, active=True,
+                    subtitle_choice=choice, sent_at_ms=time, nonce=f"{seq:032x}",
+                    media_key="media."+"d"*64, playback=sample)
+            clock=1234567890000
+            cache.receive(wire(1,(100000,True,False,0),"EMBEDDED_ON","b"*32,clock),
+                          now_ms=clock,monotonic_s=100)
+            sent=clock+3000
+            cache.receive(wire(sequence,second,second_mode,session,sent),
+                          now_ms=sent,monotonic_s=100+interval)
+            return cache
+        good=scenario((103000,True,False,0))
+        state,age=good.read_advancing(monotonic_s=104)
+        self.assertEqual(state.playback.position_ms,103000)
+        self.assertEqual(age,16000)
+        for label,opts in (
+            ("seek",{"second":(300000,True,False,0)}),
+            ("pause",{"second":(103000,False,False,0)}),
+            ("buffer",{"second":(103000,True,True,0)}),
+            ("v2",{"second":None}),
+            ("rate",{"second":(106000,True,False,0)}),
+            ("gap",{"second":(103000,True,False,0),"sequence":3}),
+            ("session",{"second":(103000,True,False,0),"session":"e"*32}),
+            ("mode",{"second":(103000,True,False,0),"second_mode":"F3_ON"}),
+            ("transit_jitter",{"second":(103000,True,False,0),"interval":5}),
+        ):
+            with self.subTest(label=label):
+                self.assertIsNone(scenario(**opts).read_advancing(monotonic_s=106))
+        with self.assertRaisesRegex(RedmiStateRejected,"STALE"):
+            good.read_advancing(monotonic_s=112)
+
     def test_multilingual_selection_and_legacy_en_only(self):
         from owner_embedded_smart_seek import _select_track, _track
         def track(n, lang, kind=17, original=0):
