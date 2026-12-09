@@ -66,6 +66,10 @@ try{
  & py -3 -B (Join-Path $source 'poc/p2-source/p4_voiceover_overlay.py') --source-root $omp
  if($LASTEXITCODE -ne 0){throw 'G3_VOICE_COMPOSE_FAILED'}
  Write-Output 'G3_VOICE_COMPOSE_PASS'
+ $stage='DIRECT_BROWSER'
+ & py -3 -B (Join-Path $source 'poc/omp-direct-browser/apply.py') --source-root $omp --apply
+ if($LASTEXITCODE -ne 0){throw 'S05_DIRECT_BROWSER_COMPOSE_FAILED'}
+ Write-Output 'S05_DIRECT_BROWSER_COMPOSE_PASS'
  $stage='DIFF'
  & git -C $omp diff --check
  if($LASTEXITCODE -ne 0){throw 'U2_DIFF_CHECK_FAILED'}
@@ -141,7 +145,7 @@ try{
 '@ | Set-Content -LiteralPath $initScript -Encoding ascii
  Push-Location (Join-Path $omp 'android')
  try{
-   & .\gradlew.bat assembleSideloadDebug :app:testSideloadDebugUnitTest --tests com.spacesarmat.omp.player.EngineChooserTest.flow3IntentIsOptionalAndExact --tests com.spacesarmat.omp.player.P1ProductionSubtitlesTest '-PompAbi=armeabi-v7a' '-Porg.gradle.java.installations.fromEnv=JAVA_HOME_17_X64' --build-cache --no-daemon --console plain --init-script $initScript
+   & .\gradlew.bat assembleSideloadDebug :app:testSideloadDebugUnitTest --tests com.spacesarmat.omp.player.EngineChooserTest.flow3IntentIsOptionalAndExact --tests com.spacesarmat.omp.player.P1ProductionSubtitlesTest --tests com.spacesarmat.omp.OmpDirectBrowserTest '-PompAbi=armeabi-v7a' '-Porg.gradle.java.installations.fromEnv=JAVA_HOME_17_X64' --build-cache --no-daemon --console plain --init-script $initScript
    if($LASTEXITCODE -ne 0){throw 'U3_ANDROID_BUILD_OR_TEST_FAILED'}
  }finally{Pop-Location}
  Write-Output 'U3_ANDROID_BUILD_TARGETED_TEST_PASS'

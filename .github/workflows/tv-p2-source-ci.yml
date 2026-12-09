@@ -5,6 +5,8 @@ on:
   pull_request:
     paths:
       - 'poc/p2-source/**'
+      - 'poc/omp-direct-browser/**'
+      - 'hostops/jobs/omp-u5-p4-cursor.ps1'
       - '.github/workflows/tv-p2-source-ci.yml'
 
 permissions:
@@ -27,3 +29,20 @@ jobs:
         run: |
           set -euo pipefail
           python3 -m unittest discover -s poc/p2-source -p 'test_*.py' -v
+      - name: Checkout pinned upstream OMP for S05 source regression
+        if: ${{ hashFiles('poc/omp-direct-browser/test_overlay.py') != '' }}
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          repository: spacesarmat/omp
+          ref: 92e3122880b9b7c0dd16224e001a03e837996393
+          path: _s05_upstream
+          persist-credentials: false
+          fetch-depth: 1
+          submodules: false
+      - name: S05 pinned source regression (no Android build)
+        if: ${{ hashFiles('poc/omp-direct-browser/test_overlay.py') != '' }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git -C _s05_upstream rev-parse HEAD)" = 92e3122880b9b7c0dd16224e001a03e837996393
+          S05_UPSTREAM_ROOT="$PWD/_s05_upstream" python3 -m unittest discover -s poc/omp-direct-browser -p 'test_overlay.py' -v
