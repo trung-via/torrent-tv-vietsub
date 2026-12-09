@@ -9,7 +9,7 @@ import hashlib,json,os,pathlib,re,time
 root=pathlib.Path(os.environ["LOCALAPPDATA"])/"TorrentTVVietsub"/"OwnerBridge"
 base=root.parent
 state=base/"P2/auto-lean120-state"
-recipe=[["p2-aisub/automatic_lean120_worker.py","e84d3faecbc0944f765a3070d0b89bd3daa293bb","e05e1bdb11d597a72e9c3002feafccbf0481c582"],["p2-sub-discovery/automatic_vietsub_flow.py","601d68ad0a664dcf647c02744473f7ab487fce2a","68f7896d78a42909cd9ea49eb29b7c2c1da6b3a2"],["p2-sub-discovery/dual_subtitle_catalog.py","f740302f8f1e33e5f710c2c4555d4b4d18ecffae","0a661a03f9e7668d1ed3978bcd15fbdd85576def"],["p2-sub-discovery/owner_embedded_smart_seek.py","c99d3e155d33f6d13bfde8e1dd8b7266b277a6ae","037c6ecdcadef6692519ebe358b4a3031949405a"],["p2-sub-discovery/owner_torrserver_embedded_en.py","59dff8ba4e1d7b605aff9da3c7e04e4bedcc45b4","e7c5e189de575b7d4eb1b73f7bd7ba0334f8fab8"]]
+recipe=[["p2-aisub/automatic_lean120_worker.py","e05e1bdb11d597a72e9c3002feafccbf0481c582","b4f258658179d93562c9dc7ccff7d1bd909fb295"],["p2-sub-discovery/automatic_vietsub_flow.py","68f7896d78a42909cd9ea49eb29b7c2c1da6b3a2","53f99634b295c16ae08e24c7d996ac7efa860231"],["p2-sub-discovery/dual_subtitle_catalog.py","0a661a03f9e7668d1ed3978bcd15fbdd85576def","6db3ce4de3d56c5808540b77dfbc07ed300d30c0"],["p2-sub-discovery/owner_embedded_smart_seek.py","037c6ecdcadef6692519ebe358b4a3031949405a","bee51dfccfb87bd060c86e340ac45dce8100be29"],["p2-sub-discovery/owner_torrserver_embedded_en.py","e7c5e189de575b7d4eb1b73f7bd7ba0334f8fab8","77ae7f2b5242371469ce6e08b6745da8fe65b1db"]]
 def blob(p):
     if p.is_symlink() or not p.is_file():return ""
     raw=p.read_bytes().replace(b"\r\n",b"\n")
