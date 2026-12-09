@@ -144,7 +144,7 @@ class P3OwnerReadyRegistry:
                 raise P3ReadyRejected("P3_READY_DUAL_SOURCE_MISSING")
             raw = cls._file(cache, receipt.file,
                             sha=receipt.sha256, cues=receipt.cues)
-            return receipt.file, ("vi" if kind == "downloaded_vi" else "en"), receipt.sha256, receipt.cues, raw
+            return receipt.file, receipt.language, receipt.sha256, receipt.cues, raw
         index = cache / (".auto-source-" + fingerprint + ".json")
         try:
             if (index.is_symlink() or not index.is_file()
@@ -177,7 +177,7 @@ class P3OwnerReadyRegistry:
 
     @classmethod
     def _finished(cls, flow: object, *, source_file: Path, source_sha: str,
-                  source_cues: int, source: bytes) -> tuple[Path, str]:
+                  source_cues: int, source: bytes, source_language: str = "en") -> tuple[Path, str]:
         worker = getattr(flow, "worker", None)
         if not isinstance(worker, AutomaticLean120Worker):
             raise P3ReadyRejected("P3_READY_EXISTING_LEAN120_WORKER_REQUIRED")
@@ -185,7 +185,7 @@ class P3OwnerReadyRegistry:
         state = cls._root(worker.state_root)
         try:
             handoff = prepare_local_translation_source(
-                CachedEnReceipt(source_file, source_sha, source_cues),
+                CachedEnReceipt(source_file, source_sha, source_cues, language=source_language),
                 private_root=cache)
             if handoff.source_bytes != source:
                 raise P3ReadyRejected("P3_READY_EN_CHANGED")
@@ -239,7 +239,7 @@ class P3OwnerReadyRegistry:
         else:
             finished, sha = self._finished(
                 flow, source_file=source_file, source_sha=source_sha,
-                source_cues=cues, source=source)
+                source_cues=cues, source=source, source_language=origin)
         # Re-evaluate TV after potentially long private I/O. A→B after the
         # original AI call must NOT register a ready artifact for old A.
         latest = self._current(media, tv_session_id, source_fingerprint)
@@ -251,7 +251,7 @@ class P3OwnerReadyRegistry:
             origin=origin,
             cache_root=self._root(getattr(flow, "cache_root", None)),
             finished_root=self._root(
-                flow.worker.state_root if origin == "en"
+                flow.worker.state_root if origin != "vi"
                 else getattr(flow, "cache_root", None)),
             source_file=source_file,
             source_sha256=source_sha, total_cues=cues,

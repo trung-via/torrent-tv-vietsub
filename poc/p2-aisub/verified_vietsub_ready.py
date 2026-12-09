@@ -12,6 +12,7 @@ import re
 
 from cue_pipeline import MAX_CUES, parse_cues
 from progressive_handoff import SubtitleRevision, MAX_TV_BYTES
+from translator_gateway import valid_source_language
 
 _MEDIA = re.compile(r"media\.[0-9a-f]{64}\Z")
 _STATUS = "P3_OWNER_VERIFIED_VI_READY_V1"
@@ -34,7 +35,7 @@ class VerifiedVietsubReady:
         source_bytes: bytes, vietsub_bytes: bytes,
     ) -> "VerifiedVietsubReady":
         if (type(media_key) is not str or not _MEDIA.fullmatch(media_key)
-                or source_language not in ("vi", "en")
+                or not (source_language == "vi" or valid_source_language(source_language))
                 or type(source_bytes) is not bytes
                 or type(vietsub_bytes) is not bytes
                 or not 0 < len(source_bytes) <= MAX_TV_BYTES

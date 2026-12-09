@@ -17,6 +17,7 @@ from typing import Protocol
 from assumed_source_handoff import AssumedEnglishSubtitle, MAX_SOURCE_BYTES
 from automatic_lean120_worker import AutomaticLean120Worker
 from progressive_handoff import SubtitleRevision
+from translator_gateway import valid_source_language
 
 _SHA = re.compile(r"[0-9a-f]{64}\Z")
 _LOCAL_SCOPE = b"TTV-P2-LOCAL-TRANSLATION-ONLY-V1\x00"
@@ -43,7 +44,7 @@ class _Worker(Protocol):
 
 def _read_cached_en(receipt: CachedEnReceipt, *, private_root: Path) -> bytes:
     if (not isinstance(receipt, CachedEnReceipt)
-            or receipt.language != "en"
+            or not valid_source_language(receipt.language)
             or not isinstance(receipt.source_sha256, str)
             or not _SHA.fullmatch(receipt.source_sha256)
             or type(receipt.cue_count) is not int or receipt.cue_count < 1):
@@ -81,10 +82,15 @@ def prepare_local_translation_source(
     or passed into a TV source manifest.
     """
     contents = _read_cached_en(receipt, private_root=private_root)
-    media = "media." + hashlib.sha256(
-        _LOCAL_SCOPE + receipt.source_sha256.encode("ascii")).hexdigest()
+    # Preserve every existing EN media key. New non-EN sources must not
+    # alias another language with identical subtitle bytes (e.g. short cues).
+    identity = _LOCAL_SCOPE + receipt.source_sha256.encode("ascii")
+    if receipt.language != "en":
+        identity += b"\x00" + receipt.language.encode("ascii")
+    media = "media." + hashlib.sha256(identity).hexdigest()
     source = AssumedEnglishSubtitle.from_supplied(
-        media_key=media, fmt="srt", source_bytes=contents)
+        media_key=media, fmt="srt", source_bytes=contents,
+        source_language=receipt.language)
     if source.cue_count != receipt.cue_count:
         raise ValueError("P2_CACHED_EN_CUE_COUNT_MISMATCH")
     return source

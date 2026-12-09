@@ -726,5 +726,59 @@ class AutoLean120WorkerTests(unittest.TestCase):
         self.assertTrue((self.folders()[0] / "vi-final.srt").is_file())
 
 
+class CachedMultilingualSourceTests(unittest.TestCase):
+    def test_language_handoff_and_legacy_en_identity(self):
+        from cached_en_direct_handoff import CachedEnReceipt, prepare_local_translation_source
+        raw = "1\n00:00:00,000 --> 00:00:01,000\nBonjour\n\n".encode("utf-8")
+        sha = hashlib.sha256(raw).hexdigest()
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            source = root / "fixture.srt"
+            source.write_bytes(raw)
+            old = prepare_local_translation_source(CachedEnReceipt(source, sha, 1), private_root=root)
+            self.assertEqual(old.media_key, "media." + hashlib.sha256(
+                b"TTV-P2-LOCAL-TRANSLATION-ONLY-V1\x00" + sha.encode("ascii")).hexdigest())
+            worker = AutomaticLean120Worker(state_root=root / "state", profile=PROFILE,
+                                           glossary={}, runner=FakeAntigravity())
+            keys = {old.media_key}
+            jobs = {worker.job_fingerprint(old)}
+            for lang in ("fr", "ko", "ja", "ru", "zh-Hant", "und"):
+                receipt = CachedEnReceipt(source, sha, 1, language=lang)
+                handoff = prepare_local_translation_source(receipt, private_root=root)
+                self.assertEqual(handoff.source_language, lang)
+                self.assertEqual(handoff.source_bytes, raw)
+                self.assertEqual(handoff.cue_count, 1)
+                self.assertNotIn(handoff.media_key, keys)
+                self.assertNotIn(worker.job_fingerprint(handoff), jobs)
+                keys.add(handoff.media_key)
+                jobs.add(worker.job_fingerprint(handoff))
+                self.assertEqual(handoff, prepare_local_translation_source(receipt, private_root=root))
+            for bad in ("vi", "vie", "not a language", ""):
+                with self.assertRaisesRegex(ValueError, "P2_CACHED_EN_RECEIPT_INVALID"):
+                    prepare_local_translation_source(CachedEnReceipt(source, sha, 1, language=bad), private_root=root)
+            with self.assertRaisesRegex(ValueError, "P2_CACHED_EN_SHA256_MISMATCH"):
+                prepare_local_translation_source(CachedEnReceipt(source, "0" * 64, 1, language="fr"), private_root=root)
+
+    def test_multilingual_cached_source_translates_once_and_resumes(self):
+        from cached_en_direct_handoff import CachedEnReceipt, run_local_translation
+        raw = "1\n00:00:00,000 --> 00:00:01,000\nBonjour\n\n".encode("utf-8")
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            source = root / "fixture.srt"
+            source.write_bytes(raw)
+            receipt = CachedEnReceipt(source, hashlib.sha256(raw).hexdigest(), 1, language="fr")
+            fake = FakeAntigravity()
+            worker = AutomaticLean120Worker(state_root=root / "state", profile=PROFILE, glossary={}, runner=fake)
+            first = run_local_translation(receipt, private_root=root, worker=worker, cloud_upload_authorized=True)
+            second = run_local_translation(receipt, private_root=root, worker=worker, cloud_upload_authorized=True)
+            self.assertTrue(first.complete)
+            self.assertEqual(first.payload, second.payload)
+            self.assertEqual(fake.calls, [(1,)])
+            original = parse_cues(raw, "srt")[0]
+            translated = parse_cues(first.payload, "srt")[0]
+            self.assertEqual((original.number, original.start_ms, original.end_ms),
+                             (translated.number, translated.start_ms, translated.end_ms))
+
+
 if __name__ == "__main__":
     unittest.main()
