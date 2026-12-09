@@ -134,6 +134,7 @@ class VerifiedV3Processor:
         locate_owner_pinned_files: Callable[[str, str, int, str], OwnerPinnedFiles | None],
         on_vietsub_ready: Callable[..., object] | None = None,
         on_embedded_aggregate: Callable[..., object] | None = None,
+        read_adaptive_playback: Callable[..., object] | None = None,
     ) -> None:
         if not callable(getattr(flow, "selected_media", None)):
             raise V3IdentityError("V3_EXISTING_WORKER_REQUIRED")
@@ -157,6 +158,7 @@ class VerifiedV3Processor:
         if on_embedded_aggregate is not None and not callable(on_embedded_aggregate):
             raise V3IdentityError("V3_EMBEDDED_CONSUMER_INVALID")
         self.on_embedded = on_embedded_aggregate
+        self.read_adaptive_playback = read_adaptive_playback
 
     def selected_media(
         self, video_filename: str, *,
@@ -280,6 +282,11 @@ class VerifiedV3Processor:
                 embedded["manual_embedded"] = True
             if flow3:
                 embedded["flow3"] = True
+            if (manual_embedded or flow3) and callable(self.read_adaptive_playback):
+                # The frozen event remains authoritative for background work.
+                # A fresh same-session playback hint is optional, not consent.
+                mode = "embedded" if manual_embedded else "f3"
+                embedded["adaptive_playback"] = lambda: self.read_adaptive_playback(current, mode)
         outcome = self.flow.selected_media(
             video_filename,
             source_fingerprint=source_fingerprint,
