@@ -224,13 +224,16 @@ class R2RollingTests(unittest.TestCase):
     def test_ah04_ah05_f3_early_after_capture_and_signed_p4(self):
         self._exercise_adaptive_handoff(flow3=True)
 
-    def _exercise_adaptive_handoff(self, *, flow3):
+    def test_ah04_ah05_early_unknown_effect_retains_claim_and_segment(self):
+        self._exercise_adaptive_handoff(flow3=False, fail_early=True)
+
+    def _exercise_adaptive_handoff(self, *, flow3, fail_early=False):
         from time import monotonic
         from types import SimpleNamespace
         from unittest.mock import Mock, patch
         from owner_embedded_smart_seek import (
             EmbeddedIndex, EmbeddedCapture, save_capture, read_segments,
-            translate_segments, adaptive_membership,
+            translate_segments, adaptive_membership, prepare_segments,
         )
         from owner_selected_file_resolver import TorrServerSelectedFile
         from owner_torrserver_readonly import OwnerLocalTorrServer
@@ -272,16 +275,24 @@ class R2RollingTests(unittest.TestCase):
                 enable_verified_vietsub_ready=True, voiceover_lane=Mock(spec=VoiceoverAudioLane),
                 voiceover_consumer=voice_consumer)
         processor = wiring.trusted_v3_factory(flow)
-        start = snap(128)
+        initial_count = 128 if flow3 else 8
+        total_ready = initial_count + 94
+        start = snap(initial_count)
         save_capture(self.cache, start)
-        # Establish real immutable startup + full continuation via fake provider.
+        # Manual reproduces the original 8 -> 94 continuation. F3 retains
+        # the prior full-batch fixture to cover the post-capture path.
         translate_segments(self.cache, start, self.worker, fast_start=True)
         original = read_segments(self.cache, start, self.worker)
-        self.assertEqual([len(p.ordinals) for p in original], [8, 120])
+        initial_calls = [8, 120] if flow3 else [8]
+        self.assertEqual([len(p.ordinals) for p in original], initial_calls)
+        frozen = {p: p.read_bytes() for p in self.cache.rglob("segment-*.json")}
+        frozen.update({p: p.read_bytes() for p in self.state.rglob("batch-*.json")})
         self.assertEqual(self.worker.last_provider_window[0], original[-1].job)
         # Synthetic duration inputs to exercise the decision, not benchmark data.
         now = monotonic()
-        self.worker.last_provider_window = (original[-1].job, 120, 960, 45000, now)
+        previous_count = initial_calls[-1]
+        self.worker.last_provider_window = (original[-1].job, previous_count,
+                                           previous_count*8, 45000, now)
         flow._adaptive_capture = (FP, index.sha256, 120, 200000, now)
         # Exact production signed cache/reader, not a mocked decision result.
         def packet(seq, pos, *, session=SESSION, kind=choice, playing=True, buffering=False):
@@ -295,14 +306,15 @@ class R2RollingTests(unittest.TestCase):
         def receive(seq, pos, **kwargs):
             raw, sent = packet(seq, pos, **kwargs)
             cache.receive(raw, now_ms=sent, monotonic_s=now-3+(seq-1)*3)
-        receive(1, 247000)
+        position = initial_count*2000 - 6000
+        receive(1, position-3000)
         self.assertIsNone(reader.read_adaptive_playback(self.current, mode))
-        receive(2, 250000)
+        receive(2, position)
         hint = lambda: reader.read_adaptive_playback(self.current, mode)
         self.assertIsNotNone(hint())
         self.assertIsNone(reader.read_adaptive_playback(replace(self.current, tv_session_id="d"*32), mode))
         self.assertIsNone(reader.read_adaptive_playback(self.current, "embedded" if flow3 else "f3"))
-        ready = snap(222)
+        ready = snap(total_ready)
         if not flow3:
             save_capture(self.cache, ready)
         coords = {"server_id": MEDIA.server_profile_id, "torrent_hash": MEDIA.torrent_hash,
@@ -317,29 +329,66 @@ class R2RollingTests(unittest.TestCase):
                 patch("automatic_vietsub_flow.monotonic", side_effect=[now, now+200, now, now, now] if flow3 else [now, now]):
             # F3 post-capture needs coherent synthetic elapsed time; only the
             # decision's local real clock checks age of evidence.
+            if fail_early:
+                from owner_session_bridge import enqueue_selected_media, poll_private_events
+                self.provider.fail_on = len(initial_calls)+1
+                event_id = enqueue_selected_media(MEDIA.filename, owner_root=self.root,
+                    source_fingerprint=FP, tv_session_id=SESSION, authorized_selection=coords)
+                lines = []
+                self.assertEqual(poll_private_events(owner_root=self.root, processor=processor,
+                    emit=lines.append), 1)
+                self.assertIn("OWNER_BRIDGE_EVENT_BLOCKED_NO_RETRY", lines)
+                folder = self.root / "inbox"
+                self.assertTrue((folder / ("claim-"+event_id)).is_file())
+                self.assertTrue((folder / ("event-"+event_id+".blocked")).is_file())
+                plans = read_segments(self.cache, ready, self.worker)
+                self.assertEqual(plans[:-1], original)
+                self.assertEqual(plans[-1].ordinals, tuple(range(initial_count,total_ready)))
+                inflight = self.state / plans[-1].job / "batch-0001.inflight"
+                self.assertTrue(inflight.is_file())
+                marker = inflight.read_bytes()
+                self.assertFalse((inflight.parent / "batch-0001.json").exists())
+                self.assertEqual(poll_private_events(owner_root=self.root, processor=processor,
+                    emit=lines.append), 0)
+                self.assertEqual(inflight.read_bytes(), marker)
+                self.assertEqual([len(c) for c in self.provider.calls], initial_calls+[94])
+                self.assertEqual({p:p.read_bytes() for p in frozen}, frozen)
+                acquirer.assert_not_called()
+                return
             outcome = processor.selected_media(MEDIA.filename, source_fingerprint=FP,
                 tv_session_id=SESSION, embedded_resume_only=True, authorized_selection=coords)
         self.assertEqual(extract.call_count, 1 if flow3 else 0)
-        self.assertEqual(outcome.translated_cues, 222)
-        self.assertEqual([len(c) for c in self.provider.calls], [8,120,94])
+        self.assertEqual(outcome.translated_cues, total_ready)
+        self.assertEqual(outcome.embedded_new_vi, 94)
+        self.assertEqual(outcome.embedded_new_en, 94 if flow3 else 0)
+        self.assertEqual([len(c) for c in self.provider.calls], initial_calls+[94])
         plans = read_segments(self.cache, ready, self.worker)
-        self.assertEqual(plans[:2], original)
-        self.assertEqual(plans[-1].ordinals, tuple(range(128,222)))
+        self.assertEqual(plans[:-1], original)
+        self.assertEqual(plans[-1].ordinals, tuple(range(initial_count,total_ready)))
+        self.assertEqual({p:p.read_bytes() for p in frozen}, frozen)
         p4 = wiring.p4_gateway
         nonce = "1"*32
         activation = p4.activate(dict(schema="TTV-P4-ACTIVATE-V1", media_key=MEDIA_KEY,
             nonce=nonce, auth=activation_request_mac(KEY, MEDIA_KEY, nonce)))
-        self.assertEqual(decode_latest_test_only(p4.feed_for(activation["session_id"]))["translated_count"], 222)
-        self.assertTrue(p4.validate_voice_for(activation["session_id"], at_ms=256000))
-        self.assertEqual(len(self.provider.calls), 3)
-        # Early membership is immutable; no second early split of a short tail.
-        later = snap(240)
+        self.assertEqual(decode_latest_test_only(p4.feed_for(activation["session_id"]))["translated_count"], total_ready)
+        self.assertTrue(p4.validate_voice_for(activation["session_id"], at_ms=initial_count*2000))
+        self.assertEqual(len(self.provider.calls), len(initial_calls)+1)
+        # A full group after the early split must not reset its cost budget.
+        next_full = total_ready + 120
+        later = snap(next_full+5)
         save_capture(self.cache, later)
-        self.assertEqual(adaptive_membership(self.cache, later, self.worker, hint,
-            flow._adaptive_capture), ())
         self.assertEqual(translate_segments(self.cache, later, self.worker, fast_start=True).ordinals,
-                         tuple(range(222)))
-        self.assertEqual(len(self.provider.calls), 3)
+                         tuple(range(next_full)))
+        history = read_segments(self.cache, later, self.worker)
+        self.assertEqual(history[:-1], plans)
+        now = monotonic()
+        self.worker.last_provider_window = (history[-1].job,120,960,45000,now)
+        flow._adaptive_capture = (FP,index.sha256,120,200000,now)
+        self.assertEqual(adaptive_membership(self.cache,later,self.worker,
+            lambda:(next_full*2000,0),flow._adaptive_capture), ())
+        self.assertEqual(prepare_segments(self.cache,later,self.worker,fast_start=True,
+            early_ordinals=tuple(range(next_full,next_full+5))), history)
+        self.assertEqual([len(c) for c in self.provider.calls],initial_calls+[94,120])
         acquirer.assert_not_called()
 
     def _exercise_embedded_aggregate(self, *, manual, flow3=False, language="en", bitmap=False):
