@@ -1292,39 +1292,50 @@ def selected_capture(config, media, selected, *, private_root=None, prior=None,
     rd = WarmRangeReader(size=selected.length, torrent_hash=h, torrent_size=total,
                          stream_buffer=STREAM_BUFFER, source_fingerprint=fingerprint,
                          direct_ranges=direct_ranges,
-                         optimize=(capture_limit is not None and
-                                   (prior is None or prior.index.bitmap_compression is None)),
+                         optimize=(capture_limit is not None and prior is not None
+                                   and prior.index.bitmap_compression is None),
                          cache_fetch=current_cache,
                          range_fetch=lambda lo, hi: _range(base, h, selected.id, selected.length, lo, hi))
-    if prior is not None and prior.index.bitmap_compression is not None:
-        from owner_bitmap_ocr import capture_indexed_pgs
-        saved = capture_indexed_pgs(rd, private_root, prior=prior)
-    else:
-        try:
-            limit = STARTUP_CUES if startup else 120
-            if capture_limit is not None:
-                if not direct_ranges or type(capture_limit) is not int or not 1 <= capture_limit <= 120:
-                    raise SmartSeekUnavailable("SMART_SEEK_CAPTURE_LIMIT")
-                limit = min(limit, capture_limit)
-            saved = capture(rd, prior=prior, max_new=limit, multilingual=multilingual,
-                            buffered_continuation=(capture_limit is not None and not startup),
-                            playback_position=playback_position if not startup else None,
-                            stop_capture=stop_capture)
-        except SmartSeekUnavailable as exc:
-            if (not allow_pgs or not direct_ranges or not multilingual or prior is not None
-                    or private_root is None or exc.code != "SMART_SEEK_EN_TEXT_TRACK_NOT_FOUND"):
-                raise
+    saved = None
+    failure = None
+    try:
+        if prior is not None and prior.index.bitmap_compression is not None:
             from owner_bitmap_ocr import capture_indexed_pgs
-            saved = capture_indexed_pgs(rd, private_root)
-    if private_root is not None:
-        save_capture(private_root, saved)
-    if capture_limit is not None:
-        try:
-            from owner_session_bridge import owner_full_trace
-            owner_full_trace("P2_SMART_SEEK_RANGE_TIMING",
-                source_fingerprint=_fingerprint(config.profile_id,h,selected.id),
-                requests=rd.requests, attempted_bytes=rd.bytes, new_cues=saved.new_cues,
-                reason=saved.range_reason or saved.state, **rd.metrics)
-        except Exception:
-            pass
-    return saved
+            saved = capture_indexed_pgs(rd, private_root, prior=prior)
+        else:
+            try:
+                limit = STARTUP_CUES if startup else 120
+                if capture_limit is not None:
+                    if not direct_ranges or type(capture_limit) is not int or not 1 <= capture_limit <= 120:
+                        raise SmartSeekUnavailable("SMART_SEEK_CAPTURE_LIMIT")
+                    limit = min(limit, capture_limit)
+                saved = capture(rd, prior=prior, max_new=limit, multilingual=multilingual,
+                                buffered_continuation=(capture_limit is not None and not startup),
+                                playback_position=playback_position if not startup else None,
+                                stop_capture=stop_capture)
+            except SmartSeekUnavailable as exc:
+                if (not allow_pgs or not direct_ranges or not multilingual or prior is not None
+                        or private_root is None or exc.code != "SMART_SEEK_EN_TEXT_TRACK_NOT_FOUND"):
+                    raise
+                from owner_bitmap_ocr import capture_indexed_pgs
+                saved = capture_indexed_pgs(rd, private_root)
+        if private_root is not None:
+            save_capture(private_root, saved)
+        return saved
+    except SmartSeekUnavailable as exc:
+        failure = exc.code
+        raise
+    finally:
+        if capture_limit is not None:
+            try:
+                from owner_session_bridge import owner_full_trace
+                owner_full_trace("P2_SMART_SEEK_RANGE_TIMING",
+                    source_fingerprint=_fingerprint(config.profile_id,h,selected.id),
+                    requests=rd.requests, attempted_bytes=rd.bytes,
+                    new_cues=saved.new_cues if saved is not None and failure is None else 0,
+                    reason=failure or ((saved.range_reason or saved.state)
+                                      if saved is not None else "SMART_SEEK_UNEXPECTED_ERROR"),
+                    **rd.metrics)
+            except Exception:
+                pass
+
