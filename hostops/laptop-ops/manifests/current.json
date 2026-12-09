@@ -4,6 +4,6 @@
   "category": "owner-maintenance",
   "risk": "ROUTINE",
   "script_path": "hostops/laptop-ops/operations/owner-multisub-live-rca.ps1",
-  "script_sha256": "7c2d17eed67fa4c531d27808ff3d34819ca06b0488fbeae92cc51935d6ecbe63",
+  "script_sha256": "15d471933b4c30fa61162428371dd6f6a28412c8e6ada825f05032a7702a94f7",
   "arguments": []
 }

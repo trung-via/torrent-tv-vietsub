@@ -28,11 +28,25 @@ try {
         $env:TTV_OCR_STATE='EXTRACTOR_MISSING'
         $zip=Get-Command 7z.exe -ErrorAction SilentlyContinue
         $zipPath=if($zip){$zip.Source}else{Join-Path $env:ProgramFiles '7-Zip\7z.exe'}
-        if(!(Test-Path -LiteralPath $zipPath -PathType Leaf)){throw 'EXTRACTOR_MISSING'}
-        $env:TTV_OCR_STATE='DOWNLOAD_FAILED'
         [IO.Directory]::CreateDirectory($ocrRoot)|Out-Null
         $stage=Join-Path $ocrRoot ('.stage-'+$rq.nonce)
         [IO.Directory]::CreateDirectory($stage)|Out-Null
+        if(!(Test-Path -LiteralPath $zipPath -PathType Leaf)){
+            $env:TTV_OCR_STATE='EXTRACTOR_DOWNLOAD_FAILED'
+            $zr=Join-Path $stage '7zr.exe'
+            $zs=Join-Path $stage '7z2606-x64.exe'
+            Invoke-WebRequest -Uri 'https://github.com/ip7z/7zip/releases/download/26.06/7zr.exe' -OutFile $zr -TimeoutSec 60
+            Invoke-WebRequest -Uri 'https://github.com/ip7z/7zip/releases/download/26.06/7z2606-x64.exe' -OutFile $zs -TimeoutSec 60
+            $env:TTV_OCR_STATE='EXTRACTOR_HASH_MISMATCH'
+            if((Get-FileHash -LiteralPath $zr -Algorithm SHA256).Hash.ToLowerInvariant() -cne 'e80db2dad715a6c5adabe292d31ed54e11f4e9b99ca349827b50573b175891bc' -or (Get-FileHash -LiteralPath $zs -Algorithm SHA256).Hash.ToLowerInvariant() -cne '9b697f65ecc2d9b0152f5ee96d72dde522a7827690349d9307935dacf40f42ec'){throw 'EXTRACTOR_HASH_MISMATCH'}
+            $env:TTV_OCR_STATE='EXTRACTOR_UNPACK_FAILED'
+            $seven=Join-Path $stage 'seven'
+            [IO.Directory]::CreateDirectory($seven)|Out-Null
+            & $zr x -y "-o$seven" $zs '7z.exe' '7z.dll' *> $null
+            $zipPath=Join-Path $seven '7z.exe'
+            if($LASTEXITCODE -ne 0 -or !(Test-Path -LiteralPath $zipPath -PathType Leaf) -or !(Test-Path -LiteralPath (Join-Path $seven '7z.dll') -PathType Leaf)){throw 'EXTRACTOR_UNPACK_FAILED'}
+        }
+        $env:TTV_OCR_STATE='DOWNLOAD_FAILED'
         $download=Join-Path $stage 'upstream.exe'
         Invoke-WebRequest -Uri 'https://github.com/tesseract-ocr/tesseract/releases/download/5.5.3/tesseract-ocr-w64-setup-5.5.3.20260724.exe' -OutFile $download -TimeoutSec 90
         $env:TTV_OCR_STATE='INSTALLER_HASH_MISMATCH'
