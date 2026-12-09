@@ -28,6 +28,7 @@ from cached_en_direct_handoff import (
     run_local_translation,
 )
 from opensubtitles import Asset, OpenSubtitles
+from translator_gateway import valid_source_language
 from owner_en_single_trial import download_one_exact_en
 
 
@@ -41,7 +42,8 @@ class PipelineReceipt:
 
 
 def _receipt(path: Path, asset: Asset) -> CachedEnReceipt:
-    if not isinstance(asset, Asset) or asset.language != "en" or asset.fmt != "srt":
+    if (not isinstance(asset, Asset) or not valid_source_language(asset.language)
+            or asset.fmt != "srt"):
         raise ValueError("OWNER_PIPELINE_EN_ASSET_REQUIRED")
     return CachedEnReceipt(path, asset.sha256, asset.cues, language=asset.language)
 
