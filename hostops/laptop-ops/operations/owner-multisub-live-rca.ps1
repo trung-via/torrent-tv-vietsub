@@ -4,90 +4,11 @@ if($env:GITHUB_ACTIONS -eq 'true' -or -not [Environment]::UserInteractive){throw
 $spool=Join-Path $env:ProgramData 'TorrentTVVietsub\LaptopHostOps'
 $rq=Get-Content -LiteralPath (Join-Path $spool 'Requests\request.json') -Raw|ConvertFrom-Json
 if($rq.schema -cne 'TTV-LAPTOP-HOSTOPS-REQUEST-V1' -or $rq.nonce -cnotmatch '^[a-f0-9]{32}$'){throw 'REQUEST_INVALID'}
-# Isolated, version-pinned experimental OCR runtime. No system PATH, services or installer execution.
-$ocrRoot=Join-Path $env:LOCALAPPDATA 'TorrentTVVietsub\OCR'
-$ocrDest=Join-Path $ocrRoot 'tesseract-5.5.3-lab'
-$env:TTV_OCR_STATE='NOT_RUN'
-$env:TTV_OCR_EXE=''
-$expected='bee9e3434bd94fd65387d9be28cd467a41f61b1275383b55b0f59a1331270ae4'
-$modelBlob='c4178f89991bde90b7fdc647e3e1901868423bd0'
-function ModelBlob([string]$file) {
-    $raw=[IO.File]::ReadAllBytes($file)
-    $header=[Text.Encoding]::ASCII.GetBytes(('blob '+$raw.Length+[char]0))
-    [Convert]::ToHexString([Security.Cryptography.SHA1]::HashData([byte[]]($header+$raw))).ToLowerInvariant()
-}
-$stage=$null
-try {
-    if(Test-Path -LiteralPath $ocrDest) {
-        $env:TTV_OCR_STATE='EXISTING_REQUIRES_RECEIPT'
-        $receipt=Get-Content -LiteralPath (Join-Path $ocrDest 'ttv-lab-receipt.json') -Raw|ConvertFrom-Json
-        if($receipt.installer_sha256 -cne $expected -or $receipt.model_blob -cne $modelBlob -or
-           $receipt.exe_sha256 -cne (Get-FileHash -LiteralPath (Join-Path $ocrDest 'tesseract.exe') -Algorithm SHA256).Hash.ToLowerInvariant() -or
-           (ModelBlob (Join-Path $ocrDest 'tessdata\jpn.traineddata')) -cne $modelBlob){throw 'EXISTING_DRIFT'}
-    } else {
-        $env:TTV_OCR_STATE='EXTRACTOR_MISSING'
-        $zip=Get-Command 7z.exe -ErrorAction SilentlyContinue
-        $zipPath=if($zip){$zip.Source}else{Join-Path $env:ProgramFiles '7-Zip\7z.exe'}
-        [IO.Directory]::CreateDirectory($ocrRoot)|Out-Null
-        $stage=Join-Path $ocrRoot ('.stage-'+$rq.nonce)
-        [IO.Directory]::CreateDirectory($stage)|Out-Null
-        if(!(Test-Path -LiteralPath $zipPath -PathType Leaf)){
-            $env:TTV_OCR_STATE='EXTRACTOR_DOWNLOAD_FAILED'
-            $zr=Join-Path $stage '7zr.exe'
-            $zs=Join-Path $stage '7z2606-x64.exe'
-            Invoke-WebRequest -Uri 'https://github.com/ip7z/7zip/releases/download/26.06/7zr.exe' -OutFile $zr -TimeoutSec 60
-            Invoke-WebRequest -Uri 'https://github.com/ip7z/7zip/releases/download/26.06/7z2606-x64.exe' -OutFile $zs -TimeoutSec 60
-            $env:TTV_OCR_STATE='EXTRACTOR_HASH_MISMATCH'
-            if((Get-FileHash -LiteralPath $zr -Algorithm SHA256).Hash.ToLowerInvariant() -cne 'e80db2dad715a6c5adabe292d31ed54e11f4e9b99ca349827b50573b175891bc' -or (Get-FileHash -LiteralPath $zs -Algorithm SHA256).Hash.ToLowerInvariant() -cne '9b697f65ecc2d9b0152f5ee96d72dde522a7827690349d9307935dacf40f42ec'){throw 'EXTRACTOR_HASH_MISMATCH'}
-            $env:TTV_OCR_STATE='EXTRACTOR_UNPACK_FAILED'
-            $seven=Join-Path $stage 'seven'
-            [IO.Directory]::CreateDirectory($seven)|Out-Null
-            & $zr x -y "-o$seven" $zs '7z.exe' '7z.dll' *> $null
-            $zipPath=Join-Path $seven '7z.exe'
-            if($LASTEXITCODE -ne 0 -or !(Test-Path -LiteralPath $zipPath -PathType Leaf) -or !(Test-Path -LiteralPath (Join-Path $seven '7z.dll') -PathType Leaf)){throw 'EXTRACTOR_UNPACK_FAILED'}
-        }
-        $env:TTV_OCR_STATE='DOWNLOAD_FAILED'
-        $download=Join-Path $stage 'upstream.exe'
-        Invoke-WebRequest -Uri 'https://github.com/tesseract-ocr/tesseract/releases/download/5.5.3/tesseract-ocr-w64-setup-5.5.3.20260724.exe' -OutFile $download -TimeoutSec 90
-        $env:TTV_OCR_STATE='INSTALLER_HASH_MISMATCH'
-        if((Get-Item -LiteralPath $download).Length -ne 26573224 -or (Get-FileHash -LiteralPath $download -Algorithm SHA256).Hash.ToLowerInvariant() -cne $expected){throw 'INSTALLER_HASH_MISMATCH'}
-        $files=Join-Path $stage 'runtime'
-        [IO.Directory]::CreateDirectory($files)|Out-Null
-        $env:TTV_OCR_STATE='EXTRACTION_FAILED'
-        & $zipPath x -y "-o$files" $download *> $null
-        if($LASTEXITCODE -ne 0 -or !(Test-Path -LiteralPath (Join-Path $files 'tesseract.exe') -PathType Leaf)){throw 'EXTRACTION_FAILED'}
-        $td=Join-Path $files 'tessdata'
-        [IO.Directory]::CreateDirectory($td)|Out-Null
-        $jp=Join-Path $td 'jpn.traineddata'
-        $env:TTV_OCR_STATE='MODEL_DOWNLOAD_FAILED'
-        Invoke-WebRequest -Uri 'https://raw.githubusercontent.com/tesseract-ocr/tessdata_fast/87416418657359cb625c412a48b6e1d6d41c29bd/jpn.traineddata' -OutFile $jp -TimeoutSec 60
-        $env:TTV_OCR_STATE='MODEL_HASH_MISMATCH'
-        if((Get-Item -LiteralPath $jp).Length -ne 2471260 -or (ModelBlob $jp) -cne $modelBlob){throw 'MODEL_HASH_MISMATCH'}
-        $env:TTV_OCR_STATE='RUNTIME_PROBE_FAILED'
-        $env:TESSDATA_PREFIX=$td
-        $exe=Join-Path $files 'tesseract.exe'
-        $version=@(& $exe --version 2>$null)
-        if($LASTEXITCODE -ne 0 -or ($version -join ' ') -notmatch 'tesseract\s+v?5\.5\.3'){throw 'VERSION_MISMATCH'}
-        $langs=@(& $exe --list-langs 2>$null)
-        if($LASTEXITCODE -ne 0 -or 'jpn' -cnotin $langs){throw 'MODEL_UNAVAILABLE'}
-        $record=@{installer_sha256=$expected;model_blob=$modelBlob;exe_sha256=(Get-FileHash -LiteralPath $exe -Algorithm SHA256).Hash.ToLowerInvariant()}
-        [IO.File]::WriteAllText((Join-Path $files 'ttv-lab-receipt.json'),($record|ConvertTo-Json -Compress),[Text.UTF8Encoding]::new($false))
-        [IO.Directory]::Move($files,$ocrDest)
-    }
-    $env:TESSDATA_PREFIX=Join-Path $ocrDest 'tessdata'
-    $env:TTV_OCR_EXE=Join-Path $ocrDest 'tesseract.exe'
-    $env:TTV_OCR_STATE='PORTABLE_READY'
-} catch {
-    # Do not print private paths or re-run an uncertain install.
-    $env:TTV_OCR_EXE=''
-} finally {
-    if($stage -and (Test-Path -LiteralPath $stage)){Remove-Item -LiteralPath $stage -Recurse -Force -ErrorAction SilentlyContinue}
-}
 $py=@'
 import ast,hashlib,json,os,pathlib,re,sys,time
 from urllib.request import Request,build_opener,ProxyHandler,HTTPRedirectHandler
 root=pathlib.Path(os.environ["LOCALAPPDATA"])/"TorrentTVVietsub"/"OwnerBridge"
-out=dict(health="UNVERIFIED",modules=0,event="NONE",mode="NONE",age=-1,claim=0,reason="NONE",capture="NONE",trace="NONE",source_cues=-1,vi_cues=-1,ffp="NOT_RUN",en_text=0,other_text=0,unknown_text=0,bitmap=0,ass=0,vi_text=0,container="UNKNOWN",p4_200=0,lang="UNKNOWN",bitmap_codec="NONE",bitmap_lang="UNKNOWN",tesseract="MISSING",ffmpeg="MISSING",pyav="MISSING",sample="NOT_RUN",sample_ms=-1,sample_bytes=0,sample_cues=0,sample_first_ms=-1,sample_last_ms=-1,decode_ms=-1,ocr_state=os.environ.get("TTV_OCR_STATE","NOT_RUN"),ocr_count=0,ocr_japanese=0,ocr_chars=0,ocr_ms=-1)
+out=dict(health="UNVERIFIED",modules=0,event="NONE",mode="NONE",age=-1,claim=0,reason="NONE",capture="NONE",trace="NONE",source_cues=-1,vi_cues=-1,ffp="NOT_RUN",en_text=0,other_text=0,unknown_text=0,bitmap=0,ass=0,vi_text=0,container="UNKNOWN",p4_200=0,lang="UNKNOWN",bitmap_codec="NONE",bitmap_lang="UNKNOWN",tesseract="MISSING",ffmpeg="MISSING",pyav="MISSING",sample="NOT_RUN",sample_ms=-1,sample_bytes=0,sample_cues=0,sample_first_ms=-1,sample_last_ms=-1,decode_ms=-1,index_state="NOT_RUN",index_points=0,index_ms=-1,index_first_ms=-1,index_last_ms=-1,index_samples=0,index_groups=0,index_simple=0,index_duration=0,index_visible=0,index_clear=0,index_end=0,index_epoch=0)
 def read(p,cap=8192):
     if p.is_symlink() or not p.is_file() or not 0<p.stat().st_size<=cap:raise ValueError("READ")
     return json.loads(p.read_bytes())
@@ -172,56 +93,68 @@ def main():
             key="en_text" if tag in ("en","eng","english") else "vi_text" if tag in ("vi","vie","vn") else "unknown_text" if tag in ("","und","mul") else "other_text"
             out[key]+=1
             if key=="other_text" and re.fullmatch("[a-z]{2,3}",tag):out["lang"]=tag.upper()
-        # Read only a bounded subtitle prefix of the exact blocked selected file.
-        # Actual local OCR only; no provider or translation job.
-        if out["event"]!="BLOCKED" or out["mode"]!="EMBEDDED" or out["reason"]!="SMART_SEEK_EN_TEXT_TRACK_NOT_FOUND" or out["bitmap"]!=1 or len(pgs)!=1 or not 0<=pgs[0]<128:
-            return
-        import subprocess,tempfile,types
-        name="ttv_bitmap_ocr_probe"
-        m=types.ModuleType(name)
-        sys.modules[name]=m
-        exec(compile("\"\"\"Bounded PGS -> timed text acquisition prototype (no provider/TV effects).\n\nUse FFmpeg's PGS decoder, not video frames. SUP timestamps are 90 kHz.\nThe prefix contains only closed displays; it is never a full-film claim.\n\"\"\"\nfrom dataclasses import dataclass\nfrom pathlib import Path\nimport re\nimport subprocess\nimport tempfile\n\nMAX_SUP = 32 * 1024 * 1024\nMAX_CUES = 8\nMAX_WIDTH = 4096\nMAX_HEIGHT = 2160\n\n\nclass BitmapOCRUnavailable(ValueError):\n    pass\n\n\ndef fail(code):\n    raise BitmapOCRUnavailable(\"BITMAP_OCR_\" + code)\n\n\n@dataclass(frozen=True)\nclass BitmapCue:\n    start_ms: int\n    end_ms: int\n    text: str\n\n\ndef closed_prefix(raw, *, max_cues=MAX_CUES):\n    \"\"\"Return SUP through a complete END and closed (start, stop) 90k ticks.\n\n    Never invent an end time for the last open display. Epoch/palette/object\n    assembly is handled by the FFmpeg decoder, not by individual OCR calls.\n    \"\"\"\n    if not isinstance(raw, bytes) or not 0 < len(raw) <= MAX_SUP:\n        fail(\"SUP_SIZE\")\n    if type(max_cues) is not int or not 1 <= max_cues <= MAX_CUES:\n        fail(\"CUE_LIMIT\")\n    pos = 0\n    pcs = None\n    active = None\n    last = -1\n    spans = []\n    safe = 0\n    while pos < len(raw):\n        if pos + 13 > len(raw) or raw[pos:pos+2] != b\"PG\":\n            fail(\"SUP_HEADER\")\n        pts = int.from_bytes(raw[pos+2:pos+6], \"big\")\n        kind = raw[pos+10]\n        size = int.from_bytes(raw[pos+11:pos+13], \"big\")\n        end = pos + 13 + size\n        if end > len(raw):\n            fail(\"SUP_TRUNCATED\")\n        body = raw[pos+13:end]\n        if kind == 0x16:\n            if pcs is not None or len(body) < 11:\n                fail(\"PCS_INVALID\")\n            w = int.from_bytes(body[:2], \"big\")\n            h = int.from_bytes(body[2:4], \"big\")\n            if not 0 < w <= MAX_WIDTH or not 0 < h <= MAX_HEIGHT:\n                fail(\"CANVAS_LIMIT\")\n            if pts < last:\n                fail(\"PTS_ORDER\")\n            pcs = pts, bool(body[10])\n        elif kind == 0x80:\n            if pcs is None or body:\n                fail(\"DISPLAY_END_INVALID\")\n            stamp, visible = pcs\n            if active is not None and stamp > active:\n                spans.append((active, stamp))\n                if len(spans) == max_cues:\n                    return raw[:end], tuple(spans)\n            active = stamp if visible else None\n            last = stamp\n            pcs = None\n            safe = end\n        elif kind not in (0x14, 0x15, 0x17):\n            fail(\"SEGMENT_UNSUPPORTED\")\n        pos = end\n    if not spans:\n        fail(\"NO_CLOSED_CUES\")\n    return raw[:safe], tuple(spans)\n\n\n_FRAME = re.compile(r\"\\bn:\\s*(\\d+)\\s+pts:\\s*(-?\\d+)\\s+pts_time:\")\n\n\ndef read_gray_crop(raw):\n    \"\"\"FFmpeg PGM -> inverted, cropped PGM with white margin for OCR.\"\"\"\n    try:\n        magic, dims, depth, pixels = raw.split(b\"\\n\", 3)\n        w, h = map(int, dims.split())\n    except (ValueError, TypeError):\n        fail(\"PGM_HEADER\")\n    if magic != b\"P5\" or depth != b\"255\" or not 0 < w <= MAX_WIDTH or not 0 < h <= MAX_HEIGHT or len(pixels) != w*h:\n        fail(\"PGM_SIZE\")\n    left, top, right, bottom = w, h, 0, 0\n    for y in range(h):\n        row = pixels[y*w:(y+1)*w]\n        if not row.strip(b\"\\0\"):\n            continue\n        left = min(left, w-len(row.lstrip(b\"\\0\")))\n        right = max(right, len(row.rstrip(b\"\\0\")))\n        top = min(top, y)\n        bottom = y+1\n    if bottom <= top or right <= left:\n        return None\n    pad = 12\n    width = right-left+2*pad\n    height = bottom-top+2*pad\n    white = b\"\\xff\" * width\n    invert = bytes(range(255, -1, -1))\n    rows = [white]*pad\n    for y in range(top, bottom):\n        rows.append(b\"\\xff\"*pad + pixels[y*w+left:y*w+right].translate(invert) + b\"\\xff\"*pad)\n    rows.extend([white]*pad)\n    return f\"P5\\n{width} {height}\\n255\\n\".encode(\"ascii\") + b\"\".join(rows)\n\n\ndef _run(args, *, timeout, data=None):\n    try:\n        result = subprocess.run(args, input=data, stdout=subprocess.PIPE,\n                                stderr=subprocess.PIPE, timeout=timeout, check=False)\n    except (OSError, subprocess.TimeoutExpired):\n        fail(\"TOOL_UNAVAILABLE\")\n    if result.returncode:\n        fail(\"TOOL_FAILED\")\n    return result\n\n\ndef tesseract_text(image, language, *, executable=\"tesseract\"):\n    if not isinstance(language, str) or not re.fullmatch(r\"[a-z]{3}(?:_vert)?\", language):\n        fail(\"OCR_LANGUAGE\")\n    result = _run([executable, \"stdin\", \"stdout\", \"-l\", language, \"--psm\", \"5\" if language.endswith(\"_vert\") else \"6\"], timeout=15, data=image)\n    try:\n        text = result.stdout.decode(\"utf-8\", \"strict\").strip()\n    except UnicodeError:\n        fail(\"TEXT_ENCODING\")\n    if not text or \"\\0\" in text or len(text.encode(\"utf-8\")) > 65536:\n        fail(\"TEXT_EMPTY_OR_INVALID\")\n    return text\n\n\ndef recognize_sup_prefix(raw, *, language, private_root, max_cues=MAX_CUES,\n                         ffmpeg=\"ffmpeg\", ocr=tesseract_text):\n    \"\"\"Decode and OCR only a bounded, closed prefix; input stays owner-local.\"\"\"\n    prefix, spans = closed_prefix(raw, max_cues=max_cues)\n    if not isinstance(private_root, Path) or not private_root.is_absolute() or private_root.is_symlink() or not private_root.is_dir():\n        fail(\"PRIVATE_ROOT\")\n    if not callable(ocr):\n        fail(\"OCR_CALLBACK\")\n    with tempfile.TemporaryDirectory(prefix=\".pgs-ocr-\", dir=private_root) as tmp:\n        folder = Path(tmp)\n        src = folder/\"source.sup\"\n        src.write_bytes(prefix)\n        # showinfo timestamps map the decoder's duplicate/clear frames to\n        # the real SUP timeline. Do not treat frame number as a cue number.\n        frame_limit = 4*max_cues+8\n        result = _run([ffmpeg, \"-nostdin\", \"-hide_banner\", \"-loglevel\", \"info\",\n                       \"-copyts\", \"-i\", str(src), \"-filter_complex\",\n                       \"[0:s:0]format=gray,showinfo\", \"-fps_mode\", \"passthrough\",\n                       \"-frames:v\", str(frame_limit), \"-c:v\", \"pgm\", \"-threads\", \"1\",\n                       str(folder/\"frame-%05d.pgm\")], timeout=30)\n        log = result.stderr.decode(\"utf-8\", \"replace\")\n        if \"config in time_base: 1/1000000,\" not in log:\n            fail(\"DECODER_TIME_BASE\")\n        frames = [(int(n), int(t)) for n, t in _FRAME.findall(log)]\n        if not frames or [n for n,_ in frames] != list(range(len(frames))):\n            fail(\"DECODER_FRAME_MAP\")\n        files = sorted(folder.glob(\"frame-*.pgm\"))\n        if len(files) != len(frames) or len(files) > frame_limit:\n            fail(\"DECODER_FRAME_COUNT\")\n        cues = []\n        for start, stop in spans:\n            pts = (start*1000000+45000)//90000\n            # A duplicate at PTS-1 is a hold frame, not the new display.\n            hits = [n for n,t in frames if t == pts]\n            if not hits:\n                fail(\"DISPLAY_FRAME_MISSING\")\n            frame = files[hits[-1]]\n            if frame.stat().st_size > MAX_WIDTH*MAX_HEIGHT+128:\n                fail(\"PGM_SIZE\")\n            image = read_gray_crop(frame.read_bytes())\n            if image is None:\n                fail(\"DISPLAY_EMPTY\")\n            text = ocr(image, language)\n            if not isinstance(text, str) or not text.strip() or \"\\0\" in text or len(text.encode(\"utf-8\")) > 65536:\n                fail(\"TEXT_EMPTY_OR_INVALID\")\n            a, b = (start+45)//90, (stop+45)//90\n            if b <= a:\n                fail(\"CUE_DURATION\")\n            cues.append(BitmapCue(a,b,text.strip()))\n        return tuple(cues)\n","owner_bitmap_ocr.py","exec"),m.__dict__)
-        with tempfile.TemporaryDirectory(prefix=".pgs-source-probe-",dir=root) as temp:
-            folder=pathlib.Path(temp)
-            target=folder/"prefix.sup"
-            play="http://127.0.0.1:"+str(port)+"/play/"+a["torrent_hash"]+"/"+str(a["file_index"])
-            started=time.monotonic()
-            out["sample"]="EXTRACTING"
-            try:
-                proc=subprocess.run(["ffmpeg","-nostdin","-hide_banner","-loglevel","error","-copyts","-i",play,
-                    "-map","0:"+str(pgs[0]),"-vn","-an","-dn","-c:s","copy","-t","120","-fs","16777216","-f","sup",str(target)],
-                    stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,timeout=45,check=False)
-            except subprocess.TimeoutExpired:
-                out["sample"]="EXTRACT_TIMEOUT";out["sample_ms"]=round((time.monotonic()-started)*1000);return
-            except OSError:out["sample"]="EXTRACT_UNAVAILABLE";return
-            out["sample_ms"]=round((time.monotonic()-started)*1000)
-            if proc.returncode!=0 or not target.is_file() or not 0<target.stat().st_size<=16777216:
-                out["sample"]="EXTRACT_FAILED_OR_EMPTY";return
-            raw=target.read_bytes()
-            out["sample_bytes"]=len(raw)
-            started=time.monotonic()
-            try:
-                exe=os.environ.get("TTV_OCR_EXE","")
-                if not exe:
-                    out["sample"]="OCR_RUNTIME_UNAVAILABLE";return
-                def recognize(image,lang):
-                    t=time.monotonic()
-                    text=m.tesseract_text(image,lang,executable=exe)
-                    elapsed=round((time.monotonic()-t)*1000)
-                    out["ocr_ms"]=max(0,out["ocr_ms"])+elapsed
-                    out["ocr_count"]+=1
-                    out["ocr_chars"]+=len(text)
-                    out["ocr_japanese"]+=int(bool(re.search(r"[\u3040-\u30ff\u3400-\u9fff]",text)))
-                    return text
-                cues=m.recognize_sup_prefix(raw,language="jpn",private_root=folder,ocr=recognize)
-                out["sample_cues"]=len(cues)
-                out["sample_first_ms"]=cues[0].start_ms
-                out["sample_last_ms"]=cues[-1].end_ms
-                out["sample"]="OCR_COMPLETE_NOT_QA"
-            except m.BitmapOCRUnavailable as exc:
-                code=str(exc)
-                out["sample"]=code if re.fullmatch(r"BITMAP_OCR_[A-Z0-9_]{1,80}",code) else "DECODER_UNAVAILABLE"
-            out["decode_ms"]=round((time.monotonic()-started)*1000)
+        if out["event"]!="BLOCKED" or out["mode"]!="EMBEDDED" or out["reason"]!="SMART_SEEK_EN_TEXT_TRACK_NOT_FOUND" or len(pgs)!=1 or out["modules"]!=7:return
+        started=time.monotonic()
+        try:
+            for name in ("p2-aisub","p2-sub-discovery"):sys.path.insert(0,str(root/"app"/"poc"/name))
+            import owner_embedded_smart_seek as s
+            base="http://127.0.0.1:"+str(port)
+            th=a["torrent_hash"].lower();idx=a["file_index"]
+            doc=s._post(base,"/torrents",{"action":"get","hash":th},s.MAX_INDEX)
+            rows=[f for f in doc.get("file_stats",[]) if f.get("id")==idx]
+            if len(rows)!=1 or rows[0]["path"].rsplit("/",1)[-1]!=e["selected_video_filename"]:raise s.SmartSeekUnavailable("SMART_SEEK_MEDIA_CHANGED")
+            row=rows[0];size=row["length"]
+            total=s.selected_file_layout(doc,th,idx,row["path"],size,defer_missing=True)
+            def cache():
+                c=s._post(base,"/cache",{"action":"get","hash":th},8*1024*1024)
+                if s.selected_file_layout(c["Torrent"],th,idx,row["path"],size,defer_missing=True)!=total:raise s.SmartSeekUnavailable("SMART_SEEK_PIECE_MAPPING_CHANGED")
+                return c
+            reader=s.WarmRangeReader(size=size,torrent_hash=th,torrent_size=total,stream_buffer=s.STREAM_BUFFER,source_fingerprint=fp,direct_ranges=True,cache_fetch=cache,range_fetch=lambda lo,hi:s._range(base,th,idx,size,lo,hi))
+            def select(raw,**kw):
+                choices=[]
+                for ident,value,_ in s.children(raw):
+                    if ident!=0xAE:continue
+                    f=s.fields(value)
+                    if s.number(f.get(0x83,b"\0"))==17 and f.get(0x86)==b"S_HDMV/PGS" and s._source_language(f.get(0x22B59D,f.get(0x22B59C,b"und")))=="ja":choices.append(s.number(f[0xD7]))
+                if len(choices)!=1:raise s.SmartSeekUnavailable("SMART_SEEK_PGS_TRACK_UNVERIFIED")
+                return choices[0],"ja"
+            # Diagnostic override in this disposable process only, no writes to Owner source.
+            s._select_track=select
+            ix=s.read_index(reader,multilingual=True)
+            out.update(index_points=len(ix.points),index_first_ms=round(ix.points[0][0]*ix.scale/1000000),index_last_ms=round(ix.points[-1][0]*ix.scale/1000000),index_state="INDEX_READ")
+            for ct,co,rel in ix.points[:16]:
+                eid,q,n=reader.header(ix.segment+co)
+                if eid!=0x1F43B675:raise s.SmartSeekUnavailable("SMART_SEEK_CLUSTER_INVALID")
+                end=s._end(q,n,ix.segment_end)
+                ident,bq,bn=reader.header(q+rel)
+                duration=False
+                if ident==0xA0:
+                    out["index_groups"]+=1
+                    fields=s.fields(reader.payload(bq,bn,262144))
+                    block=fields.get(0xA1,b"")
+                    duration=0x9B in fields
+                elif ident==0xA3:
+                    out["index_simple"]+=1
+                    block=reader.payload(bq,bn,262144)
+                else:raise s.SmartSeekUnavailable("SMART_SEEK_PGS_BLOCK_UNSUPPORTED")
+                track,width=s.vint(block,0,size=True)
+                if track!=ix.track or len(block)<width+3 or block[width+2]&6:raise s.SmartSeekUnavailable("SMART_SEEK_BLOCK_INVALID")
+                out["index_samples"]+=1;out["index_duration"]+=int(duration)
+                body=block[width+3:];pos=0
+                while pos<len(body):
+                    if pos+3>len(body):raise s.SmartSeekUnavailable("SMART_SEEK_PGS_SEGMENT_INVALID")
+                    kind=body[pos];n=int.from_bytes(body[pos+1:pos+3],"big");stop=pos+3+n
+                    if stop>len(body):raise s.SmartSeekUnavailable("SMART_SEEK_PGS_SEGMENT_INVALID")
+                    data=body[pos+3:stop]
+                    if kind==0x16 and len(data)>=11:
+                        out["index_visible"]+=int(bool(data[10]));out["index_clear"]+=int(not data[10]);out["index_epoch"]+=int(data[7]==0x80)
+                    if kind==0x80:out["index_end"]+=1
+                    pos=stop
+            out["index_state"]="INDEX_SAMPLE_READ"
+        except Exception as exc:
+            code=getattr(exc,"code",None)
+            out["index_state"]=code if isinstance(code,str) and re.fullmatch(r"SMART_SEEK_[A-Z0-9_]{1,80}",code) else "INDEX_READ_UNAVAILABLE"
+        out["index_ms"]=round((time.monotonic()-started)*1000)
     except Exception:out["ffp"]="UNAVAILABLE"
 try:main()
 except Exception:out["trace"]="READ_INCOMPLETE"
