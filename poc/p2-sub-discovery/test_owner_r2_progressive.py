@@ -276,10 +276,11 @@ class R2RollingTests(unittest.TestCase):
                 voiceover_consumer=voice_consumer)
         processor = wiring.trusted_v3_factory(flow)
         initial_count = 128 if flow3 else 8
-        total_ready = initial_count + 94
+        continuation = 94 if flow3 else 60
+        total_ready = initial_count + continuation
         start = snap(initial_count)
         save_capture(self.cache, start)
-        # Manual reproduces the original 8 -> 94 continuation. F3 retains
+        # Manual checks fixed 8 -> 60; F3 keeps legacy adaptive 94. F3 retains
         # the prior full-batch fixture to cover the post-capture path.
         translate_segments(self.cache, start, self.worker, fast_start=True)
         original = read_segments(self.cache, start, self.worker)
@@ -351,7 +352,7 @@ class R2RollingTests(unittest.TestCase):
                 self.assertEqual(poll_private_events(owner_root=self.root, processor=processor,
                     emit=lines.append), 0)
                 self.assertEqual(inflight.read_bytes(), marker)
-                self.assertEqual([len(c) for c in self.provider.calls], initial_calls+[94])
+                self.assertEqual([len(c) for c in self.provider.calls], initial_calls+[continuation])
                 self.assertEqual({p:p.read_bytes() for p in frozen}, frozen)
                 acquirer.assert_not_called()
                 return
@@ -359,9 +360,9 @@ class R2RollingTests(unittest.TestCase):
                 tv_session_id=SESSION, embedded_resume_only=True, authorized_selection=coords)
         self.assertEqual(extract.call_count, 1 if flow3 else 0)
         self.assertEqual(outcome.translated_cues, total_ready)
-        self.assertEqual(outcome.embedded_new_vi, 94)
-        self.assertEqual(outcome.embedded_new_en, 94 if flow3 else 0)
-        self.assertEqual([len(c) for c in self.provider.calls], initial_calls+[94])
+        self.assertEqual(outcome.embedded_new_vi, continuation)
+        self.assertEqual(outcome.embedded_new_en, continuation if flow3 else 0)
+        self.assertEqual([len(c) for c in self.provider.calls], initial_calls+[continuation])
         plans = read_segments(self.cache, ready, self.worker)
         self.assertEqual(plans[:-1], original)
         self.assertEqual(plans[-1].ordinals, tuple(range(initial_count,total_ready)))
@@ -388,7 +389,7 @@ class R2RollingTests(unittest.TestCase):
             lambda:(next_full*2000,0),flow._adaptive_capture), ())
         self.assertEqual(prepare_segments(self.cache,later,self.worker,fast_start=True,
             early_ordinals=tuple(range(next_full,next_full+5))), history)
-        self.assertEqual([len(c) for c in self.provider.calls],initial_calls+[94,120])
+        self.assertEqual([len(c) for c in self.provider.calls],initial_calls+[continuation,120])
         acquirer.assert_not_called()
 
     def _exercise_embedded_aggregate(self, *, manual, flow3=False, language="en", bitmap=False):

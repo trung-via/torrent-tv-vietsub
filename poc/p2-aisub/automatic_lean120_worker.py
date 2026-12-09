@@ -223,7 +223,8 @@ class AutomaticLean120Worker:
 
     def run_embedded_segment(self, handoff: AssumedEnglishSubtitle, *,
                              continuation: bool,
-                             on_revision: Callable[[SubtitleRevision], object] | None = None
+                             on_revision: Callable[[SubtitleRevision], object] | None = None,
+                             capture_next: Callable[[], object] | None = None
                              ) -> SubtitleRevision:
         """Existing worker, separate segment job; no ordinary-prefix callback.
 
@@ -235,13 +236,16 @@ class AutomaticLean120Worker:
             raise ValueError("AUTO_LEAN120_EMBEDDED_LAYOUT_INVALID")
         return AutomaticLean120Worker.run(
             self, handoff, on_revision=on_revision,
-            embedded_continuation=continuation)
+            embedded_continuation=continuation, capture_next=capture_next)
 
     def run(self, handoff: AssumedEnglishSubtitle, *,
             on_revision: Callable[[SubtitleRevision], object] | None = None,
             max_new_windows: int | None = None,
-            embedded_continuation: bool = False
+            embedded_continuation: bool = False,
+            capture_next: Callable[[], object] | None = None
             ) -> SubtitleRevision:
+        if capture_next is not None and not callable(capture_next):
+            raise ValueError("AUTO_LEAN120_CAPTURE_CALLBACK_INVALID")
         # Explicit first-window-only pilot mode; default behavior still
         # completes the entire film. Rerunning this pilot never advances
         # beyond batch one, even when its checkpoint already exists.
@@ -293,6 +297,7 @@ class AutomaticLean120Worker:
         # returning to the ordered commit loop. P4 sees only contiguous revisions.
         futures: dict[int, Future[dict[int, str]]] = {}
         pool = None
+        capture_future = None
         preflight_done = False
 
         def ensure_new_provider(version: int) -> None:
@@ -341,6 +346,7 @@ class AutomaticLean120Worker:
                       outcome=outcome)
 
         def translated_result(window: TranslationWindow) -> dict[int, str]:
+            nonlocal capture_future
             version = window.number
             inflight = folder / f"batch-{version:04d}.inflight"
             ready = folder / f"result-{version:04d}.json"
@@ -370,6 +376,10 @@ class AutomaticLean120Worker:
                 raise ValueError("AUTO_LEAN120_UNCERTAIN_BATCH_MANUAL_RECONCILE")
             _write_new_synced(inflight, _json_bytes({
                 "schema": "TTV-P2-INFLIGHT-V1", "job": digest, "version": version}))
+            # Existing pool only: fresh single-window job, immutable source lookahead.
+            if (capture_next is not None and pool is not None and len(session.windows) == 1
+                    and capture_future is None):
+                capture_future = pool.submit(capture_next)
             translations = provider(window)
             rows = [{"id": i, "vi": translations[i]} for i in window.ids]
             _commit_new(ready, _json_bytes({
@@ -480,6 +490,8 @@ class AutomaticLean120Worker:
                     raise ValueError("AUTO_LEAN120_FINAL_FILE_COLLISION")
             else:
                 _commit_new(result, final.payload)
+            if capture_future is not None:
+                capture_future.result()
             return final
         finally:
             # Cancel unstarted work; drain already-started calls so their

@@ -778,6 +778,53 @@ class EmbeddedSmartSeekTests(unittest.TestCase):
                 print("AVD15_OFFLINE_SCHEDULE="+"-".join(map(str,schedule))+
                       " CUES=502 CALLS="+str(len(provider.calls))+" RESUME_NO_REPLAY")
 
+    def test_avd15_fixed_buffer_and_existing_pool_overlap(self):
+        from owner_embedded_smart_seek import (
+            EmbeddedIndex, read_segments, translate_segments, next_segment_limit,
+        )
+        from automatic_lean120_worker import AutomaticLean120Worker
+        from test_automatic_lean120_worker import FakeAntigravity, PROFILE
+        from threading import Event
+        index = EmbeddedIndex("b"*64,10000,7,1000000,0,10000,"c"*64,
+                              tuple((i*2000,i*10,0) for i in range(188)))
+        def snap(n):
+            return EmbeddedCapture(index,tuple((i,i*2000,i*2000+1000,"Line %d"%i)
+                for i in range(n)),"SMART_SEEK_PARTIAL",n)
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            provider = FakeAntigravity()
+            worker = AutomaticLean120Worker(state_root=root/"p2", profile=PROFILE,
+                glossary={},runner=provider,first_window_cues=20,parallel_batches=3)
+            first = snap(8)
+            save_capture(root,first)
+            entered, published = Event(), Event()
+            def capture_next(plans):
+                self.assertEqual(next_segment_limit(plans,fast_start=True,buffered=True),60)
+                entered.set()
+                if not published.wait(5):
+                    raise AssertionError("VI must publish before capture drains")
+                save_capture(root,snap(68))
+            def publish(aggregate):
+                self.assertTrue(entered.wait(5))
+                self.assertEqual(aggregate.ordinals,tuple(range(8)))
+                published.set()
+            first_vi = translate_segments(root,first,worker,fast_start=True,
+                buffered=True,on_aggregate=publish,on_capture_next=capture_next)
+            self.assertEqual(len(first_vi.ordinals),8)
+            ready = load_capture(root,"b"*64,10000)
+            self.assertEqual(len(ready.cues),68)
+            self.assertEqual([len(p.ordinals) for p in read_segments(root,ready,worker)],[8])
+            second_vi = translate_segments(root,ready,worker,fast_start=True,buffered=True)
+            self.assertEqual(len(second_vi.ordinals),68)
+            self.assertEqual([len(p.ordinals) for p in read_segments(root,ready,worker)],[8,60])
+            final = snap(188)
+            save_capture(root,final)
+            self.assertTrue(translate_segments(root,final,worker,fast_start=True,buffered=True).index_complete)
+            self.assertEqual([len(c) for c in provider.calls],[8,60,120])
+            translate_segments(root,final,worker,fast_start=True,buffered=True,
+                on_capture_next=lambda _: self.fail("no capture on replay"))
+            self.assertEqual(len(provider.calls),3)
+
     def test_pgs_blank_lines_repair_handoff_without_rewriting_capture_or_jobs(self):
         from owner_embedded_smart_seek import (
             EmbeddedIndex, _segment_handoff, read_segments, translate_segments,
