@@ -99,6 +99,16 @@ jobs:
           assert 'savedMode.$k' in manual_cache and 'sourceMode.$k' in manual_cache
           publisher = voice.patch_manual_publisher((p4 / "P3SelectedMediaPublisher.kt").read_text())
           assert "VIEWER_EMBEDDED_REQUESTED" in publisher and "EMBEDDED_REQUESTED" in publisher
+          playback_publisher = voice.patch_playback_publisher(publisher)
+          playback_tick = voice.patch_playback_activity(p3["TICK"])
+          assert "TTV-P3-TV-STATE-V3" in playback_publisher and 'body.put("position_ms", observed.positionMs)' in playback_publisher
+          assert "engine.positionMs" in playback_tick and "engine.isBuffering" in playback_tick
+          assert playback_tick.count("handler.postDelayed(this, 3_000L)") == 1
+          assert 'postJson(paired, "/p3/state", wire)' in playback_publisher
+          assert "else STATUS_SCHEMA" in playback_publisher
+          assert "statusSequence.incrementAndGet(), playback)" in playback_publisher
+          (p4 / "P3SelectedMediaPublisher.kt").write_text(playback_publisher)
+
           manual = voice.patch_manual_activity(composed + '\n        add(if (p4BackgroundEnabled()) "Nền mờ phụ đề: Bật"')
           assert "Dịch phụ đề có sẵn trong phim" in manual and "manualEmbedded = true" in manual
           assert "Dịch phụ đề EN trong phim" not in manual
