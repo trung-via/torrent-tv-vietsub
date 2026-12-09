@@ -878,7 +878,18 @@ def _segment_handoff(index, found, ordinals):
         "source": index.source_fingerprint, "track": index.track,
         "index": index.sha256, "ordinals": ordinals,
     })).hexdigest()
-    data = render(tuple(Cue(i, *found[o])
+    def cue_for_handoff(i, ordinal):
+        start, end, text = found[ordinal]
+        if index.bitmap_compression is not None:
+            # OCR may include blank layout lines inside one visible cue. SRT
+            # treats those as separators. Repair only the handoff projection:
+            # retain immutable captures and byte-identical valid segment jobs.
+            lines = text.replace("\r\n", "\n").replace("\r", "\n").split("\n")
+            if any(not line.strip() for line in lines):
+                text = "\n".join(line for line in lines if line.strip())
+        return Cue(i, start, end, text)
+
+    data = render(tuple(cue_for_handoff(i, o)
                         for i, o in enumerate(ordinals, 1)), "srt")
     return AssumedEnglishSubtitle.from_supplied(
         media_key="media." + key, fmt="srt", source_bytes=data,
