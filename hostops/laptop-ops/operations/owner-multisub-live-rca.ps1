@@ -8,7 +8,7 @@ $py=@'
 import ast,hashlib,json,os,pathlib,re,sys,time
 from urllib.request import Request,build_opener,ProxyHandler,HTTPRedirectHandler
 root=pathlib.Path(os.environ["LOCALAPPDATA"])/"TorrentTVVietsub"/"OwnerBridge"
-out=dict(health="UNVERIFIED",modules=0,event="NONE",mode="NONE",age=-1,claim=0,reason="NONE",capture="NONE",trace="NONE",source_cues=-1,vi_cues=-1,ffp="NOT_RUN",en_text=0,other_text=0,unknown_text=0,bitmap=0,ass=0,vi_text=0,container="UNKNOWN",p4_200=0,lang="UNKNOWN",bitmap_codec="NONE",bitmap_lang="UNKNOWN",tesseract="MISSING",ffmpeg="MISSING",pyav="MISSING",sample="NOT_RUN",sample_ms=-1,sample_bytes=0,sample_cues=0,sample_first_ms=-1,sample_last_ms=-1,decode_ms=-1,index_state="NOT_RUN",index_points=0,index_ms=-1,index_first_ms=-1,index_last_ms=-1,index_samples=0,index_groups=0,index_simple=0,index_duration=0,index_visible=0,index_clear=0,index_end=0,index_epoch=0,index_compression="NONE",index_decoded=0,index_raw_invalid=0,index_pts_match=0,index_first_kind="NONE")
+out=dict(health="UNVERIFIED",modules=0,event="NONE",mode="NONE",age=-1,claim=0,reason="NONE",capture="NONE",trace="NONE",source_cues=-1,vi_cues=-1,ffp="NOT_RUN",en_text=0,other_text=0,unknown_text=0,bitmap=0,ass=0,vi_text=0,container="UNKNOWN",p4_200=0,lang="UNKNOWN",bitmap_codec="NONE",bitmap_lang="UNKNOWN",tesseract="MISSING",ffmpeg="MISSING",pyav="MISSING",sample="NOT_RUN",sample_ms=-1,sample_bytes=0,sample_cues=0,sample_first_ms=-1,sample_last_ms=-1,decode_ms=-1,index_state="NOT_RUN",index_points=0,index_ms=-1,index_first_ms=-1,index_last_ms=-1,index_samples=0,index_groups=0,index_simple=0,index_duration=0,index_visible=0,index_clear=0,index_end=0,index_epoch=0,index_compression="NONE",index_decoded=0,index_raw_invalid=0,index_pts_match=0,index_first_kind="NONE",candidate="NOT_RUN",candidate_cues=0,candidate_japanese=0,candidate_ms=-1,candidate_first_ms=-1,candidate_last_ms=-1,seek="NOT_RUN",seek_cues=0,seek_overlap=0)
 def read(p,cap=8192):
     if p.is_symlink() or not p.is_file() or not 0<p.stat().st_size<=cap:raise ValueError("READ")
     return json.loads(p.read_bytes())
@@ -110,70 +110,53 @@ def main():
                 if s.selected_file_layout(c["Torrent"],th,idx,row["path"],size,defer_missing=True)!=total:raise s.SmartSeekUnavailable("SMART_SEEK_PIECE_MAPPING_CHANGED")
                 return c
             reader=s.WarmRangeReader(size=size,torrent_hash=th,torrent_size=total,stream_buffer=s.STREAM_BUFFER,source_fingerprint=fp,direct_ranges=True,cache_fetch=cache,range_fetch=lambda lo,hi:s._range(base,th,idx,size,lo,hi))
-            encoding={}
-            def select(raw,**kw):
-                choices=[]
-                for ident,value,_ in s.children(raw):
-                    if ident!=0xAE:continue
-                    f=s.fields(value)
-                    if s.number(f.get(0x83,b"\0"))==17 and f.get(0x86)==b"S_HDMV/PGS" and s._source_language(f.get(0x22B59D,f.get(0x22B59C,b"und")))=="ja":
-                        choices.append(s.number(f[0xD7]))
-                        if 0x6D80 in f:
-                            enc=[s.fields(b) for i,b,_ in s.children(f[0x6D80]) if i==0x6240]
-                            if len(enc)!=1 or s.number(enc[0].get(0x5033,b"\0"))!=0 or s.number(enc[0].get(0x5032,b"\1"))!=1 or 0x5034 not in enc[0]:raise s.SmartSeekUnavailable("SMART_SEEK_PGS_ENCODING_UNSUPPORTED")
-                            comp=s.fields(enc[0][0x5034])
-                            encoding["algo"]=s.number(comp.get(0x4254,b"\0"))
-                            encoding["settings"]=comp.get(0x4255,b"")
-                            out["index_compression"]={0:"ZLIB",3:"HEADER_STRIP"}.get(encoding["algo"],"OTHER")
-                if len(choices)!=1:raise s.SmartSeekUnavailable("SMART_SEEK_PGS_TRACK_UNVERIFIED")
-                return choices[0],"ja"
-            # Diagnostic override in this disposable process only, no writes to Owner source.
-            s._select_track=select
-            ix=s.read_index(reader,multilingual=True)
-            out.update(index_points=len(ix.points),index_first_ms=round(ix.points[0][0]*ix.scale/1000000),index_last_ms=round(ix.points[-1][0]*ix.scale/1000000),index_state="INDEX_READ")
-            for ct,co,rel in ix.points[:32]:
-                eid,q,n=reader.header(ix.segment+co)
-                if eid!=0x1F43B675:raise s.SmartSeekUnavailable("SMART_SEEK_CLUSTER_INVALID")
-                end=s._end(q,n,ix.segment_end)
-                ident,bq,bn=reader.header(q+rel)
-                duration=False
-                if ident==0xA0:
-                    out["index_groups"]+=1
-                    fields=s.fields(reader.payload(bq,bn,262144))
-                    block=fields.get(0xA1,b"")
-                    duration=0x9B in fields
-                elif ident==0xA3:
-                    out["index_simple"]+=1
-                    block=reader.payload(bq,bn,262144)
-                else:raise s.SmartSeekUnavailable("SMART_SEEK_PGS_BLOCK_UNSUPPORTED")
-                track,width=s.vint(block,0,size=True)
-                if track!=ix.track or len(block)<width+3 or block[width+2]&6:raise s.SmartSeekUnavailable("SMART_SEEK_BLOCK_INVALID")
-                out["index_samples"]+=1;out["index_duration"]+=int(duration)
-                body=block[width+3:]
-                if encoding.get("algo")==0:
-                    import zlib
-                    dec=zlib.decompressobj()
-                    body=dec.decompress(body,262145)
-                    if len(body)>262144 or not dec.eof or dec.unused_data or dec.unconsumed_tail:raise s.SmartSeekUnavailable("SMART_SEEK_PGS_ZLIB_INVALID")
-                elif encoding.get("algo")==3:
-                    body=encoding["settings"]+body
-                elif encoding:
-                    raise s.SmartSeekUnavailable("SMART_SEEK_PGS_ENCODING_UNSUPPORTED")
-                out["index_decoded"]+=1
-                if out["index_first_kind"]=="NONE" and body:out["index_first_kind"]="KIND_%02X"%body[0]
-                pos=0
-                while pos<len(body):
-                    if pos+3>len(body):raise s.SmartSeekUnavailable("SMART_SEEK_PGS_SEGMENT_INVALID")
-                    kind=body[pos];n=int.from_bytes(body[pos+1:pos+3],"big");stop=pos+3+n
-                    if stop>len(body):raise s.SmartSeekUnavailable("SMART_SEEK_PGS_SEGMENT_INVALID")
-                    data=body[pos+3:stop]
-                    if kind==0x16 and len(data)>=11:
-                        out["index_visible"]+=int(bool(data[10]));out["index_clear"]+=int(not data[10]);out["index_epoch"]+=int(data[7]==0x80)
-                    if kind==0x80:out["index_end"]+=1
-                    pos=stop
-            out["index_state"]="INDEX_SAMPLE_READ"
+            # Candidate code runs only in this disposable process. Verify
+            # source blobs against pinned GitHub artifacts before execution.
+            import types,tempfile
+            def load_candidate(name,source,expected):
+                raw=source.encode("utf-8")
+                if hashlib.sha1(("blob %d\0"%len(raw)).encode()+raw).hexdigest()!=expected:raise ValueError("CANDIDATE_HASH")
+                module=types.ModuleType(name)
+                sys.modules[name]=module
+                exec(compile(source,name+".py","exec"),module.__dict__)
+                return module
+            # Existing installed smart file plus exact two-line candidate seam.
+            src=(root/"app"/"poc"/"p2-sub-discovery"/"owner_embedded_smart_seek.py").read_text(encoding="utf-8-sig")
+            src=src.replace("def read_index(reader, *, multilingual=False):","def read_index(reader, *, multilingual=False, track_selector=None):").replace("    track, language = _select_track(bodies[wanted[1]], multilingual=multilingual)","    select = _select_track if track_selector is None else track_selector\n    track, language = select(bodies[wanted[1]], multilingual=multilingual)")
+            s=load_candidate("owner_embedded_smart_seek",src,"7aaa1b89f27a54bb456399e765485b2cfbc5dae6")
+            m=load_candidate("owner_bitmap_ocr","\"\"\"Bounded PGS -> timed text acquisition prototype (no provider/TV effects).\n\nUse FFmpeg's PGS decoder, not video frames. SUP timestamps are 90 kHz.\nThe prefix contains only closed displays; it is never a full-film claim.\n\"\"\"\nfrom dataclasses import dataclass\nfrom pathlib import Path\nimport re\nimport subprocess\nimport tempfile\n\nMAX_SUP = 32 * 1024 * 1024\nMAX_CUES = 8\nMAX_WIDTH = 4096\nMAX_HEIGHT = 2160\n\n\nclass BitmapOCRUnavailable(ValueError):\n    pass\n\n\ndef fail(code):\n    raise BitmapOCRUnavailable(\"BITMAP_OCR_\" + code)\n\n\n@dataclass(frozen=True)\nclass BitmapCue:\n    start_ms: int\n    end_ms: int\n    text: str\n\n\ndef closed_prefix(raw, *, max_cues=MAX_CUES):\n    \"\"\"Return SUP through a complete END and closed (start, stop) 90k ticks.\n\n    Never invent an end time for the last open display. Epoch/palette/object\n    assembly is handled by the FFmpeg decoder, not by individual OCR calls.\n    \"\"\"\n    if not isinstance(raw, bytes) or not 0 < len(raw) <= MAX_SUP:\n        fail(\"SUP_SIZE\")\n    if type(max_cues) is not int or not 1 <= max_cues <= MAX_CUES:\n        fail(\"CUE_LIMIT\")\n    pos = 0\n    pcs = None\n    active = None\n    last = -1\n    spans = []\n    safe = 0\n    while pos < len(raw):\n        if pos + 13 > len(raw) or raw[pos:pos+2] != b\"PG\":\n            fail(\"SUP_HEADER\")\n        pts = int.from_bytes(raw[pos+2:pos+6], \"big\")\n        kind = raw[pos+10]\n        size = int.from_bytes(raw[pos+11:pos+13], \"big\")\n        end = pos + 13 + size\n        if end > len(raw):\n            fail(\"SUP_TRUNCATED\")\n        body = raw[pos+13:end]\n        if kind == 0x16:\n            if pcs is not None or len(body) < 11:\n                fail(\"PCS_INVALID\")\n            w = int.from_bytes(body[:2], \"big\")\n            h = int.from_bytes(body[2:4], \"big\")\n            if not 0 < w <= MAX_WIDTH or not 0 < h <= MAX_HEIGHT:\n                fail(\"CANVAS_LIMIT\")\n            if pts < last:\n                fail(\"PTS_ORDER\")\n            pcs = pts, bool(body[10])\n        elif kind == 0x80:\n            if pcs is None or body:\n                fail(\"DISPLAY_END_INVALID\")\n            stamp, visible = pcs\n            if active is not None and stamp > active:\n                spans.append((active, stamp))\n                if len(spans) == max_cues:\n                    return raw[:end], tuple(spans)\n            active = stamp if visible else None\n            last = stamp\n            pcs = None\n            safe = end\n        elif kind not in (0x14, 0x15, 0x17):\n            fail(\"SEGMENT_UNSUPPORTED\")\n        pos = end\n    if not spans:\n        fail(\"NO_CLOSED_CUES\")\n    return raw[:safe], tuple(spans)\n\n\n_FRAME = re.compile(r\"\\bn:\\s*(\\d+)\\s+pts:\\s*(-?\\d+)\\s+pts_time:\")\n\n\ndef read_gray_crop(raw):\n    \"\"\"FFmpeg PGM -> inverted, cropped PGM with white margin for OCR.\"\"\"\n    try:\n        magic, dims, depth, pixels = raw.split(b\"\\n\", 3)\n        w, h = map(int, dims.split())\n    except (ValueError, TypeError):\n        fail(\"PGM_HEADER\")\n    if magic != b\"P5\" or depth != b\"255\" or not 0 < w <= MAX_WIDTH or not 0 < h <= MAX_HEIGHT or len(pixels) != w*h:\n        fail(\"PGM_SIZE\")\n    left, top, right, bottom = w, h, 0, 0\n    for y in range(h):\n        row = pixels[y*w:(y+1)*w]\n        if not row.strip(b\"\\0\"):\n            continue\n        left = min(left, w-len(row.lstrip(b\"\\0\")))\n        right = max(right, len(row.rstrip(b\"\\0\")))\n        top = min(top, y)\n        bottom = y+1\n    if bottom <= top or right <= left:\n        return None\n    pad = 12\n    width = right-left+2*pad\n    height = bottom-top+2*pad\n    white = b\"\\xff\" * width\n    invert = bytes(range(255, -1, -1))\n    rows = [white]*pad\n    for y in range(top, bottom):\n        rows.append(b\"\\xff\"*pad + pixels[y*w+left:y*w+right].translate(invert) + b\"\\xff\"*pad)\n    rows.extend([white]*pad)\n    return f\"P5\\n{width} {height}\\n255\\n\".encode(\"ascii\") + b\"\".join(rows)\n\n\ndef _run(args, *, timeout, data=None):\n    try:\n        result = subprocess.run(args, input=data, stdout=subprocess.PIPE,\n                                stderr=subprocess.PIPE, timeout=timeout, check=False)\n    except (OSError, subprocess.TimeoutExpired):\n        fail(\"TOOL_UNAVAILABLE\")\n    if result.returncode:\n        fail(\"TOOL_FAILED\")\n    return result\n\n\ndef tesseract_text(image, language, *, executable=\"tesseract\"):\n    if not isinstance(language, str) or not re.fullmatch(r\"[a-z]{3}(?:_vert)?\", language):\n        fail(\"OCR_LANGUAGE\")\n    result = _run([executable, \"stdin\", \"stdout\", \"-l\", language, \"--psm\", \"5\" if language.endswith(\"_vert\") else \"6\"], timeout=15, data=image)\n    try:\n        text = result.stdout.decode(\"utf-8\", \"strict\").strip()\n    except UnicodeError:\n        fail(\"TEXT_ENCODING\")\n    if not text or \"\\0\" in text or len(text.encode(\"utf-8\")) > 65536:\n        fail(\"TEXT_EMPTY_OR_INVALID\")\n    return text\n\n\ndef recognize_sup_prefix(raw, *, language, private_root, max_cues=MAX_CUES,\n                         ffmpeg=\"ffmpeg\", ocr=tesseract_text):\n    \"\"\"Decode and OCR only a bounded, closed prefix; input stays owner-local.\"\"\"\n    prefix, spans = closed_prefix(raw, max_cues=max_cues)\n    if not isinstance(private_root, Path) or not private_root.is_absolute() or private_root.is_symlink() or not private_root.is_dir():\n        fail(\"PRIVATE_ROOT\")\n    if not callable(ocr):\n        fail(\"OCR_CALLBACK\")\n    with tempfile.TemporaryDirectory(prefix=\".pgs-ocr-\", dir=private_root) as tmp:\n        folder = Path(tmp)\n        src = folder/\"source.sup\"\n        src.write_bytes(prefix)\n        # showinfo timestamps map the decoder's duplicate/clear frames to\n        # the real SUP timeline. Do not treat frame number as a cue number.\n        frame_limit = 4*max_cues+8\n        result = _run([ffmpeg, \"-nostdin\", \"-hide_banner\", \"-loglevel\", \"info\",\n                       \"-copyts\", \"-i\", str(src), \"-filter_complex\",\n                       \"[0:s:0]format=gray,showinfo\", \"-fps_mode\", \"passthrough\",\n                       \"-frames:v\", str(frame_limit), \"-c:v\", \"pgm\", \"-threads\", \"1\",\n                       str(folder/\"frame-%05d.pgm\")], timeout=30)\n        log = result.stderr.decode(\"utf-8\", \"replace\")\n        if \"config in time_base: 1/1000000,\" not in log:\n            fail(\"DECODER_TIME_BASE\")\n        frames = [(int(n), int(t)) for n, t in _FRAME.findall(log)]\n        if not frames or [n for n,_ in frames] != list(range(len(frames))):\n            fail(\"DECODER_FRAME_MAP\")\n        files = sorted(folder.glob(\"frame-*.pgm\"))\n        if len(files) != len(frames) or len(files) > frame_limit:\n            fail(\"DECODER_FRAME_COUNT\")\n        cues = []\n        for start, stop in spans:\n            pts = (start*1000000+45000)//90000\n            # A duplicate at PTS-1 is a hold frame, not the new display.\n            hits = [n for n,t in frames if t == pts]\n            if not hits:\n                fail(\"DISPLAY_FRAME_MISSING\")\n            frame = files[hits[-1]]\n            if frame.stat().st_size > MAX_WIDTH*MAX_HEIGHT+128:\n                fail(\"PGM_SIZE\")\n            image = read_gray_crop(frame.read_bytes())\n            if image is None:\n                fail(\"DISPLAY_EMPTY\")\n            text = ocr(image, language)\n            if not isinstance(text, str) or not text.strip() or \"\\0\" in text or len(text.encode(\"utf-8\")) > 65536:\n                fail(\"TEXT_EMPTY_OR_INVALID\")\n            a, b = (start+45)//90, (stop+45)//90\n            if b <= a:\n                fail(\"CUE_DURATION\")\n            cues.append(BitmapCue(a,b,text.strip()))\n        return tuple(cues)\n\n\n# Indexed acquisition experiment: retain raw packet ordinals separately from\n# actual visible cues. In particular, clear packets never become text cues.\nMAX_PACKET = 262144\nMAX_INDEXED_PACKETS = 64\n\n\n@dataclass(frozen=True)\nclass IndexedPGSTrack:\n    index: object\n    compression: str\n\n\n@dataclass(frozen=True)\nclass IndexedPGSCue:\n    ordinal: int\n    cue: BitmapCue\n\n\ndef pgs_track_compression(fields):\n    \"\"\"Only unencoded or single, frame-scoped zlib compression in R2.\"\"\"\n    import owner_embedded_smart_seek as s\n    if 0x6D80 not in fields:\n        return \"none\"\n    encodings = [s.fields(v) for k, v, _ in s.children(fields[0x6D80]) if k == 0x6240]\n    if len(encodings) != 1:\n        fail(\"ENCODING_UNSUPPORTED\")\n    e = encodings[0]\n    if (s.number(e.get(0x5031, b\"\\0\")) != 0\n            or s.number(e.get(0x5032, b\"\\1\")) != 1\n            or s.number(e.get(0x5033, b\"\\0\")) != 0\n            or 0x5034 not in e or 0x5035 in e):\n        fail(\"ENCODING_UNSUPPORTED\")\n    comp = s.fields(e[0x5034])\n    if s.number(comp.get(0x4254, b\"\\0\")) != 0 or comp.get(0x4255, b\"\"):\n        fail(\"ENCODING_UNSUPPORTED\")\n    return \"zlib\"\n\n\ndef read_indexed_pgs(reader):\n    \"\"\"Use the existing bounded Matroska index reader, no global override.\"\"\"\n    import owner_embedded_smart_seek as s\n    selected = []\n\n    def choose(raw, **_):\n        choices = []\n        seen = set()\n        for ident, body, _ in s.children(raw):\n            if ident != 0xAE:\n                continue\n            f = s.fields(body)\n            n = s.number(f.get(0xD7, b\"\\0\"))\n            if not n or n in seen:\n                fail(\"TRACK_IDENTITY\")\n            seen.add(n)\n            if (s.number(f.get(0x83, b\"\\0\")) == 17\n                    and f.get(0x86) == b\"S_HDMV/PGS\"\n                    and s.number(f.get(0xB9, b\"\\1\")) == 1\n                    and s.number(f.get(0x55AA, b\"\\0\")) == 0\n                    and s._source_language(f.get(0x22B59D, f.get(0x22B59C, b\"und\"))) == \"ja\"):\n                choices.append((n, f))\n        # R2 deliberately scopes to the observed Japanese source. Native\n        # language selection and other bitmap codecs remain unchanged.\n        if len(choices) != 1:\n            fail(\"TRACK_UNVERIFIED\")\n        n, f = choices[0]\n        selected.append(pgs_track_compression(f))\n        return n, \"ja\"\n\n    idx = s.read_index(reader, multilingual=True, track_selector=choose)\n    return IndexedPGSTrack(idx, selected[0])\n\n\ndef unpack_display(body, compression):\n    \"\"\"Decode one full PGS display packet, bounded after zlib expansion.\"\"\"\n    if not isinstance(body, bytes) or not 0 < len(body) <= MAX_PACKET:\n        fail(\"PACKET_SIZE\")\n    if compression == \"zlib\":\n        import zlib\n        try:\n            decoder = zlib.decompressobj()\n            body = decoder.decompress(body, MAX_PACKET + 1)\n        except zlib.error:\n            fail(\"ZLIB_INVALID\")\n        if (not decoder.eof or decoder.unconsumed_tail or decoder.unused_data\n                or not 0 < len(body) <= MAX_PACKET):\n            fail(\"ZLIB_INVALID\")\n    elif compression != \"none\":\n        fail(\"ENCODING_UNSUPPORTED\")\n    pos = 0\n    rows = []\n    while pos < len(body):\n        if pos + 3 > len(body):\n            fail(\"PACKET_TRUNCATED\")\n        kind = body[pos]\n        n = int.from_bytes(body[pos+1:pos+3], \"big\")\n        end = pos+3+n\n        if end > len(body) or kind not in (0x14, 0x15, 0x16, 0x17, 0x80):\n            fail(\"PACKET_SEGMENT_INVALID\")\n        rows.append((kind, body[pos+3:end]))\n        pos = end\n    if (not rows or rows[0][0] != 0x16 or len(rows[0][1]) < 11\n            or rows[-1] != (0x80, b\"\")\n            or any(k in (0x16, 0x80) for k,_ in rows[1:-1])):\n        fail(\"DISPLAY_PACKET_INCOMPLETE\")\n    pcs = rows[0][1]\n    if (not 0 < int.from_bytes(pcs[:2], \"big\") <= MAX_WIDTH\n            or not 0 < int.from_bytes(pcs[2:4], \"big\") <= MAX_HEIGHT):\n        fail(\"CANVAS_LIMIT\")\n    return tuple(rows), pcs[7] == 0x80, bool(pcs[10])\n\n\ndef read_indexed_display(reader, track, ordinal, clusters):\n    \"\"\"Read exact indexed SimpleBlock; explicit BlockDuration is not guessed.\"\"\"\n    import owner_embedded_smart_seek as s\n    idx = track.index\n    if (type(ordinal) is not int or not 0 <= ordinal < len(idx.points)\n            or idx.file_size != reader.size\n            or idx.source_fingerprint != reader.source_fingerprint):\n        fail(\"INDEX_IDENTITY\")\n    ct, co, rel = idx.points[ordinal]\n    if co not in clusters:\n        eid, q, n = reader.header(idx.segment+co)\n        if eid != 0x1F43B675:\n            fail(\"CLUSTER_INVALID\")\n        end = s._end(q,n,idx.segment_end)\n        pos = q\n        stamp = None\n        for _ in range(16):\n            if pos >= end:\n                break\n            eid,bq,bn = reader.header(pos)\n            pos = s._end(bq,bn,end)\n            if eid == 0xE7:\n                stamp = s.number(reader.payload(bq,bn,8))\n                break\n        if stamp is None:\n            fail(\"CLUSTER_TIME_MISSING\")\n        clusters[co] = q,end,stamp\n    q,end,stamp = clusters[co]\n    if not q <= q+rel < end:\n        fail(\"RELATIVE_INVALID\")\n    eid,bq,bn = reader.header(q+rel)\n    if eid != 0xA3:\n        fail(\"BLOCK_TYPE_UNSUPPORTED\")\n    s._end(bq,bn,end)\n    block = reader.payload(bq,bn,MAX_PACKET)\n    number,width = s.vint(block,0,size=True)\n    if len(block) < width+3 or number != idx.track or block[width+2] & 6:\n        fail(\"BLOCK_INVALID\")\n    delta = int.from_bytes(block[width:width+2],\"big\",signed=True)\n    if stamp+delta != ct:\n        fail(\"TIMESTAMP_MISMATCH\")\n    # SUP's unsigned 32-bit 90k clock cannot represent a wrap safely here.\n    pts = (ct*idx.scale*90 + 500000)//1000000\n    if not 0 <= pts <= 0xffffffff:\n        fail(\"PTS_LIMIT\")\n    rows,epoch,visible = unpack_display(block[width+3:],track.compression)\n    return pts,rows,epoch,visible\n\n\ndef indexed_sup_prefix(reader, track, *, start_ordinal=0, max_packets=MAX_INDEXED_PACKETS,\n                       max_cues=MAX_CUES):\n    \"\"\"Decode from an exact epoch, close only visible intervals, map to ordinals.\n\n    This experiment does not persist an artificial whole-film cue index.\n    Clear-only ordinals and still-open tail remain separate from text coverage.\n    \"\"\"\n    import struct\n    if (type(start_ordinal) is not int or not 0 <= start_ordinal < len(track.index.points)\n            or type(max_packets) is not int or not 2 <= max_packets <= MAX_INDEXED_PACKETS\n            or type(max_cues) is not int or not 1 <= max_cues <= MAX_CUES):\n        fail(\"INDEXED_LIMIT\")\n    raw = bytearray()\n    starts = {}\n    active = None\n    count = 0\n    last = -1\n    clusters = {}\n    for ordinal in range(start_ordinal,min(len(track.index.points),start_ordinal+max_packets)):\n        pts,rows,epoch,visible = read_indexed_display(reader,track,ordinal,clusters)\n        if ordinal == start_ordinal and not epoch:\n            fail(\"EPOCH_REQUIRED\")\n        if pts <= last:\n            fail(\"INDEXED_PTS_ORDER\")\n        last = pts\n        for kind,body in rows:\n            raw.extend(b\"PG\"+struct.pack(\">IIBH\",pts,pts,kind,len(body))+body)\n            if len(raw)>MAX_SUP:\n                fail(\"SUP_SIZE\")\n        if active is not None:\n            count += 1\n        active = pts if visible else None\n        if visible:\n            starts[pts] = ordinal\n        if count == max_cues:\n            break\n    prefix,spans = closed_prefix(bytes(raw),max_cues=max_cues)\n    return prefix, tuple(starts[a] for a,_ in spans), spans\n\n\ndef recognize_indexed_prefix(reader, track, *, private_root, start_ordinal=0,\n                             max_packets=MAX_INDEXED_PACKETS, max_cues=MAX_CUES,\n                             ffmpeg=\"ffmpeg\", ocr=tesseract_text):\n    raw, ordinals, spans = indexed_sup_prefix(reader,track,start_ordinal=start_ordinal,\n                    max_packets=max_packets,max_cues=max_cues)\n    cues = recognize_sup_prefix(raw,language=\"jpn\",private_root=private_root,\n                                max_cues=max_cues,ffmpeg=ffmpeg,ocr=ocr)\n    if len(cues) != len(ordinals):\n        fail(\"INDEXED_CUE_COUNT\")\n    for cue,(a,b) in zip(cues,spans):\n        if (cue.start_ms,cue.end_ms) != ((a+45)//90,(b+45)//90):\n            fail(\"INDEXED_CUE_TIMING\")\n    return tuple(IndexedPGSCue(o,cue) for o,cue in zip(ordinals,cues))\n","6180828c09f0a0fcb8d6ff32d436f885f0362db1")
+            track=m.read_indexed_pgs(reader)
+            ix=track.index
+            out.update(index_points=len(ix.points),index_first_ms=round(ix.points[0][0]*ix.scale/1000000),index_last_ms=round(ix.points[-1][0]*ix.scale/1000000),index_state="INDEX_READ",index_compression=track.compression.upper())
+            ocrroot=root.parent/"OCR"/"tesseract-5.5.3-lab"
+            exe=ocrroot/"tesseract.exe"
+            receipt=read(ocrroot/"ttv-lab-receipt.json")
+            if hashlib.sha256(exe.read_bytes()).hexdigest()!=receipt["exe_sha256"]:raise ValueError("OCR_RUNTIME_DRIFT")
+            os.environ["TESSDATA_PREFIX"]=str(ocrroot/"tessdata")
+            def ocr(img,lang):
+                return m.tesseract_text(img,lang,executable=str(exe))
+            started2=time.monotonic()
+            with tempfile.TemporaryDirectory(prefix=".pgs-indexed-probe-",dir=root) as tmp:
+                folder=pathlib.Path(tmp)
+                out["candidate"]="RUNNING"
+                cues=m.recognize_indexed_prefix(reader,track,private_root=folder,max_packets=32,ocr=ocr)
+                out.update(candidate="INDEXED_OCR_NOT_QA",candidate_cues=len(cues),candidate_japanese=sum(bool(re.search(r"[\u3040-\u30ff\u3400-\u9fff]",v.cue.text)) for v in cues),candidate_first_ms=cues[0].cue.start_ms,candidate_last_ms=cues[-1].cue.end_ms,candidate_ms=round((time.monotonic()-started2)*1000))
+                # Find a second epoch inside the already recognized prefix;
+                # verify overlap matches original ordinal, text and timings.
+                clusters={}
+                start=None
+                for v in cues[1:]:
+                    if m.read_indexed_display(reader,track,v.ordinal,clusters)[2]:
+                        start=v.ordinal;break
+                if start is not None:
+                    repeated=m.recognize_indexed_prefix(reader,track,private_root=folder,start_ordinal=start,max_packets=32,max_cues=3,ocr=ocr)
+                    original={v.ordinal:v.cue for v in cues}
+                    overlap=[v for v in repeated if v.ordinal in original]
+                    out.update(seek="OVERLAP_MATCH" if overlap and all(v.cue==original[v.ordinal] for v in overlap) else "OVERLAP_MISMATCH",seek_cues=len(repeated),seek_overlap=len(overlap))
+                else:out["seek"]="NO_SECOND_EPOCH"
         except Exception as exc:
-            code=getattr(exc,"code",None)
+            code=getattr(exc,"code",None) or str(exc)
+            if re.fullmatch(r"BITMAP_OCR_[A-Z0-9_]{1,80}",code):out["candidate"]=code
             out["index_state"]=code if isinstance(code,str) and re.fullmatch(r"SMART_SEEK_[A-Z0-9_]{1,80}",code) else "INDEX_READ_UNAVAILABLE"
         out["index_ms"]=round((time.monotonic()-started)*1000)
     except Exception:out["ffp"]="UNAVAILABLE"
@@ -181,8 +164,14 @@ try:main()
 except Exception:out["trace"]="READ_INCOMPLETE"
 print(json.dumps(out,separators=(",",":")))
 '@
-$lines=@(& py -3 -I -B -c $py 2>$null)
-if($LASTEXITCODE -ne 0 -or $lines.Count -ne 1){throw 'MULTISUB_READ_FAILED'}
+$tempPy=Join-Path $env:TEMP ('ttv-pgs-indexed-'+$rq.nonce+'.py')
+try {
+    [IO.File]::WriteAllText($tempPy,$py,[Text.UTF8Encoding]::new($false))
+    $lines=@(& py -3 -I -B $tempPy 2>$null)
+    $pythonExit=$LASTEXITCODE
+} finally {Remove-Item -LiteralPath $tempPy -Force -ErrorAction SilentlyContinue}
+
+if($pythonExit -ne 0 -or $lines.Count -ne 1){throw 'MULTISUB_READ_FAILED'}
 $v=$lines[0]|ConvertFrom-Json
 $doc=@{schema='TTV-MULTISUB-LIVE-RCA-V1';nonce=$rq.nonce;data=$v}
 [IO.File]::WriteAllText((Join-Path $spool ('Receipts\multisub-live-rca-'+$rq.nonce+'.json')),($doc|ConvertTo-Json -Depth 4 -Compress),[Text.UTF8Encoding]::new($false))
