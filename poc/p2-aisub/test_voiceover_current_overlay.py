@@ -5,7 +5,7 @@ import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "p2-source"))
 from p4_voiceover_overlay import (patch_activity, patch_vlc, CANCEL_BODY, START,
-                                  CAPSULE_OLD_STYLE)
+                                  CAPSULE_OLD_STYLE, UNPAIR_MENU)
 
 class VoiceCurrentOverlayTests(unittest.TestCase):
     def test_native_both_voices_use_shared_adaptive_policy(self):
@@ -33,6 +33,7 @@ class VoiceCurrentOverlayTests(unittest.TestCase):
             START.splitlines()[0],
             "    private fun unbindP4Session() {",
             CANCEL_BODY,
+            UNPAIR_MENU,
             '                                android.util.Log.i("TorrentTV-Vietsub", "P4_TV_OVERLAY_INSTALLED")',
             '"Tắt Vietsub AI" else "Bật Vietsub AI", "AD01.10")',
             '        add(if (p4BackgroundEnabled()) "Nền mờ phụ đề: Bật"',
@@ -44,6 +45,9 @@ class VoiceCurrentOverlayTests(unittest.TestCase):
             "requestVietsubForCurrent(current)",
         ))
         out = patch_activity(source)
+        self.assertNotIn('AD01.12', out)
+        self.assertNotIn('P4PairingStore(applicationContext).revoke()', out)
+        self.assertIn('AD01.10', out)
         self.assertIn("private var p4OverlayView: P4SubtitleCapsuleView?", out)
         self.assertIn("val view = P4SubtitleCapsuleView(this).apply {", out)
         self.assertIn("view.setCapsuleEnabled(p4BackgroundEnabled())", out)
