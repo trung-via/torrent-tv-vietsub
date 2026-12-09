@@ -201,7 +201,8 @@ class DualSubtitleCatalog:
         # All embedded modes reuse the same durable capture; admission stays mode-specific.
         return load_manual_capture(self.root, fingerprint, selected.length, allow_pgs=manual_embedded)
 
-    def capture_embedded(self, media, fingerprint, selected, reader, *, manual_embedded=False, flow3=False):
+    def capture_embedded(self, media, fingerprint, selected, reader, *, manual_embedded=False, flow3=False,
+                         capture_limit=None):
         """One bounded step through the existing Owner; manual intent permits demand reads."""
         from owner_torrserver_embedded_en import OwnerTorrServerEmbeddedEnglishReader
         from owner_embedded_smart_seek import EmbeddedCapture
@@ -211,7 +212,8 @@ class DualSubtitleCatalog:
             raise SubtitleApiError("DUAL_EMBEDDED_READER_INVALID")
         saved = reader.extract_warm(media, selected=selected, private_root=self.root,
                                     direct_ranges=(manual_embedded or flow3),
-                                    multilingual=True, **({"allow_pgs": True} if manual_embedded else {}))
+                                    multilingual=True, **({"allow_pgs": True} if manual_embedded else {}),
+                                    **({"capture_limit": capture_limit} if capture_limit is not None else {}))
         durable = self.read_embedded(media, fingerprint, selected,
                                      manual_embedded=manual_embedded, flow3=flow3)
         if (not isinstance(saved, EmbeddedCapture) or durable is None

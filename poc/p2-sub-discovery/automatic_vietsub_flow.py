@@ -297,41 +297,71 @@ class AutomaticVietsubFlow:
 
     def _embedded_step(self, media, fingerprint, selected, on_aggregate, *,
                        manual_embedded=False, flow3=False, adaptive_playback=None):
-        """One bounded capture/translation step; never marks a whole film ready.
-
-        The caller owns the existing event claim. P4 delivery is a consumer
-        of durable VI; failure does not invalidate or replay a paid job.
-        """
-        from owner_embedded_smart_seek import (SmartSeekUnavailable, translate_segments,
-                                               is_range_transient, adaptive_membership)
+        """One event claim, immutable source capture and ordered VI commit."""
+        from owner_embedded_smart_seek import (
+            SmartSeekUnavailable, translate_segments, is_range_transient,
+            adaptive_membership, aggregate_segments, read_segments, next_segment_limit,
+            SECOND_BUFFER_CUES,
+        )
         from automatic_lean120_worker import Lean120PreflightUnavailable
         catalog = DualSubtitleCatalog(self.cache_root, native=True)
         saved = catalog.read_embedded(media, fingerprint, selected,
                                       manual_embedded=manual_embedded, flow3=flow3)
         prior_count = len(saved.cues) if saved is not None else 0
-        if not (manual_embedded or flow3):
+        explicit = manual_embedded or flow3
+        if not explicit:
             adaptive_playback = None
-        early = adaptive_membership(self.cache_root, saved, self.worker,
-                                    adaptive_playback, self._adaptive_capture)
-        if early:
-            # Use already durable EN before another potentially cold read.
-            # The existing retry/claim path owns the next capture step.
+
+        def text_buffer(snapshot):
+            return explicit and (snapshot is None or snapshot.index.bitmap_compression is None)
+
+        def plan_state(snapshot, plans=None):
+            if snapshot is None:
+                return 8, 0, ()
+            if plans is None:
+                plans = read_segments(self.cache_root, snapshot, self.worker)
+            used = {o for seg in plans for o in seg.ordinals}
+            target = next_segment_limit(plans, fast_start=explicit,
+                                       buffered=text_buffer(snapshot))
+            return target, len(snapshot.cues)-len(used), plans
+
+        previous = (aggregate_segments(self.cache_root, saved, self.worker)
+                    if saved is not None else None)
+        prior_vi = len(previous.ordinals) if previous is not None else 0
+        target, pending, plans = plan_state(saved) if text_buffer(saved) else (120, 0, ())
+        ready = (text_buffer(saved) and saved is not None
+                 and (pending >= target or (not plans and pending > 0)
+                      or saved.index_complete or sum(len(p.ordinals) for p in plans) > prior_vi))
+
+        def adaptive(snapshot, limit):
+            if text_buffer(snapshot) and limit == SECOND_BUFFER_CUES:
+                return ()
+            return adaptive_membership(self.cache_root, snapshot, self.worker,
+                                       adaptive_playback, self._adaptive_capture)
+
+        def capture_step(limit=None):
+            return catalog.capture_embedded(
+                media, fingerprint, selected, self.torrent_embedded_en,
+                manual_embedded=manual_embedded, flow3=flow3,
+                **({"capture_limit": limit} if limit is not None else {}))
+
+        def transient(code):
+            return is_range_transient(code) or code in (
+                "SMART_SEEK_WAIT_CACHE", "SMART_SEEK_TIME_BUDGET",
+                "SMART_SEEK_READ_BUDGET", "SMART_SEEK_METADATA_UNAVAILABLE")
+
+        early = () if ready else adaptive(saved, target)
+        if ready or early:
             capture_ms = new_en = 0
-            reason = "SMART_SEEK_ADAPTIVE_HANDOFF"
+            reason = "SMART_SEEK_BUFFER_READY" if ready else "SMART_SEEK_ADAPTIVE_HANDOFF"
         else:
             started = monotonic()
             try:
-                saved = catalog.capture_embedded(
-                    media, fingerprint, selected, self.torrent_embedded_en,
-                    manual_embedded=manual_embedded, flow3=flow3)
+                saved = capture_step(max(1, target-pending) if text_buffer(saved) else None)
             except SmartSeekUnavailable as exc:
-                # Retain the existing retry/consumer state, but expose the exact
-                # typed reason (no media identity, subtitle text or URL in logs).
-                self.emit("AUTO_EMBEDDED_CAPTURE_REASON=" + exc.code)
                 reason = exc.code
-                if (not is_range_transient(reason) and reason not in (
-                        "SMART_SEEK_WAIT_CACHE", "SMART_SEEK_TIME_BUDGET",
-                        "SMART_SEEK_READ_BUDGET", "SMART_SEEK_METADATA_UNAVAILABLE")):
+                self.emit("AUTO_EMBEDDED_CAPTURE_REASON=" + reason)
+                if not transient(reason):
                     raise
                 if saved is None:
                     return AutoResult("REVIEW_REQUIRED", embedded_state="WAIT_CACHE",
@@ -345,11 +375,8 @@ class AutomaticVietsubFlow:
             if callable(adaptive_playback) and new_en > 0:
                 self._adaptive_capture = (saved.index.source_fingerprint,
                     saved.index.sha256, new_en, capture_ms, monotonic())
-            early = adaptive_membership(self.cache_root, saved, self.worker,
-                                        adaptive_playback, self._adaptive_capture)
-        # adaptive_membership verifies every previously assigned ordinal is
-        # already durably translated. Its unassigned membership excludes them.
-        prior_vi = len(saved.cues) - len(early) if early else None
+            target, pending, plans = plan_state(saved) if text_buffer(saved) else (120, 0, ())
+            early = adaptive(saved, target)
         if early:
             self.emit("AUTO_EMBEDDED_ADAPTIVE_HANDOFF=YES")
 
@@ -360,26 +387,52 @@ class AutomaticVietsubFlow:
                 except Exception:
                     self.emit("AUTO_EMBEDDED_P4_DEFERRED_CHECKPOINT_SAVED")
 
+        # Only this local result crosses the existing LEAN120 pool boundary.
+        lookahead = []
+        def capture_next(frozen):
+            limit, waiting, _ = plan_state(saved, frozen)
+            if saved.index_complete or waiting >= limit:
+                return
+            started = monotonic()
+            try:
+                snapshot = capture_step(limit-waiting)
+                lookahead.append((snapshot, round((monotonic()-started)*1000), None))
+            except Exception as exc:
+                lookahead.append((None, round((monotonic()-started)*1000), exc))
+
         started = monotonic()
         try:
             aggregate = translate_segments(self.cache_root, saved, self.worker,
-                                           on_aggregate=deliver, fast_start=(manual_embedded or flow3),
-                                           **({"early_ordinals": early} if early else {}))
+                on_aggregate=deliver, fast_start=explicit, buffered=text_buffer(saved),
+                **({"early_ordinals": early} if early else {}),
+                **({"on_capture_next": capture_next} if text_buffer(saved)
+                   and getattr(self.worker, "parallel_batches", 1) > 1 else {}))
         except Lean120PreflightUnavailable:
-            # AGY discovery already had an effect. Do not route into the
-            # old pre-provider retry exception, which releases the claim.
             return AutoResult("REVIEW_REQUIRED", cue_count=len(saved.cues),
                               embedded_state="P2_PREFLIGHT_PENDING", embedded_reason=reason,
                               embedded_new_en=new_en, embedded_capture_ms=capture_ms,
                               embedded_translate_ms=round((monotonic()-started)*1000))
         deliver(aggregate)
+        if lookahead:
+            snapshot, duration, error = lookahead[0]
+            capture_ms += duration
+            if error is not None:
+                if not isinstance(error, SmartSeekUnavailable) or not transient(error.code):
+                    raise error
+                reason = error.code
+            else:
+                if snapshot.index != saved.index:
+                    raise SmartSeekUnavailable("SMART_SEEK_CHECKPOINT_IDENTITY")
+                saved = snapshot
+                new_en = max(0, len(saved.cues)-prior_count)
+                reason = saved.range_reason or saved.state
+                self.emit("AUTO_EMBEDDED_CAPTURE_OVERLAP=YES")
         count = len(aggregate.ordinals) if aggregate is not None else 0
         state = ("INDEX_TRANSLATED" if aggregate is not None and aggregate.index_complete
                  else "PARTIAL" if count else "WAIT_CACHE")
         return AutoResult("REVIEW_REQUIRED", cue_count=len(saved.cues),
                           translated_cues=count, embedded_state=state, embedded_reason=reason,
-                          embedded_new_en=new_en,
-                          embedded_new_vi=max(0, count-prior_vi) if prior_vi is not None else 0,
+                          embedded_new_en=new_en, embedded_new_vi=max(0, count-prior_vi),
                           embedded_capture_ms=capture_ms,
                           embedded_translate_ms=round((monotonic()-started)*1000))
 

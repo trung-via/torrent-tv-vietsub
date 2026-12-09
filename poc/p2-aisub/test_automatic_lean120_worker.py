@@ -710,6 +710,46 @@ class AutoLean120WorkerTests(unittest.TestCase):
             worker.run(src)
         self.assertEqual(sorted(calls), [1, 51, 171, 291])
 
+    def test_avd15_optional_capture_submit_failure_still_commits_provider(self):
+        from unittest.mock import Mock, patch
+        pool = Mock()
+        pool.submit.side_effect = RuntimeError("synthetic executor unavailable")
+        capture_next = Mock(side_effect=AssertionError("no capture"))
+        src = handoff(8)
+        worker = self.worker(first_window_cues=20, parallel_batches=3)
+        with patch("automatic_lean120_worker.ThreadPoolExecutor", return_value=pool):
+            revision = worker.run_embedded_segment(src, continuation=False,
+                                                  capture_next=capture_next)
+        self.assertTrue(revision.complete)
+        self.assertEqual(len(self.provider.calls), 1)
+        folder = self.folders()[0]
+        self.assertTrue((folder/"batch-0001.json").is_file())
+        self.assertFalse((folder/"batch-0001.inflight").exists())
+        self.assertFalse((folder/"active.lock").exists())
+        capture_next.assert_not_called()
+        pool.submit.assert_called_once()
+        pool.shutdown.assert_called_once_with(wait=True, cancel_futures=True)
+        self.assertEqual(worker.run_embedded_segment(src, continuation=False,
+                                                    capture_next=capture_next), revision)
+        self.assertEqual(len(self.provider.calls), 1)
+
+    def test_avd15_preflight_and_serial_never_start_capture(self):
+        from unittest.mock import Mock, patch
+        capture_next = Mock(side_effect=AssertionError("capture must not run"))
+        src = handoff(8)
+        with patch("automatic_lean120_worker.preflight_provider",
+                   side_effect=ValueError("AGY_CLI_NOT_INSTALLED_FOR_OWNER")):
+            with self.assertRaisesRegex(ValueError, "AGY_CLI_NOT_INSTALLED_FOR_OWNER"):
+                self.worker(first_window_cues=20, parallel_batches=3, runner=None).run_embedded_segment(
+                    src, continuation=False, capture_next=capture_next)
+        self.assertFalse(list(self.folders()[0].glob("*.inflight")))
+        capture_next.assert_not_called()
+        worker = self.worker(first_window_cues=20, parallel_batches=1)
+        self.assertTrue(worker.run_embedded_segment(src, continuation=False,
+                                                    capture_next=capture_next).complete)
+        capture_next.assert_not_called()
+        self.assertEqual(len(self.provider.calls), 1)
+
     def test_parallel_pilot_still_only_calls_first_window(self):
         self.worker(first_window_cues=50, parallel_batches=3).run(
             handoff(410), max_new_windows=1)

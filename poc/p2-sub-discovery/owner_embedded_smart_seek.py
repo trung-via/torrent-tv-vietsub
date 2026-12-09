@@ -18,6 +18,7 @@ from http.client import HTTPException
 
 WINDOW = 65536
 STARTUP_CUES = 8
+SECOND_BUFFER_CUES = 60
 MAX_PAYLOAD = 16 * 1024 * 1024
 MAX_INDEX = 2 * 1024 * 1024
 MAX_POINTS = 20000
@@ -733,7 +734,8 @@ def save_capture(root, saved):
         raise SmartSeekUnavailable("SMART_SEEK_CHECKPOINT_COMMIT_FAILED") from None
 
 
-def capture(reader, *, prior=None, max_new=120, multilingual=False):
+def capture(reader, *, prior=None, max_new=120, multilingual=False,
+            buffered_continuation=False):
     if type(max_new) is not int or not 1 <= max_new <= 120:
         raise SmartSeekUnavailable("SMART_SEEK_CAPTURE_LIMIT")
     if prior is None:
@@ -791,7 +793,8 @@ def capture(reader, *, prior=None, max_new=120, multilingual=False):
     # AVD-13: a productive direct continuation should not spend its
     # remaining step on a run of stalled cold windows. The existing
     # durable progress retry resumes it; startup/no-progress stay unchanged.
-    yield_after_progress = reader.direct_ranges and before > 0 and max_new == 120
+    yield_after_progress = (reader.direct_ranges and before > 0
+                            and (max_new == 120 or buffered_continuation))
     cold_timeout_streak = 0
     for ordinal in ready:
         if len(found) - before >= max_new:
@@ -1034,7 +1037,18 @@ def adaptive_membership(root, saved, worker, playback, capture_sample, *, now=No
     return pending if deadline_ms < wait_ms + estimate_ms else ()
 
 
-def prepare_segments(root, saved, worker, *, fast_start=False, early_ordinals=()):
+def next_segment_limit(plans, *, fast_start=False, buffered=False):
+    """Derive the next target from immutable membership, never retry count."""
+    if not plans:
+        return STARTUP_CUES if fast_start else 20
+    if (fast_start and buffered and len(plans) == 1
+            and len(plans[0].ordinals) <= STARTUP_CUES):
+        return SECOND_BUFFER_CUES
+    return 120
+
+
+def prepare_segments(root, saved, worker, *, fast_start=False, early_ordinals=(),
+                     buffered=False):
     """Freeze new ordinal groups BEFORE any translation; no provider here.
 
     Caller is the existing single Owner for this media. EN snapshots must be
@@ -1055,14 +1069,15 @@ def prepare_segments(root, saved, worker, *, fast_start=False, early_ordinals=()
     folder = _checkpoint_dir(root, saved.index.source_fingerprint)
     while pending:
         startup = fast_start and not result
-        limit = STARTUP_CUES if startup else 20 if not result else 120
+        limit = next_segment_limit(result, fast_start=fast_start,
+                                   buffered=buffered and saved.index.bitmap_compression is None)
         # The first manual segment can use already validated partial EN.
         # Historical segments retain their exact immutable membership.
         if not startup and len(pending) < limit and not saved.index_complete:
             # Only the exact newly eligible continuation can be frozen early.
             # Never split/rewrite a pre-existing segment or allow a stale hint
             # to change membership after another capture.
-            if (not fast_start or not result or tuple(pending) != early_ordinals
+            if (limit == SECOND_BUFFER_CUES or not fast_start or not result or tuple(pending) != early_ordinals
                     or any(len(seg.ordinals) < 120 for seg in result[1:])):
                 break
         seg = _segment_from_capture(saved, found, worker, len(result) + 1,
@@ -1123,7 +1138,7 @@ def aggregate_segments(root, saved, worker):
 
 
 def translate_segments(root, saved, worker, *, on_aggregate=None, fast_start=False,
-                       early_ordinals=()):
+                       early_ordinals=(), buffered=False, on_capture_next=None):
     """Run only the existing checkpointed worker on committed EN segments.
 
     This candidate helper is not an Owner lifecycle entry point. Caller
@@ -1133,7 +1148,7 @@ def translate_segments(root, saved, worker, *, on_aggregate=None, fast_start=Fal
     if on_aggregate is not None and not callable(on_aggregate):
         raise SmartSeekUnavailable("SMART_SEEK_AGGREGATE_CALLBACK_INVALID")
     plans = prepare_segments(root, saved, worker, fast_start=fast_start,
-                             early_ordinals=early_ordinals)
+                             early_ordinals=early_ordinals, buffered=buffered)
     for seg in plans:
         if worker.job_fingerprint(seg.handoff) != seg.job:
             raise SmartSeekUnavailable("SMART_SEEK_SEGMENT_JOB_CHANGED")
@@ -1145,13 +1160,16 @@ def translate_segments(root, saved, worker, *, on_aggregate=None, fast_start=Fal
             if on_aggregate is not None:
                 on_aggregate(aggregate_segments(root, saved, worker))
 
+        capture_next = ({"capture_next": lambda: on_capture_next(plans)}
+                        if on_capture_next is not None and seg == plans[-1] else {})
         worker.run_embedded_segment(seg.handoff, continuation=seg.number > 1,
-                                    on_revision=publish)
+                                    on_revision=publish, **capture_next)
     return aggregate_segments(root, saved, worker)
 
 
 def selected_capture(config, media, selected, *, private_root=None, prior=None,
-                     direct_ranges=False, multilingual=False, allow_pgs=False):
+                     direct_ranges=False, multilingual=False, allow_pgs=False,
+                     capture_limit=None):
     """Entry seam for Owner: caller already authenticated the selected film.
     No global state, no title enumeration, no /ffp or FFmpeg.
     """
@@ -1224,8 +1242,13 @@ def selected_capture(config, media, selected, *, private_root=None, prior=None,
         saved = capture_indexed_pgs(rd, private_root, prior=prior)
     else:
         try:
-            saved = capture(rd, prior=prior, max_new=STARTUP_CUES if startup else 120,
-                            multilingual=multilingual)
+            limit = STARTUP_CUES if startup else 120
+            if capture_limit is not None:
+                if not direct_ranges or type(capture_limit) is not int or not 1 <= capture_limit <= 120:
+                    raise SmartSeekUnavailable("SMART_SEEK_CAPTURE_LIMIT")
+                limit = min(limit, capture_limit)
+            saved = capture(rd, prior=prior, max_new=limit, multilingual=multilingual,
+                            buffered_continuation=(capture_limit is not None and not startup))
         except SmartSeekUnavailable as exc:
             if (not allow_pgs or not direct_ranges or not multilingual or prior is not None
                     or private_root is None or exc.code != "SMART_SEEK_EN_TEXT_TRACK_NOT_FOUND"):
