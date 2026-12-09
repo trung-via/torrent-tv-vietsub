@@ -250,9 +250,32 @@ def patch_capsule(text: str) -> str:
     text = once(text, "view.text = styledP4Text(text)", "view.text = text")
     return text
 
+# Exact menu inherited from pinned P4/P3 composition. Device-level revoke
+# remains available in the store for maintenance, not the playback menu.
+UNPAIR_MENU = """        val savedPc = P4PairingStore(applicationContext).load()
+        if (savedPc != null) {
+            savedPc.deviceSecret.fill(0)
+            add("Ngắt ghép đôi PC Vietsub AI (nâng cao)", "AD01.12") {
+                handler.removeCallbacks(p3ActivationTick)
+                p3ActivationAttempts = 0
+                p4ActivationGeneration++
+                p4ActivationInFlight = false
+                if (::session.isInitialized) {
+                    P3SelectedMediaPublisher.cancelViewer(
+                        applicationContext, session.request, index(), engine is VlcEngine)
+                }
+                P3SelectedMediaPublisher.setEnabled(applicationContext, false)
+                stopP4LanSession()
+                val revoked = P4PairingStore(applicationContext).revoke()
+                showMessage(if (revoked) "Đã hủy ghép đôi." else "Không thể hủy ghép đôi.", !revoked)
+            }
+        }
+"""
+
 def patch_activity(text: str) -> str:
     if "p4VoiceController:" in text:
         raise ValueError("P4_VOICE_ALREADY_APPLIED")
+    text = once(text, UNPAIR_MENU, "")
     text = patch_capsule(text)
     text = once(text, "    private var p4ActivationInFlight = false",
                 VOICE_FIELDS + "    private var p4ActivationInFlight = false")
