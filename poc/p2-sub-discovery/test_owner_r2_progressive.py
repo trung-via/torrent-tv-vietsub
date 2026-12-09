@@ -218,6 +218,130 @@ class R2RollingTests(unittest.TestCase):
     def test_manual_pgs_sparse_ordinals_signed_p4_and_voice_resume(self):
         self._exercise_embedded_aggregate(manual=True, language="ja", bitmap=True)
 
+    def test_ah04_ah05_manual_early_before_capture_and_signed_p4(self):
+        self._exercise_adaptive_handoff(flow3=False)
+
+    def test_ah04_ah05_f3_early_after_capture_and_signed_p4(self):
+        self._exercise_adaptive_handoff(flow3=True)
+
+    def _exercise_adaptive_handoff(self, *, flow3):
+        from time import monotonic
+        from types import SimpleNamespace
+        from unittest.mock import Mock, patch
+        from owner_embedded_smart_seek import (
+            EmbeddedIndex, EmbeddedCapture, save_capture, read_segments,
+            translate_segments, adaptive_membership,
+        )
+        from owner_selected_file_resolver import TorrServerSelectedFile
+        from owner_torrserver_readonly import OwnerLocalTorrServer
+        from p3_owner_state_wiring import OwnerP3StatusComposition
+        from p3_owner_state_wiring_r2 import compose_owner_redmi_status
+        from p3_redmi_current_state import SignedRedmiStateCache, sign_synthetic_state
+        from p3_owner_current_redmi import OwnerCurrentRedmiReader
+        from automatic_vietsub_flow import AutomaticVietsubFlow, AutoPermissions
+        from voiceover_audio_lane import VoiceoverAudioLane
+        mode = "f3" if flow3 else "embedded"
+        choice = "F3_REQUESTED" if flow3 else "EMBEDDED_REQUESTED"
+        self.current = replace(self.current, source_mode=mode)
+        selected = TorrServerSelectedFile(MEDIA.file_index, MEDIA.filename, 10000)
+        index = EmbeddedIndex(FP, 10000, 7, 1000000, 0, 10000,
+            "c"*64, tuple((i*2000, i*10, 0) for i in range(350)))
+        def snap(n, omit=()):
+            return EmbeddedCapture(index, tuple((i, i*2000, i*2000+1000, "Line %03d" % i)
+                for i in range(n) if i not in omit), "SMART_SEEK_PARTIAL", n-len(omit))
+        acquirer = Mock(side_effect=AssertionError("no acquisition"))
+        acquirer.native_v13 = True
+        flow = AutomaticVietsubFlow(worker=self.worker, cache_root=self.cache,
+            permissions=AutoPermissions(True, True), dual_mode=True,
+            source_acquirer=acquirer)
+        def read_selected(*_):
+            return selected
+        read_selected.config = OwnerLocalTorrServer(MEDIA.server_profile_id, 8090)
+        read_selected.profile_id = MEDIA.server_profile_id
+        cache = SignedRedmiStateCache(KEY)
+        reader = object.__new__(OwnerCurrentRedmiReader)
+        reader._cache, reader._ts = cache, read_selected
+        reader.read_v3 = lambda: self.current
+        base = OwnerP3StatusComposition(handler=None, cache=cache, current=reader,
+            signal=None, owner_root=self.root, private_media_root=self.root,
+            locate_owner_pinned_files=lambda *_: None, p4_gateway=None, ingress=None)
+        voice_consumer = Mock()
+        with patch("p3_owner_state_wiring_r2._compose_r0", return_value=base), \
+                patch("p3_owner_state_wiring_r2.make_p3_p4_handler_r0"):
+            wiring = compose_owner_redmi_status(paired_device_secret=KEY,
+                enable_verified_vietsub_ready=True, voiceover_lane=Mock(spec=VoiceoverAudioLane),
+                voiceover_consumer=voice_consumer)
+        processor = wiring.trusted_v3_factory(flow)
+        start = snap(128)
+        save_capture(self.cache, start)
+        # Establish real immutable startup + full continuation via fake provider.
+        translate_segments(self.cache, start, self.worker, fast_start=True)
+        original = read_segments(self.cache, start, self.worker)
+        self.assertEqual([len(p.ordinals) for p in original], [8, 120])
+        self.assertEqual(self.worker.last_provider_window[0], original[-1].job)
+        # Synthetic duration inputs to exercise the decision, not benchmark data.
+        now = monotonic()
+        self.worker.last_provider_window = (original[-1].job, 120, 960, 45000, now)
+        flow._adaptive_capture = (FP, index.sha256, 120, 200000, now)
+        # Exact production signed cache/reader, not a mocked decision result.
+        def packet(seq, pos, *, session=SESSION, kind=choice, playing=True, buffering=False):
+            sent = 1234567890000 + seq*3000
+            return sign_synthetic_state(KEY, boot_id="a"*32, sequence=seq,
+                kind="PLAY_REQUEST_ACCEPTED", tv_session_id=session,
+                torrent_hash=MEDIA.torrent_hash, file_index=MEDIA.file_index,
+                active=True, subtitle_choice=kind, sent_at_ms=sent,
+                nonce=f"{seq:032x}", media_key=MEDIA_KEY,
+                playback=(pos, playing, buffering, 0)), sent
+        def receive(seq, pos, **kwargs):
+            raw, sent = packet(seq, pos, **kwargs)
+            cache.receive(raw, now_ms=sent, monotonic_s=now-3+(seq-1)*3)
+        receive(1, 247000)
+        self.assertIsNone(reader.read_adaptive_playback(self.current, mode))
+        receive(2, 250000)
+        hint = lambda: reader.read_adaptive_playback(self.current, mode)
+        self.assertIsNotNone(hint())
+        self.assertIsNone(reader.read_adaptive_playback(replace(self.current, tv_session_id="d"*32), mode))
+        self.assertIsNone(reader.read_adaptive_playback(self.current, "embedded" if flow3 else "f3"))
+        ready = snap(222)
+        if not flow3:
+            save_capture(self.cache, ready)
+        coords = {"server_id": MEDIA.server_profile_id, "torrent_hash": MEDIA.torrent_hash,
+                  "file_index": MEDIA.file_index, "source_mode": mode}
+        def capture_step(*args, **kwargs):
+            if not flow3:
+                self.fail("already durable early batch must precede capture")
+            save_capture(self.cache, ready)
+            return ready
+        with patch.object(flow.torrent_embedded_en, "extract_warm", side_effect=capture_step) as extract, \
+                patch.object(flow.torrent_embedded_en, "inspect_english", side_effect=AssertionError("no re-probe")), \
+                patch("automatic_vietsub_flow.monotonic", side_effect=[now, now+200, now, now, now] if flow3 else [now, now]):
+            # F3 post-capture needs coherent synthetic elapsed time; only the
+            # decision's local real clock checks age of evidence.
+            outcome = processor.selected_media(MEDIA.filename, source_fingerprint=FP,
+                tv_session_id=SESSION, embedded_resume_only=True, authorized_selection=coords)
+        self.assertEqual(extract.call_count, 1 if flow3 else 0)
+        self.assertEqual(outcome.translated_cues, 222)
+        self.assertEqual([len(c) for c in self.provider.calls], [8,120,94])
+        plans = read_segments(self.cache, ready, self.worker)
+        self.assertEqual(plans[:2], original)
+        self.assertEqual(plans[-1].ordinals, tuple(range(128,222)))
+        p4 = wiring.p4_gateway
+        nonce = "1"*32
+        activation = p4.activate(dict(schema="TTV-P4-ACTIVATE-V1", media_key=MEDIA_KEY,
+            nonce=nonce, auth=activation_request_mac(KEY, MEDIA_KEY, nonce)))
+        self.assertEqual(decode_latest_test_only(p4.feed_for(activation["session_id"]))["translated_count"], 222)
+        self.assertTrue(p4.validate_voice_for(activation["session_id"], at_ms=256000))
+        self.assertEqual(len(self.provider.calls), 3)
+        # Early membership is immutable; no second early split of a short tail.
+        later = snap(240)
+        save_capture(self.cache, later)
+        self.assertEqual(adaptive_membership(self.cache, later, self.worker, hint,
+            flow._adaptive_capture), ())
+        self.assertEqual(translate_segments(self.cache, later, self.worker, fast_start=True).ordinals,
+                         tuple(range(222)))
+        self.assertEqual(len(self.provider.calls), 3)
+        acquirer.assert_not_called()
+
     def _exercise_embedded_aggregate(self, *, manual, flow3=False, language="en", bitmap=False):
         from owner_embedded_smart_seek import (
             EmbeddedIndex, EmbeddedCapture, save_capture, load_capture,
