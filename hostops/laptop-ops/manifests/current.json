@@ -1,9 +1,9 @@
 {
   "schema": "TTV-LAPTOP-HOSTOPS-OPERATION-V1",
-  "operation": "owner-conan-timing-readonly",
+  "operation": "owner-avd15-preflight",
   "category": "diagnostics",
   "risk": "ROUTINE",
-  "script_path": "hostops/laptop-ops/operations/owner-multisub-live-rca.ps1",
-  "script_sha256": "a4058d3c900f7f2a11fefcf02850a88908c0d9a630a03d4239b7ba97afb67d5b",
+  "script_path": "hostops/laptop-ops/operations/owner-avd15-preflight.ps1",
+  "script_sha256": "525f39c327f371d0a008ea7c795c26f5d28e0f0dca49a674483af5d2f10123e9",
   "arguments": []
 }

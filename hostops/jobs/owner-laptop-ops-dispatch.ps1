@@ -1355,6 +1355,19 @@ for ($i=0; $i -lt $waitSeconds; $i++) {
             Write-Output ('G1_POSTINSTALL_'+$key.ToUpperInvariant()+'='+$value)
         }
     }
+    if ($receipt.operation -ceq 'owner-avd15-preflight') {
+        $f=Join-Path $outbox ('avd15-preflight-'+$nonce+'.json')
+        $v=Get-Content -LiteralPath $f -Raw|ConvertFrom-Json
+        if($v.schema -cne 'TTV-AVD15-PREFLIGHT-V1' -or $v.nonce -cne $nonce){throw 'AVD15_READ_RECEIPT_INVALID'}
+        foreach($key in @('health','native','parallel','pid_log')){
+            $value=[string]$v.data.$key
+            if($value -cnotmatch '^[A-Z0-9_]{1,100}$'){throw 'AVD15_READ_VALUE_INVALID'}
+            Write-Output ('AVD15_'+$key.ToUpperInvariant()+'='+$value)
+        }
+        foreach($key in @('baseline','target','drift','pending','active','inflight')){
+            Write-Output ('AVD15_'+$key.ToUpperInvariant()+'='+[long]$v.data.$key)
+        }
+    }
     if ($receipt.operation -ceq 'owner-conan-timing-readonly') {
         $f=Join-Path $outbox ('multisub-live-rca-'+$nonce+'.json')
         $v=Get-Content -LiteralPath $f -Raw|ConvertFrom-Json
