@@ -1046,7 +1046,7 @@ def prepare_segments(root, saved, worker, *, fast_start=False, early_ordinals=()
             # Only the exact newly eligible continuation can be frozen early.
             # Never split/rewrite a pre-existing segment or allow a stale hint
             # to change membership after another capture.
-            if (not result or tuple(pending) != early_ordinals
+            if (not fast_start or not result or tuple(pending) != early_ordinals
                     or (result[-1].number > 1 and len(result[-1].ordinals) != 120)):
                 break
         seg = _segment_from_capture(saved, found, worker, len(result) + 1,
