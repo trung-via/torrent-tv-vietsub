@@ -69,7 +69,7 @@ class R2OwnerP3StatusComposition(OwnerP3StatusComposition):
             locate_owner_pinned_files=self.locate_owner_pinned_files,
             on_vietsub_ready=registry.register,
             on_embedded_aggregate=embedded_consumer,
-            read_adaptive_playback=self.current.read_adaptive_playback if embedded_consumer else None)
+            read_adaptive_playback=getattr(self.current, "read_adaptive_playback", None) if embedded_consumer else None)
 
 
 def compose_owner_redmi_status(**kwargs) -> R2OwnerP3StatusComposition:
