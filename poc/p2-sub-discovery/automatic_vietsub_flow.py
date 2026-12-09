@@ -301,7 +301,7 @@ class AutomaticVietsubFlow:
         from owner_embedded_smart_seek import (
             SmartSeekUnavailable, translate_segments, is_range_transient,
             adaptive_membership, aggregate_segments, read_segments, next_segment_limit,
-            SECOND_BUFFER_CUES,
+            SECOND_BUFFER_CUES, THIRD_BUFFER_CUES,
         )
         from automatic_lean120_worker import Lean120PreflightUnavailable
         catalog = DualSubtitleCatalog(self.cache_root, native=True)
@@ -334,7 +334,7 @@ class AutomaticVietsubFlow:
                       or saved.index_complete or sum(len(p.ordinals) for p in plans) > prior_vi))
 
         def adaptive(snapshot, limit):
-            if text_buffer(snapshot) and limit == SECOND_BUFFER_CUES:
+            if text_buffer(snapshot) and limit in (SECOND_BUFFER_CUES, THIRD_BUFFER_CUES):
                 return ()
             return adaptive_membership(self.cache_root, snapshot, self.worker,
                                        adaptive_playback, self._adaptive_capture)

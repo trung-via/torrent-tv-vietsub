@@ -276,11 +276,11 @@ class R2RollingTests(unittest.TestCase):
                 voiceover_consumer=voice_consumer)
         processor = wiring.trusted_v3_factory(flow)
         initial_count = 128 if flow3 else 8
-        continuation = 94 if flow3 else 60
+        continuation = 94 if flow3 else 30
         total_ready = initial_count + continuation
         start = snap(initial_count)
         save_capture(self.cache, start)
-        # Manual checks fixed 8 -> 60; F3 keeps legacy adaptive 94. F3 retains
+        # Manual checks fixed 8 -> 30; F3 keeps legacy adaptive 94. F3 retains
         # the prior full-batch fixture to cover the post-capture path.
         translate_segments(self.cache, start, self.worker, fast_start=True)
         original = read_segments(self.cache, start, self.worker)
@@ -439,13 +439,13 @@ class R2RollingTests(unittest.TestCase):
                 def capture_next(*args, **kwargs):
                     if case in ("continuous", "bounded", "stop_during_second"):
                         step = len(counts)
-                        self.assertEqual(kwargs["capture_limit"], 60-20*step if case in ("continuous","stop_during_second") else 60-5*step)
+                        self.assertEqual(kwargs["capture_limit"], 30-10*step if case in ("continuous","stop_during_second") else 30-5*step)
                         self.assertEqual("stop_capture" in kwargs, step > 0)
                         if step:
                             self.assertFalse(kwargs["stop_capture"]())
                         counts.append(step)
                         entered.set()
-                        saved = snap(8+(20 if case in ("continuous","stop_during_second") else 5)*(step+1))
+                        saved = snap(8+(10 if case in ("continuous","stop_during_second") else 5)*(step+1))
                         save_capture(cache,saved)
                         if step==2 or (step==1 and case=="stop_during_second"):
                             captured.set()
@@ -453,7 +453,7 @@ class R2RollingTests(unittest.TestCase):
                             self.assertTrue(published.wait(5), "VI must commit before second capture drains")
                             self.assertTrue(kwargs["stop_capture"]())
                         return saved
-                    self.assertEqual(kwargs["capture_limit"],60)
+                    self.assertEqual(kwargs["capture_limit"],30)
                     self.assertTrue(kwargs["direct_ranges"])
                     entered.set()
                     try:
@@ -463,7 +463,7 @@ class R2RollingTests(unittest.TestCase):
                             raise SmartSeekUnavailable("SMART_SEEK_RANGE_TIMEOUT")
                         if case == "capture_fatal":
                             raise SmartSeekUnavailable("SMART_SEEK_CHECKPOINT_IDENTITY")
-                        saved = snap(68)
+                        saved = snap(38)
                         save_capture(cache,saved)
                         return saved
                     finally:
@@ -481,7 +481,7 @@ class R2RollingTests(unittest.TestCase):
                         with self.assertRaisesRegex(ValueError,"AGY_PROCESS_FAILED_RESULT_UNKNOWN"):
                             step()
                         latest = load_capture(cache,FP,10000)
-                        self.assertEqual(len(latest.cues),68)
+                        self.assertEqual(len(latest.cues),38)
                         plan = read_segments(cache,latest,worker)[0]
                         folder = worker.state_root/plan.job
                         marker = folder/"batch-0001.inflight"
@@ -502,7 +502,7 @@ class R2RollingTests(unittest.TestCase):
                         self.assertEqual(result.translated_cues,8)
                         self.assertEqual(result.embedded_new_vi,8)
                         self.assertEqual(result.embedded_new_en,
-                            60 if case in ("provider_first","capture_first","continuous") else 15 if case=="bounded" else 40 if case=="stop_during_second" else 0)
+                            30 if case in ("provider_first","capture_first","continuous") else 15 if case=="bounded" else 20 if case=="stop_during_second" else 0)
                         if case == "capture_transient":
                             self.assertEqual(result.embedded_reason,"SMART_SEEK_RANGE_TIMEOUT")
                     latest = load_capture(cache,FP,10000)
@@ -516,8 +516,8 @@ class R2RollingTests(unittest.TestCase):
                     self.assertTrue(published.is_set())
                     self.assertEqual(len(fake.calls),1)
                     self.assertEqual(extract.call_count,0 if case == "serial" else 3 if case in ("continuous","bounded") else 2 if case=="stop_during_second" else 1)
-                    self.assertEqual(len(latest.cues),68 if case in
-                        ("provider_first","capture_first","continuous") else 23 if case=="bounded" else 48 if case=="stop_during_second" else 8)
+                    self.assertEqual(len(latest.cues),38 if case in
+                        ("provider_first","capture_first","continuous") else 23 if case=="bounded" else 28 if case=="stop_during_second" else 8)
 
     def _exercise_embedded_aggregate(self, *, manual, flow3=False, language="en", bitmap=False):
         from owner_embedded_smart_seek import (
@@ -606,7 +606,7 @@ class R2RollingTests(unittest.TestCase):
                 elif bitmap:
                     self.assertIsNone(capture_limit)
                 else:
-                    self.assertEqual(capture_limit, 48)
+                    self.assertEqual(capture_limit, 18)
                 self.assertEqual(media.filename, MEDIA.filename)
                 self.assertEqual(selected.id, MEDIA.file_index)
                 self.assertEqual(private_root, self.cache)

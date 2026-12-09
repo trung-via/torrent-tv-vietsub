@@ -901,9 +901,9 @@ class EmbeddedSmartSeekTests(unittest.TestCase):
                     self.assertEqual(len(fake.calls),count_before)
                     records.append(([len(c) for c in fake.calls], [p.ordinals for p in plans]))
             self.assertEqual(records[0],records[1])
-            self.assertEqual(len(records[1][0]),6 if n==503 else 11)
+            self.assertEqual(records[1][0], [8,30,70]+([120]*3+[35] if n==503 else [120]*8+[5]))
 
-    def test_avd15_fixed_buffer_and_existing_pool_overlap(self):
+    def test_avd16_fixed_buffer_and_existing_pool_overlap(self):
         from owner_embedded_smart_seek import (
             EmbeddedIndex, read_segments, translate_segments, next_segment_limit,
         )
@@ -911,7 +911,7 @@ class EmbeddedSmartSeekTests(unittest.TestCase):
         from test_automatic_lean120_worker import FakeAntigravity, PROFILE
         from threading import Event
         index = EmbeddedIndex("b"*64,10000,7,1000000,0,10000,"c"*64,
-                              tuple((i*2000,i*10,0) for i in range(188)))
+                              tuple((i*2000,i*10,0) for i in range(228)))
         def snap(n):
             return EmbeddedCapture(index,tuple((i,i*2000,i*2000+1000,"Line %d"%i)
                 for i in range(n)),"SMART_SEEK_PARTIAL",n)
@@ -924,11 +924,11 @@ class EmbeddedSmartSeekTests(unittest.TestCase):
             save_capture(root,first)
             entered, published = Event(), Event()
             def capture_next(plans):
-                self.assertEqual(next_segment_limit(plans,fast_start=True,buffered=True),60)
+                self.assertEqual(next_segment_limit(plans,fast_start=True,buffered=True),30)
                 entered.set()
                 if not published.wait(5):
                     raise AssertionError("VI must publish before capture drains")
-                save_capture(root,snap(68))
+                save_capture(root,snap(38))
             def publish(aggregate):
                 self.assertTrue(entered.wait(5))
                 self.assertEqual(aggregate.ordinals,tuple(range(8)))
@@ -937,18 +937,54 @@ class EmbeddedSmartSeekTests(unittest.TestCase):
                 buffered=True,on_aggregate=publish,on_capture_next=capture_next)
             self.assertEqual(len(first_vi.ordinals),8)
             ready = load_capture(root,"b"*64,10000)
-            self.assertEqual(len(ready.cues),68)
+            self.assertEqual(len(ready.cues),38)
             self.assertEqual([len(p.ordinals) for p in read_segments(root,ready,worker)],[8])
             second_vi = translate_segments(root,ready,worker,fast_start=True,buffered=True)
-            self.assertEqual(len(second_vi.ordinals),68)
-            self.assertEqual([len(p.ordinals) for p in read_segments(root,ready,worker)],[8,60])
-            final = snap(188)
+            self.assertEqual(len(second_vi.ordinals),38)
+            self.assertEqual([len(p.ordinals) for p in read_segments(root,ready,worker)],[8,30])
+            self.assertEqual(next_segment_limit(read_segments(root,ready,worker),
+                fast_start=True,buffered=True),70)
+            third = snap(108)
+            save_capture(root,third)
+            self.assertEqual(len(translate_segments(root,third,worker,fast_start=True,buffered=True).ordinals),108)
+            final = snap(228)
             save_capture(root,final)
             self.assertTrue(translate_segments(root,final,worker,fast_start=True,buffered=True).index_complete)
-            self.assertEqual([len(c) for c in provider.calls],[8,60,120])
+            self.assertEqual([len(c) for c in provider.calls],[8,30,70,120])
             translate_segments(root,final,worker,fast_start=True,buffered=True,
                 on_capture_next=lambda _: self.fail("no capture on replay"))
-            self.assertEqual(len(provider.calls),3)
+            self.assertEqual(len(provider.calls),4)
+
+    def test_avd16_new_schedule_preserves_legacy_60_segment_and_tail(self):
+        from unittest.mock import patch
+        from owner_embedded_smart_seek import EmbeddedIndex,read_segments,translate_segments,next_segment_limit
+        from automatic_lean120_worker import AutomaticLean120Worker
+        from test_automatic_lean120_worker import FakeAntigravity,PROFILE
+        index=EmbeddedIndex("b"*64,10000,7,1000000,0,10000,"c"*64,
+                            tuple((i*2000,i*10,0) for i in range(188)))
+        def snap(n):
+            return EmbeddedCapture(index,tuple((i,i*2000,i*2000+1000,"Line %d"%i)
+                for i in range(n)),"SMART_SEEK_PARTIAL",n)
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp)
+            fake=FakeAntigravity()
+            worker=AutomaticLean120Worker(state_root=root/"p2",profile=PROFILE,
+                glossary={},runner=fake,first_window_cues=20)
+            old=snap(68)
+            save_capture(root,old)
+            with patch("owner_embedded_smart_seek.SECOND_BUFFER_CUES",60):
+                translate_segments(root,old,worker,fast_start=True,buffered=True)
+            plans=read_segments(root,old,worker)
+            self.assertEqual([len(p.ordinals) for p in plans],[8,60])
+            self.assertEqual(next_segment_limit(plans,fast_start=True,buffered=True),120)
+            frozen={p:p.read_bytes() for p in root.rglob("segment-*.json")}
+            frozen.update({p:p.read_bytes() for p in root.rglob("batch-*.json")})
+            final=snap(188)
+            save_capture(root,final)
+            result=translate_segments(root,final,worker,fast_start=True,buffered=True)
+            self.assertTrue(result.index_complete)
+            self.assertEqual([len(c) for c in fake.calls],[8,60,120])
+            self.assertEqual({p:p.read_bytes() for p in frozen},frozen)
 
     def test_pgs_blank_lines_repair_handoff_without_rewriting_capture_or_jobs(self):
         from owner_embedded_smart_seek import (
