@@ -195,3 +195,218 @@ def recognize_sup_prefix(raw, *, language, private_root, max_cues=MAX_CUES,
                 fail("CUE_DURATION")
             cues.append(BitmapCue(a,b,text.strip()))
         return tuple(cues)
+
+
+# Indexed acquisition experiment: retain raw packet ordinals separately from
+# actual visible cues. In particular, clear packets never become text cues.
+MAX_PACKET = 262144
+MAX_INDEXED_PACKETS = 64
+
+
+@dataclass(frozen=True)
+class IndexedPGSTrack:
+    index: object
+    compression: str
+
+
+@dataclass(frozen=True)
+class IndexedPGSCue:
+    ordinal: int
+    cue: BitmapCue
+
+
+def pgs_track_compression(fields):
+    """Only unencoded or single, frame-scoped zlib compression in R2."""
+    import owner_embedded_smart_seek as s
+    if 0x6D80 not in fields:
+        return "none"
+    encodings = [s.fields(v) for k, v, _ in s.children(fields[0x6D80]) if k == 0x6240]
+    if len(encodings) != 1:
+        fail("ENCODING_UNSUPPORTED")
+    e = encodings[0]
+    if (s.number(e.get(0x5031, b"\0")) != 0
+            or s.number(e.get(0x5032, b"\1")) != 1
+            or s.number(e.get(0x5033, b"\0")) != 0
+            or 0x5034 not in e or 0x5035 in e):
+        fail("ENCODING_UNSUPPORTED")
+    comp = s.fields(e[0x5034])
+    if s.number(comp.get(0x4254, b"\0")) != 0 or comp.get(0x4255, b""):
+        fail("ENCODING_UNSUPPORTED")
+    return "zlib"
+
+
+def read_indexed_pgs(reader):
+    """Use the existing bounded Matroska index reader, no global override."""
+    import owner_embedded_smart_seek as s
+    selected = []
+
+    def choose(raw, **_):
+        choices = []
+        seen = set()
+        for ident, body, _ in s.children(raw):
+            if ident != 0xAE:
+                continue
+            f = s.fields(body)
+            n = s.number(f.get(0xD7, b"\0"))
+            if not n or n in seen:
+                fail("TRACK_IDENTITY")
+            seen.add(n)
+            if (s.number(f.get(0x83, b"\0")) == 17
+                    and f.get(0x86) == b"S_HDMV/PGS"
+                    and s.number(f.get(0xB9, b"\1")) == 1
+                    and s.number(f.get(0x55AA, b"\0")) == 0
+                    and s._source_language(f.get(0x22B59D, f.get(0x22B59C, b"und"))) == "ja"):
+                choices.append((n, f))
+        # R2 deliberately scopes to the observed Japanese source. Native
+        # language selection and other bitmap codecs remain unchanged.
+        if len(choices) != 1:
+            fail("TRACK_UNVERIFIED")
+        n, f = choices[0]
+        selected.append(pgs_track_compression(f))
+        return n, "ja"
+
+    idx = s.read_index(reader, multilingual=True, track_selector=choose)
+    return IndexedPGSTrack(idx, selected[0])
+
+
+def unpack_display(body, compression):
+    """Decode one full PGS display packet, bounded after zlib expansion."""
+    if not isinstance(body, bytes) or not 0 < len(body) <= MAX_PACKET:
+        fail("PACKET_SIZE")
+    if compression == "zlib":
+        import zlib
+        try:
+            decoder = zlib.decompressobj()
+            body = decoder.decompress(body, MAX_PACKET + 1)
+        except zlib.error:
+            fail("ZLIB_INVALID")
+        if (not decoder.eof or decoder.unconsumed_tail or decoder.unused_data
+                or not 0 < len(body) <= MAX_PACKET):
+            fail("ZLIB_INVALID")
+    elif compression != "none":
+        fail("ENCODING_UNSUPPORTED")
+    pos = 0
+    rows = []
+    while pos < len(body):
+        if pos + 3 > len(body):
+            fail("PACKET_TRUNCATED")
+        kind = body[pos]
+        n = int.from_bytes(body[pos+1:pos+3], "big")
+        end = pos+3+n
+        if end > len(body) or kind not in (0x14, 0x15, 0x16, 0x17, 0x80):
+            fail("PACKET_SEGMENT_INVALID")
+        rows.append((kind, body[pos+3:end]))
+        pos = end
+    if (not rows or rows[0][0] != 0x16 or len(rows[0][1]) < 11
+            or rows[-1] != (0x80, b"")
+            or any(k in (0x16, 0x80) for k,_ in rows[1:-1])):
+        fail("DISPLAY_PACKET_INCOMPLETE")
+    pcs = rows[0][1]
+    if (not 0 < int.from_bytes(pcs[:2], "big") <= MAX_WIDTH
+            or not 0 < int.from_bytes(pcs[2:4], "big") <= MAX_HEIGHT):
+        fail("CANVAS_LIMIT")
+    return tuple(rows), pcs[7] == 0x80, bool(pcs[10])
+
+
+def read_indexed_display(reader, track, ordinal, clusters):
+    """Read exact indexed SimpleBlock; explicit BlockDuration is not guessed."""
+    import owner_embedded_smart_seek as s
+    idx = track.index
+    if (type(ordinal) is not int or not 0 <= ordinal < len(idx.points)
+            or idx.file_size != reader.size
+            or idx.source_fingerprint != reader.source_fingerprint):
+        fail("INDEX_IDENTITY")
+    ct, co, rel = idx.points[ordinal]
+    if co not in clusters:
+        eid, q, n = reader.header(idx.segment+co)
+        if eid != 0x1F43B675:
+            fail("CLUSTER_INVALID")
+        end = s._end(q,n,idx.segment_end)
+        pos = q
+        stamp = None
+        for _ in range(16):
+            if pos >= end:
+                break
+            eid,bq,bn = reader.header(pos)
+            pos = s._end(bq,bn,end)
+            if eid == 0xE7:
+                stamp = s.number(reader.payload(bq,bn,8))
+                break
+        if stamp is None:
+            fail("CLUSTER_TIME_MISSING")
+        clusters[co] = q,end,stamp
+    q,end,stamp = clusters[co]
+    if not q <= q+rel < end:
+        fail("RELATIVE_INVALID")
+    eid,bq,bn = reader.header(q+rel)
+    if eid != 0xA3:
+        fail("BLOCK_TYPE_UNSUPPORTED")
+    s._end(bq,bn,end)
+    block = reader.payload(bq,bn,MAX_PACKET)
+    number,width = s.vint(block,0,size=True)
+    if len(block) < width+3 or number != idx.track or block[width+2] & 6:
+        fail("BLOCK_INVALID")
+    delta = int.from_bytes(block[width:width+2],"big",signed=True)
+    if stamp+delta != ct:
+        fail("TIMESTAMP_MISMATCH")
+    # SUP's unsigned 32-bit 90k clock cannot represent a wrap safely here.
+    pts = (ct*idx.scale*90 + 500000)//1000000
+    if not 0 <= pts <= 0xffffffff:
+        fail("PTS_LIMIT")
+    rows,epoch,visible = unpack_display(block[width+3:],track.compression)
+    return pts,rows,epoch,visible
+
+
+def indexed_sup_prefix(reader, track, *, start_ordinal=0, max_packets=MAX_INDEXED_PACKETS,
+                       max_cues=MAX_CUES):
+    """Decode from an exact epoch, close only visible intervals, map to ordinals.
+
+    This experiment does not persist an artificial whole-film cue index.
+    Clear-only ordinals and still-open tail remain separate from text coverage.
+    """
+    import struct
+    if (type(start_ordinal) is not int or not 0 <= start_ordinal < len(track.index.points)
+            or type(max_packets) is not int or not 2 <= max_packets <= MAX_INDEXED_PACKETS
+            or type(max_cues) is not int or not 1 <= max_cues <= MAX_CUES):
+        fail("INDEXED_LIMIT")
+    raw = bytearray()
+    starts = {}
+    active = None
+    count = 0
+    last = -1
+    clusters = {}
+    for ordinal in range(start_ordinal,min(len(track.index.points),start_ordinal+max_packets)):
+        pts,rows,epoch,visible = read_indexed_display(reader,track,ordinal,clusters)
+        if ordinal == start_ordinal and not epoch:
+            fail("EPOCH_REQUIRED")
+        if pts <= last:
+            fail("INDEXED_PTS_ORDER")
+        last = pts
+        for kind,body in rows:
+            raw.extend(b"PG"+struct.pack(">IIBH",pts,pts,kind,len(body))+body)
+            if len(raw)>MAX_SUP:
+                fail("SUP_SIZE")
+        if active is not None:
+            count += 1
+        active = pts if visible else None
+        if visible:
+            starts[pts] = ordinal
+        if count == max_cues:
+            break
+    prefix,spans = closed_prefix(bytes(raw),max_cues=max_cues)
+    return prefix, tuple(starts[a] for a,_ in spans), spans
+
+
+def recognize_indexed_prefix(reader, track, *, private_root, start_ordinal=0,
+                             max_packets=MAX_INDEXED_PACKETS, max_cues=MAX_CUES,
+                             ffmpeg="ffmpeg", ocr=tesseract_text):
+    raw, ordinals, spans = indexed_sup_prefix(reader,track,start_ordinal=start_ordinal,
+                    max_packets=max_packets,max_cues=max_cues)
+    cues = recognize_sup_prefix(raw,language="jpn",private_root=private_root,
+                                max_cues=max_cues,ffmpeg=ffmpeg,ocr=ocr)
+    if len(cues) != len(ordinals):
+        fail("INDEXED_CUE_COUNT")
+    for cue,(a,b) in zip(cues,spans):
+        if (cue.start_ms,cue.end_ms) != ((a+45)//90,(b+45)//90):
+            fail("INDEXED_CUE_TIMING")
+    return tuple(IndexedPGSCue(o,cue) for o,cue in zip(ordinals,cues))

@@ -420,7 +420,7 @@ def _select_track(raw, *, multilingual=False):
     return fallback[0][1], fallback[0][2]
 
 
-def read_index(reader, *, multilingual=False):
+def read_index(reader, *, multilingual=False, track_selector=None):
     eid, q, n = reader.header(0)
     if eid != 0x1A45DFA3:
         raise SmartSeekUnavailable("SMART_SEEK_NOT_MATROSKA")
@@ -469,7 +469,8 @@ def read_index(reader, *, multilingual=False):
     scale = number(fields(bodies[wanted[0]]).get(0x2AD7B1, b"\x0f\x42\x40"))
     if not 0 < scale <= 1000000000:
         raise SmartSeekUnavailable("SMART_SEEK_TIMESTAMP_SCALE_INVALID")
-    track, language = _select_track(bodies[wanted[1]], multilingual=multilingual)
+    select = _select_track if track_selector is None else track_selector
+    track, language = select(bodies[wanted[1]], multilingual=multilingual)
     raw = bodies[wanted[2]]
     points = []
     for ident, point, _ in children(raw):

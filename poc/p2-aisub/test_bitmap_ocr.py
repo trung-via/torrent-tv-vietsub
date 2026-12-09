@@ -1,5 +1,8 @@
 """Offline PGS acquisition tests, generated graphics only."""
 import struct
+import zlib
+from types import SimpleNamespace
+from unittest.mock import patch
 import shutil
 from pathlib import Path
 import sys
@@ -9,7 +12,8 @@ import unittest
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "p2-sub-discovery"))
 from owner_bitmap_ocr import (
     BitmapOCRUnavailable, BitmapCue, closed_prefix, read_gray_crop,
-    recognize_sup_prefix, tesseract_text,
+    recognize_sup_prefix, tesseract_text, unpack_display, indexed_sup_prefix,
+    IndexedPGSTrack, pgs_track_compression,
 )
 
 
@@ -95,6 +99,54 @@ class BitmapOCRTests(unittest.TestCase):
             with self.assertRaisesRegex(BitmapOCRUnavailable,"TEXT_EMPTY_OR_INVALID"):
                 recognize_sup_prefix(fixture(),language="jpn",private_root=Path(tmp).resolve(),
                                      ocr=lambda *_:"")
+
+
+    def test_zlib_and_clear_packets(self):
+        def body(raw):
+            result=b""
+            pos=0
+            while pos<len(raw):
+                n=int.from_bytes(raw[pos+11:pos+13],"big")
+                result+=raw[pos+10:pos+13+n]
+                pos+=13+n
+            return result
+        visible=body(display(1000,1))
+        clear=body(display(3000,2,visible=False))
+        self.assertEqual(unpack_display(zlib.compress(visible),"zlib"),
+                         unpack_display(visible,"none"))
+        self.assertEqual(unpack_display(clear,"none")[2:],(True,False))
+        for raw in (b"broken",zlib.compress(visible)+b"tail",
+                    zlib.compress(b"x"*262145)):
+            with self.assertRaisesRegex(BitmapOCRUnavailable,"ZLIB_INVALID"):
+                unpack_display(raw,"zlib")
+        with self.assertRaisesRegex(BitmapOCRUnavailable,"PACKET_TRUNCATED"):
+            unpack_display(visible[:-1],"none")
+
+    def test_indexed_visible_ordinals_exclude_clear_and_open_tail(self):
+        rows=[]
+        for ms,oid,visible in ((1000,1,True),(3000,2,False),(4000,3,True),
+                               (6000,4,False),(7000,5,True)):
+            sup=display(ms,oid,visible=visible)
+            raw=b""
+            pos=0
+            while pos<len(sup):
+                n=int.from_bytes(sup[pos+11:pos+13],"big")
+                raw+=sup[pos+10:pos+13+n]
+                pos+=13+n
+            r,epoch,shown=unpack_display(zlib.compress(raw),"zlib")
+            rows.append((ms*90,r,epoch,shown))
+        track=IndexedPGSTrack(SimpleNamespace(points=tuple(range(5))),"zlib")
+        with patch("owner_bitmap_ocr.read_indexed_display",side_effect=lambda r,t,o,c: rows[o]):
+            raw,ordinals,spans=indexed_sup_prefix(object(),track,max_packets=5)
+            self.assertEqual(ordinals,(0,2))
+            self.assertEqual(spans,((90000,270000),(360000,540000)))
+            raw2,ordinals2,spans2=indexed_sup_prefix(object(),track,start_ordinal=2,max_packets=3)
+            self.assertEqual(ordinals2,(2,))
+            self.assertEqual(spans2,(spans[1],))
+        rows[2]=(rows[2][0],rows[2][1],False,True)
+        with patch("owner_bitmap_ocr.read_indexed_display",side_effect=lambda r,t,o,c: rows[o]):
+            with self.assertRaisesRegex(BitmapOCRUnavailable,"EPOCH_REQUIRED"):
+                indexed_sup_prefix(object(),track,start_ordinal=2,max_packets=3)
 
 
 if __name__ == "__main__":
