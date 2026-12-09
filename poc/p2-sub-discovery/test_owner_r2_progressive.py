@@ -392,6 +392,114 @@ class R2RollingTests(unittest.TestCase):
         self.assertEqual([len(c) for c in self.provider.calls],initial_calls+[continuation,120])
         acquirer.assert_not_called()
 
+    def test_avd15_owner_overlap_failure_custody(self):
+        from threading import Event
+        from unittest.mock import Mock, patch
+        from automatic_vietsub_flow import AutomaticVietsubFlow, AutoPermissions
+        from owner_embedded_smart_seek import (
+            EmbeddedIndex, EmbeddedCapture, SmartSeekUnavailable,
+            save_capture, load_capture, aggregate_segments, read_segments,
+        )
+        from owner_torrserver_readonly import OwnerLocalTorrServer
+        from owner_torrserver_embedded_en import OwnerTorrServerEmbeddedEnglishReader
+        from owner_selected_file_resolver import TorrServerSelectedFile
+        profile = self.worker.profile
+        selected = TorrServerSelectedFile(MEDIA.file_index, MEDIA.filename, 10000)
+        index = EmbeddedIndex(FP, 10000, 7, 1000000, 0, 10000, "c"*64,
+                              tuple((i*2000,i*10,0) for i in range(188)))
+        def snap(n):
+            return EmbeddedCapture(index, tuple((i,i*2000,i*2000+1000,"Line %d"%i)
+                for i in range(n)), "SMART_SEEK_PARTIAL", n)
+        for case in ("provider_first", "capture_first", "capture_transient",
+                     "capture_fatal", "provider_unknown", "serial"):
+            with self.subTest(case=case), tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                cache = root/"cache"
+                save_capture(cache, snap(8))
+                entered, captured, published = Event(), Event(), Event()
+                fake = FakeAntigravity()
+                def provider(cmd, **kwargs):
+                    if case not in ("serial", "provider_first"):
+                        self.assertTrue(captured.wait(5), "capture must finish first")
+                    if case == "provider_unknown":
+                        fake.fail_on = 1
+                    return fake(cmd, **kwargs)
+                worker = AutomaticLean120Worker(state_root=root/"p2", profile=profile,
+                    glossary={}, runner=provider, first_window_cues=20,
+                    parallel_batches=1 if case == "serial" else 3)
+                flow = AutomaticVietsubFlow(worker=worker, cache_root=cache,
+                    permissions=AutoPermissions(True, True), dual_mode=True,
+                    source_acquirer=Mock(side_effect=AssertionError("no acquisition")))
+                reader = OwnerTorrServerEmbeddedEnglishReader(
+                    OwnerLocalTorrServer(MEDIA.server_profile_id,8090))
+                flow.set_torrent_embedded_en(reader)
+                def capture_next(*args, **kwargs):
+                    self.assertEqual(kwargs["capture_limit"],60)
+                    self.assertTrue(kwargs["direct_ranges"])
+                    entered.set()
+                    try:
+                        if case == "provider_first":
+                            self.assertTrue(published.wait(5), "VI publish must precede drain")
+                        if case == "capture_transient":
+                            raise SmartSeekUnavailable("SMART_SEEK_RANGE_TIMEOUT")
+                        if case == "capture_fatal":
+                            raise SmartSeekUnavailable("SMART_SEEK_CHECKPOINT_IDENTITY")
+                        saved = snap(68)
+                        save_capture(cache,saved)
+                        return saved
+                    finally:
+                        captured.set()
+                def receive(revision):
+                    self.assertEqual(revision.ordinals,tuple(range(8)))
+                    if case != "serial":
+                        self.assertTrue(entered.wait(5))
+                    published.set()
+                def step():
+                    return flow._embedded_step(MEDIA, FP, selected, receive,
+                                               manual_embedded=True)
+                with patch.object(reader,"extract_warm",side_effect=capture_next) as extract:
+                    if case == "provider_unknown":
+                        with self.assertRaisesRegex(ValueError,"AGY_PROCESS_FAILED_RESULT_UNKNOWN"):
+                            step()
+                        latest = load_capture(cache,FP,10000)
+                        self.assertEqual(len(latest.cues),68)
+                        plan = read_segments(cache,latest,worker)[0]
+                        folder = worker.state_root/plan.job
+                        marker = folder/"batch-0001.inflight"
+                        before = marker.read_bytes()
+                        self.assertIsNone(aggregate_segments(cache,latest,worker))
+                        self.assertFalse(published.is_set())
+                        with self.assertRaisesRegex(ValueError,"UNCERTAIN"):
+                            step()
+                        self.assertEqual(marker.read_bytes(),before)
+                        self.assertEqual(len(fake.calls),1)
+                        self.assertEqual(extract.call_count,1)
+                        continue
+                    if case == "capture_fatal":
+                        with self.assertRaisesRegex(SmartSeekUnavailable,"CHECKPOINT_IDENTITY"):
+                            step()
+                    else:
+                        result = step()
+                        self.assertEqual(result.translated_cues,8)
+                        self.assertEqual(result.embedded_new_vi,8)
+                        self.assertEqual(result.embedded_new_en,
+                            60 if case in ("provider_first","capture_first") else 0)
+                        if case == "capture_transient":
+                            self.assertEqual(result.embedded_reason,"SMART_SEEK_RANGE_TIMEOUT")
+                    latest = load_capture(cache,FP,10000)
+                    aggregate = aggregate_segments(cache,latest,worker)
+                    self.assertEqual(aggregate.ordinals,tuple(range(8)))
+                    plan = read_segments(cache,latest,worker)[0]
+                    folder = worker.state_root/plan.job
+                    self.assertTrue((folder/"batch-0001.json").is_file())
+                    self.assertFalse((folder/"batch-0001.inflight").exists())
+                    self.assertFalse((folder/"active.lock").exists())
+                    self.assertTrue(published.is_set())
+                    self.assertEqual(len(fake.calls),1)
+                    self.assertEqual(extract.call_count,0 if case == "serial" else 1)
+                    self.assertEqual(len(latest.cues),68 if case in
+                        ("provider_first","capture_first") else 8)
+
     def _exercise_embedded_aggregate(self, *, manual, flow3=False, language="en", bitmap=False):
         from owner_embedded_smart_seek import (
             EmbeddedIndex, EmbeddedCapture, save_capture, load_capture,
