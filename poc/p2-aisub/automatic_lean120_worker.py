@@ -17,6 +17,7 @@ import os
 from pathlib import Path
 import re
 import secrets
+from time import monotonic
 from typing import Callable, Mapping
 
 from assumed_source_handoff import AssumedEnglishSubtitle
@@ -100,7 +101,8 @@ class AutomaticLean120Worker:
                  runner: Runner | None = None,
                  first_window_cues: int | None = None,
                  parallel_batches: int = 1,
-                 preserve_hydrogen_jobs: bool = False) -> None:
+                 preserve_hydrogen_jobs: bool = False,
+                 provider_trace: Callable[..., object] | None = None) -> None:
         if not isinstance(state_root, Path) or not state_root.is_absolute():
             raise ValueError("AUTO_LEAN120_ABSOLUTE_PRIVATE_STATE_REQUIRED")
         if not provider_enabled(profile.provider):
@@ -117,6 +119,9 @@ class AutomaticLean120Worker:
             raise ValueError("AUTO_LEAN120_PARALLEL_LIMIT_INVALID")
         if type(preserve_hydrogen_jobs) is not bool:
             raise ValueError("AUTO_LEAN120_PROFILE_REUSE_FLAG_INVALID")
+        if provider_trace is not None and not callable(provider_trace):
+            raise ValueError("AUTO_LEAN120_TRACE_INVALID")
+        self.provider_trace = provider_trace
         self.preserve_hydrogen_jobs = preserve_hydrogen_jobs
         self.parallel_batches = parallel_batches
         self.state_root = state_root
@@ -305,10 +310,29 @@ class AutomaticLean120Worker:
             preflight_done = True
 
         def provider(window: TranslationWindow) -> dict[int, str]:
-            if self.runner is None:
-                return translate_window(window, selected_profile, glossary=self.glossary, **language_args)
-            return translate_window(window, selected_profile, glossary=self.glossary,
-                                    runner=self.runner, **language_args)
+            started = monotonic()
+            outcome = "ERROR"
+            def trace(stage, **extra):
+                if self.provider_trace is not None:
+                    try:
+                        self.provider_trace(stage, job=digest, window=window.number,
+                            model=selected_profile.model, cues=len(window.ids),
+                            chars=sum(len(c.text) for c in window.target), **extra)
+                    except Exception:
+                        # Diagnostics cannot change provider/checkpoint custody.
+                        pass
+            trace("P2_AGY_WINDOW_START")
+            try:
+                if self.runner is None:
+                    result = translate_window(window, selected_profile, glossary=self.glossary, **language_args)
+                else:
+                    result = translate_window(window, selected_profile, glossary=self.glossary,
+                                              runner=self.runner, **language_args)
+                outcome = "RESULT_RETURNED"
+                return result
+            finally:
+                trace("P2_AGY_WINDOW_END", elapsed_ms=round((monotonic()-started)*1000),
+                      outcome=outcome)
 
         def translated_result(window: TranslationWindow) -> dict[int, str]:
             version = window.number

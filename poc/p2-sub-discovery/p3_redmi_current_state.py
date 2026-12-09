@@ -23,6 +23,7 @@ from p3_owner_replay_journal import OwnerReplayJournal, ReplayJournalRejected
 
 SCHEMA = "TTV-P3-TV-STATE-V1"
 SCHEMA_NATIVE_KEY = "TTV-P3-TV-STATE-V2"
+SCHEMA_PLAYBACK = "TTV-P3-TV-STATE-V3"
 KIND = frozenset(("PLAY_REQUEST_ACCEPTED", "NEXT_QUEUE_ITEM_ACCEPTED"))
 CHOICES = frozenset(("ON", "OFF", "OTHER", "REQUESTED", "EMBEDDED_REQUESTED", "EMBEDDED_ON", "F3_REQUESTED", "F3_ON"))
 HEX32 = re.compile(r"[0-9a-f]{32}\Z")
@@ -37,10 +38,23 @@ FIELDS = frozenset(("schema", "boot_id", "sequence", "kind",
                     "active", "subtitle_choice", "sent_at_ms", "nonce",
                     "signature"))
 NATIVE_KEY_FIELDS = FIELDS | {"media_key"}
+PLAYBACK_FIELDS = NATIVE_KEY_FIELDS | {"position_ms", "playing", "buffering", "sample_age_ms"}
 
 
 class RedmiStateRejected(ValueError):
     """Safe reason code without session, media, key or network address."""
+
+
+@dataclass(frozen=True)
+class PlaybackObservation:
+    # Raw UI-thread observation, not P4's adjusted narration cursor.
+    # Queue age is signed; wall delta is diagnostic, NOT a clock-sync proof.
+    position_ms: int
+    playing: bool
+    buffering: bool
+    sample_age_ms: int
+    received_monotonic: float
+    send_wall_delta_ms: int
 
 
 @dataclass(frozen=True)
@@ -57,6 +71,7 @@ class RedmiNow:
     received_monotonic: float
     # Signed native OMP P4 identity; v1 senders have no such value.
     native_p4_media_key: str | None = None
+    playback: PlaybackObservation | None = None
 
 
 def mac_body(obj: dict[str, object]) -> bytes:
@@ -64,10 +79,15 @@ def mac_body(obj: dict[str, object]) -> bytes:
     schema = obj["schema"]
     parts = [schema, obj["boot_id"], str(obj["sequence"]), obj["kind"],
              obj["tv_session_id"], obj["torrent_hash"], str(obj["file_index"])]
-    if schema == SCHEMA_NATIVE_KEY:
+    if schema in (SCHEMA_NATIVE_KEY, SCHEMA_PLAYBACK):
         parts.append(obj["media_key"])
     parts.extend(("1" if obj["active"] is True else "0",
                   obj["subtitle_choice"], str(obj["sent_at_ms"]), obj["nonce"]))
+    if schema == SCHEMA_PLAYBACK:
+        parts.extend((str(obj["position_ms"]),
+                      "1" if obj["playing"] is True else "0",
+                      "1" if obj["buffering"] is True else "0",
+                      str(obj["sample_age_ms"])))
     return "\n".join(parts).encode("ascii")
 
 
@@ -112,7 +132,8 @@ class SignedRedmiStateCache:
                 (v.get("schema") == SCHEMA and set(v) != FIELDS) or
                 (v.get("schema") == SCHEMA_NATIVE_KEY and
                  set(v) != NATIVE_KEY_FIELDS) or
-                v.get("schema") not in (SCHEMA, SCHEMA_NATIVE_KEY)):
+                (v.get("schema") == SCHEMA_PLAYBACK and set(v) != PLAYBACK_FIELDS) or
+                v.get("schema") not in (SCHEMA, SCHEMA_NATIVE_KEY, SCHEMA_PLAYBACK)):
             raise RedmiStateRejected("P3_STATE_FIELDS_INVALID")
         if (type(v["boot_id"]) is not str or not HEX32.fullmatch(v["boot_id"])
                 or type(v["sequence"]) is not int
@@ -127,17 +148,24 @@ class SignedRedmiStateCache:
                 or type(v["active"]) is not bool
                 or type(v["subtitle_choice"]) is not str
                 or v["subtitle_choice"] not in CHOICES
-                or (v["subtitle_choice"].startswith(("EMBEDDED_", "F3_")) and v["schema"] != SCHEMA_NATIVE_KEY)
+                or (v["subtitle_choice"].startswith(("EMBEDDED_", "F3_")) and v["schema"] not in (SCHEMA_NATIVE_KEY, SCHEMA_PLAYBACK))
                 or type(v["sent_at_ms"]) is not int
                 or not 0 < v["sent_at_ms"] < 10**15
                 or type(v["nonce"]) is not str
                 or not HEX32.fullmatch(v["nonce"])
                 or type(v["signature"]) is not str
                 or not HEX64.fullmatch(v["signature"]) or
-                (v["schema"] == SCHEMA_NATIVE_KEY and
+                (v["schema"] in (SCHEMA_NATIVE_KEY, SCHEMA_PLAYBACK) and
                  (type(v["media_key"]) is not str or
                   not MEDIA_KEY.fullmatch(v["media_key"])))):
             raise RedmiStateRejected("P3_STATE_VALUE_INVALID")
+        if v["schema"] == SCHEMA_PLAYBACK and (
+                not v["active"] or type(v["position_ms"]) is not int
+                or not 0 <= v["position_ms"] <= 999_999_999_999
+                or type(v["playing"]) is not bool or type(v["buffering"]) is not bool
+                or type(v["sample_age_ms"]) is not int
+                or not 0 <= v["sample_age_ms"] <= 2000):
+            raise RedmiStateRejected("P3_STATE_PLAYBACK_INVALID")
         now = int(time.time()*1000) if now_ms is None else now_ms
         local = time.monotonic() if monotonic_s is None else monotonic_s
         if type(now) is not int or type(local) not in (float, int):
@@ -175,7 +203,11 @@ class SignedRedmiStateCache:
             v["boot_id"], v["sequence"], v["kind"], v["tv_session_id"],
             v["torrent_hash"], v["file_index"], v["active"],
             v["subtitle_choice"], v["sent_at_ms"], float(local),
-            v.get("media_key"))
+            v.get("media_key"),
+            PlaybackObservation(v["position_ms"], v["playing"], v["buffering"],
+                                v["sample_age_ms"], float(local),
+                                now - v["sent_at_ms"])
+            if v["schema"] == SCHEMA_PLAYBACK else None)
         return self._current
 
     def diagnostic_freshness(self, *, monotonic_s: float | None = None
@@ -215,7 +247,8 @@ def sign_synthetic_state(key: bytes, *, boot_id: str, sequence: int,
                          kind: str, tv_session_id: str, torrent_hash: str,
                          file_index: int, active: bool, subtitle_choice: str,
                          sent_at_ms: int, nonce: str,
-                         media_key: str | None = None) -> bytes:
+                         media_key: str | None = None,
+                         playback: tuple[int, bool, bool, int] | None = None) -> bytes:
     """Synthetic fixed-vector producer; never used for real TV identity."""
     v = dict(schema=SCHEMA, boot_id=boot_id, sequence=sequence, kind=kind,
              tv_session_id=tv_session_id, torrent_hash=torrent_hash,
@@ -224,5 +257,10 @@ def sign_synthetic_state(key: bytes, *, boot_id: str, sequence: int,
     if media_key is not None:
         v["schema"] = SCHEMA_NATIVE_KEY
         v["media_key"] = media_key
+    if playback is not None:
+        if media_key is None:
+            raise ValueError("P3_SYNTHETIC_PLAYBACK_MEDIA_REQUIRED")
+        v["schema"] = SCHEMA_PLAYBACK
+        v.update(zip(("position_ms", "playing", "buffering", "sample_age_ms"), playback))
     v["signature"] = hmac.new(key, mac_body(v), hashlib.sha256).hexdigest()
     return json.dumps(v, separators=(",", ":"), sort_keys=True).encode("ascii")

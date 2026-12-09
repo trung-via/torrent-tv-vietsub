@@ -501,6 +501,36 @@ def patch_manual_publisher(text: str) -> str:
                 'choice !in setOf("ON", "REQUESTED", "OFF", "OTHER", "EMBEDDED_ON", "EMBEDDED_REQUESTED", "F3_ON", "F3_REQUESTED")')
 
 
+def patch_playback_activity(text: str) -> str:
+    # Only the existing UI-thread periodic sample carries playback. Immediate
+    # selection/OFF/CLOSED sends remain V2 and never restamp old positions.
+    return once(text, "                    applicationContext, session.request, session.index,\n                    engine is VlcEngine)",
+                "                    applicationContext, session.request, session.index,\n                    engine is VlcEngine, engine.positionMs,\n                    engine.playWhenReady && session.firstFrame, engine.isBuffering)")
+
+
+def patch_playback_publisher(text: str) -> str:
+    # Versioned observation on the original signed /p3/state route.
+    text = once(text, "    internal fun sample(\n        ctx: Context, request: PlayRequest?, selectedIndex: Int,\n        nativeVlc: Boolean,\n    ) {",
+                "    private data class PlaybackSample(\n        val positionMs: Long, val playing: Boolean, val buffering: Boolean,\n        val sampledAt: Long,\n    )\n\n    internal fun sample(\n        ctx: Context, request: PlayRequest?, selectedIndex: Int,\n        nativeVlc: Boolean, positionMs: Long? = null,\n        playing: Boolean = false, buffering: Boolean = false,\n    ) {")
+    text = once(text, "enqueueStatus(ctx.applicationContext, current, isSame, signedChoice)",
+                "val playback = if (isSame && positionMs != null &&\n            positionMs in 0L..999_999_999_999L)\n            PlaybackSample(positionMs, playing, buffering,\n                android.os.SystemClock.elapsedRealtime()) else null\n        enqueueStatus(ctx.applicationContext, current, isSame, signedChoice, playback)")
+    text = once(text, "                              isActive: Boolean, actualChoice: String) {",
+                "                              isActive: Boolean, actualChoice: String,\n                              playback: PlaybackSample? = null) {")
+    text = once(text, "postStatusOnce(paired, selected, isActive, actualChoice,\n                    statusSequence.incrementAndGet())",
+                "postStatusOnce(paired, selected, isActive, actualChoice,\n                    statusSequence.incrementAndGet(), playback)")
+    text = once(text, "        isActive: Boolean, choice: String, sequence: Long,\n    ) {",
+                "        isActive: Boolean, choice: String, sequence: Long,\n        playback: PlaybackSample? = null,\n    ) {")
+    text = once(text, "        val canonical = \"$STATUS_SCHEMA\\n$bootId\\n$sequence\\n\" +",
+                "        val sampleAge = playback?.let {\n            android.os.SystemClock.elapsedRealtime() - it.sampledAt\n        }\n        val observed = if (isActive && sampleAge != null && sampleAge in 0L..STATUS_TIMEOUT_MS)\n            playback else null\n        val schema = if (observed != null) \"TTV-P3-TV-STATE-V3\" else STATUS_SCHEMA\n        val extra = if (observed != null)\n            \"\\n\" + observed.positionMs + \"\\n\" + (if (observed.playing) \"1\" else \"0\") +\n            \"\\n\" + (if (observed.buffering) \"1\" else \"0\") + \"\\n\" + sampleAge\n            else \"\"\n        val canonical = \"$schema\\n$bootId\\n$sequence\\n\" +")
+    text = once(text, "\"${current.fileIndex}\\n${current.mediaKey}\\n$flag\\n$choice\\n$sent\\n$nonce\"",
+                "\"${current.fileIndex}\\n${current.mediaKey}\\n$flag\\n$choice\\n$sent\\n$nonce\" + extra")
+    text = once(text, "            .put(\"schema\", STATUS_SCHEMA)",
+                "            .put(\"schema\", schema)")
+    text = once(text, "            .put(\"signature\", signature)\n            .toString().toByteArray(Charsets.UTF_8)\n        if (body.isEmpty() || body.size > 1024) return\n        postJson(paired, \"/p3/state\", body)",
+                "            .put(\"signature\", signature)\n        if (observed != null) {\n            body.put(\"position_ms\", observed.positionMs)\n                .put(\"playing\", observed.playing)\n                .put(\"buffering\", observed.buffering)\n                .put(\"sample_age_ms\", sampleAge)\n        }\n        val wire = body.toString().toByteArray(Charsets.UTF_8)\n        if (wire.isEmpty() || wire.size > 1024) return\n        postJson(paired, \"/p3/state\", wire)")
+    return text
+
+
 def patch_manual_cache(text: str) -> str:
     text = once(text, '    fun hasSaved(ctx: Context, r: PlayRequest?, i: Int): Boolean {',
                 '''    internal fun automaticSourceMode(ctx: Context, r: PlayRequest?, i: Int): String {
@@ -628,9 +658,9 @@ def apply(root: Path) -> None:
     # Prepare all changes before writing any composed source.
     g1 = package / "P1ProductionSubtitles.kt"
     publisher = package / "P3SelectedMediaPublisher.kt"
-    patched = [(activity, patch_manual_activity(patch_embedded_activity(patch_activity(activity.read_text(encoding="utf-8"))))),
+    patched = [(activity, patch_playback_activity(patch_manual_activity(patch_embedded_activity(patch_activity(activity.read_text(encoding="utf-8")))))),
                (g1, patch_manual_cache(patch_embedded_cache(g1.read_text(encoding="utf-8")))),
-               (publisher, patch_manual_publisher(publisher.read_text(encoding="utf-8"))),
+               (publisher, patch_playback_publisher(patch_manual_publisher(publisher.read_text(encoding="utf-8")))),
                (vlc, patch_vlc(vlc.read_text(encoding="utf-8")))]
     native = Path(__file__).resolve().parents[1] / "p4-auto-sub"
     for name in NATIVE:

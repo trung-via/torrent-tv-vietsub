@@ -18,7 +18,8 @@ from progressive_handoff import SubtitleRevision
 
 class R2ProgressiveWorker(AutomaticLean120Worker):
     def __init__(self, *, existing: AutomaticLean120Worker,
-                 emit: Callable[[str], object] = print):
+                 emit: Callable[[str], object] = print,
+                 provider_trace: Callable[..., object] | None = None):
         if not isinstance(existing, AutomaticLean120Worker) or not callable(emit):
             raise ValueError("OWNER_R2_EXISTING_WORKER_REQUIRED")
         super().__init__(
@@ -26,7 +27,8 @@ class R2ProgressiveWorker(AutomaticLean120Worker):
             glossary=existing.glossary, runner=existing.runner,
             first_window_cues=existing.first_window_cues,
             parallel_batches=existing.parallel_batches,
-            preserve_hydrogen_jobs=existing.preserve_hydrogen_jobs)
+            preserve_hydrogen_jobs=existing.preserve_hydrogen_jobs,
+            provider_trace=provider_trace if provider_trace is not None else existing.provider_trace)
         self._scoped = local()
         self._emit = emit
 

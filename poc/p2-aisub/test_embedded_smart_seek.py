@@ -53,6 +53,67 @@ def fixture(count=3, language=b"eng"):
 
 
 class EmbeddedSmartSeekTests(unittest.TestCase):
+    def test_ah02_ah03_signed_playback_v3_and_v2_compatibility(self):
+        import json
+        from types import SimpleNamespace
+        from p3_redmi_current_state import (SignedRedmiStateCache, RedmiStateRejected,
+            sign_synthetic_state, mac_body)
+        from p3_owner_current_redmi import OwnerCurrentRedmiReader
+        key = b"k"*32
+        now = 1234567890000
+        cache = SignedRedmiStateCache(key)
+        def wire(seq, playback=None, choice="EMBEDDED_REQUESTED", active=True):
+            return sign_synthetic_state(key, boot_id="a"*32, sequence=seq,
+                kind="PLAY_REQUEST_ACCEPTED", tv_session_id="b"*32,
+                torrent_hash="c"*40, file_index=1, active=active,
+                subtitle_choice=choice, sent_at_ms=now, nonce=f"{seq:032x}",
+                media_key="media."+"d"*64, playback=playback)
+        v2 = cache.receive(wire(1), now_ms=now, monotonic_s=100)
+        self.assertIsNone(v2.playback)
+        raw = wire(2, (42000, True, False, 1200))
+        parts = mac_body(json.loads(raw)).decode("ascii").splitlines()
+        self.assertEqual(parts[-4:], ["42000", "1", "0", "1200"])
+        tampered = json.loads(raw)
+        tampered["position_ms"] = 43000
+        with self.assertRaisesRegex(RedmiStateRejected, "AUTH_FAILED"):
+            cache.receive(json.dumps(tampered).encode(), now_ms=now, monotonic_s=101)
+        v3 = cache.receive(raw, now_ms=now+100, monotonic_s=101)
+        self.assertEqual(v3.playback.position_ms, 42000)
+        self.assertTrue(v3.playback.playing)
+        self.assertFalse(v3.playback.buffering)
+        self.assertEqual(v3.playback.sample_age_ms, 1200)
+        self.assertEqual(v3.playback.received_monotonic, 101)
+        self.assertEqual(v3.playback.send_wall_delta_ms, 100)
+        reader = object.__new__(OwnerCurrentRedmiReader)
+        reader._ts = SimpleNamespace(profile_id="owner")
+        reader._current = lambda: (cache.read_fresh(monotonic_s=102),
+                                    "Synthetic.mkv", True, True, "ABSENT")
+        current = reader.read_v3()
+        self.assertEqual(current.playback, v3.playback)
+        self.assertEqual(current.source_mode, "embedded")
+        self.assertEqual(current.tv_session_id, "b"*32)
+        with self.assertRaises(RedmiStateRejected):
+            cache.receive(raw, now_ms=now, monotonic_s=102)
+        for bad in [(-1, True, False, 0), (1, True, False, 2001),
+                    (1, 1, False, 0), (True, True, False, 0)]:
+            with self.assertRaisesRegex(RedmiStateRejected, "PLAYBACK_INVALID"):
+                cache.receive(wire(3, bad), now_ms=now, monotonic_s=102)
+        paused = cache.receive(wire(3, (42000, False, True, 0), "F3_ON"),
+                               now_ms=now, monotonic_s=102)
+        self.assertFalse(paused.playback.playing)
+        self.assertTrue(paused.playback.buffering)
+        self.assertEqual(reader.read_v3().source_mode, "f3")
+        with self.assertRaisesRegex(RedmiStateRejected, "STALE"):
+            cache.read_fresh(monotonic_s=111)
+        # V2 immediate intent must clear, not restamp, the previous observation.
+        self.assertIsNone(cache.receive(wire(4), now_ms=now, monotonic_s=103).playback)
+        with self.assertRaisesRegex(RedmiStateRejected, "PLAYBACK_INVALID"):
+            cache.receive(wire(5, (1, True, False, 0), "OFF", False),
+                          now_ms=now, monotonic_s=104)
+        cache.receive(wire(5, choice="OFF", active=False), now_ms=now, monotonic_s=104)
+        with self.assertRaisesRegex(RedmiStateRejected, "OFF_OR_INACTIVE"):
+            cache.read_fresh(monotonic_s=105)
+
     def test_multilingual_selection_and_legacy_en_only(self):
         from owner_embedded_smart_seek import _select_track, _track
         def track(n, lang, kind=17, original=0):
