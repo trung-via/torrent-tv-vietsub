@@ -114,7 +114,7 @@ class BitmapOCRTests(unittest.TestCase):
         clear=body(display(3000,2,visible=False))
         self.assertEqual(unpack_display(zlib.compress(visible),"zlib"),
                          unpack_display(visible,"none"))
-        self.assertEqual(unpack_display(clear,"none")[2:],(True,False))
+        self.assertEqual(unpack_display(clear,"none")[1:],(True,False))
         for raw in (b"broken",zlib.compress(visible)+b"tail",
                     zlib.compress(b"x"*262145)):
             with self.assertRaisesRegex(BitmapOCRUnavailable,"ZLIB_INVALID"):
