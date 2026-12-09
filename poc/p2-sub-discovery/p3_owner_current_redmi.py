@@ -97,6 +97,25 @@ class OwnerCurrentRedmiReader:
         except Exception:
             raise OwnerTvStateUnavailable("P3_OWNER_MEDIA_UNAVAILABLE") from None
 
+    def read_adaptive_playback(self, current: CurrentPlaying, mode: str):
+        """Advisory read of the existing signed cache for this exact event."""
+        try:
+            hint = self._cache.read_advancing()
+        except RedmiStateRejected:
+            return None
+        if hint is None:
+            return None
+        state, age_ms = hint
+        if (current.server_id != self._ts.profile_id
+                or current.tv_session_id != state.tv_session_id
+                or current.torrent_hash.lower() != state.torrent_hash
+                or current.file_index != state.file_index
+                or (current.native_p4_media_key is not None
+                    and current.native_p4_media_key != state.native_p4_media_key)
+                or _source_mode(state.subtitle_choice) != mode):
+            return None
+        return state.playback.position_ms, age_ms
+
     def read_playback(self) -> PlaybackSelected:
         state, name, allowed, rights, vi = self._current()
         return PlaybackSelected(
