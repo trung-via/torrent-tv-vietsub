@@ -611,6 +611,79 @@ class EmbeddedSmartSeekTests(unittest.TestCase):
             save_capture(root,final)
             self.assertEqual(prepare_segments(root,final,worker,fast_start=True)[0],legacy)
 
+    def test_pgs_blank_lines_repair_handoff_without_rewriting_capture_or_jobs(self):
+        from owner_embedded_smart_seek import (
+            EmbeddedIndex, _segment_handoff, read_segments, translate_segments,
+        )
+        from automatic_lean120_worker import AutomaticLean120Worker
+        from assumed_source_handoff import AssumedEnglishSubtitle
+        from test_automatic_lean120_worker import FakeAntigravity, PROFILE
+        from cue_pipeline import Cue, parse_cues, render
+        from dataclasses import replace
+
+        points = tuple((i * 2000, i * 10, 0) for i in range(129))
+        index = EmbeddedIndex("b"*64, 10000, 7, 1000000, 0, 10000,
+                              "c"*64, points, "ja", "zlib")
+        bad = {9: "一行目\n\n二行目",
+               55: "一行目\r\n \t\r\n二行目",
+               128: "一行目\n\u3000\n二行目"}
+        def captured(n):
+            cues = tuple((i, i*2000, i*2000+1000,
+                          bad.get(i, "日本語\n台詞" if i < 8 else "日本語"))
+                         for i in range(n) if i != 8)
+            return EmbeddedCapture(index, cues, "SMART_SEEK_PARTIAL",
+                                   len(cues), cleared=(8,) if n > 8 else ())
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            provider = FakeAntigravity()
+            worker = AutomaticLean120Worker(state_root=root/"p2", profile=PROFILE,
+                glossary={}, runner=provider, first_window_cues=20)
+            first = captured(8)
+            save_capture(root, first)
+            early = translate_segments(root, first, worker, fast_start=True)
+            initial, = read_segments(root, first, worker)
+            legacy_bytes = render(tuple(Cue(i, *row[1:])
+                                  for i, row in enumerate(first.cues, 1)), "srt")
+            self.assertEqual(initial.handoff.source_bytes, legacy_bytes)
+            legacy = AssumedEnglishSubtitle.from_supplied(
+                media_key=initial.handoff.media_key, fmt="srt",
+                source_bytes=legacy_bytes, source_language="ja")
+            self.assertEqual(initial.job, worker.job_fingerprint(legacy))
+            final = captured(129)
+            save_capture(root, final)
+            files = {p: p.read_bytes() for p in root.rglob("capture-*.json")}
+            files.update({p: p.read_bytes() for p in root.rglob("segment-*.json")})
+            self.assertTrue(files)
+            pending = final.cues[8:]
+            raw = render(tuple(Cue(i, *row[1:])
+                               for i, row in enumerate(pending, 1)), "srt")
+            with self.assertRaisesRegex(ValueError, "SRT_SEQUENCE_REQUIRED"):
+                parse_cues(raw, "srt")
+            # Text-source behavior must remain unchanged, even for invalid input.
+            found = {o: (start, end, text) for o, start, end, text in final.cues}
+            with self.assertRaisesRegex(ValueError, "SRT_SEQUENCE_REQUIRED"):
+                _segment_handoff(replace(index, bitmap_compression=None),
+                                 found, tuple(row[0] for row in pending))
+            done = translate_segments(root, final, worker, fast_start=True)
+            plans = read_segments(root, final, worker)
+            self.assertEqual(plans[0], initial)
+            self.assertEqual([len(p.ordinals) for p in plans], [8, 120])
+            self.assertEqual([len(c) for c in provider.calls], [8, 120])
+            self.assertEqual(done.ordinals, tuple(row[0] for row in final.cues))
+            self.assertTrue(done.index_complete)
+            new_cues = parse_cues(plans[1].handoff.source_bytes, "srt")
+            self.assertEqual(len(new_cues), 120)
+            for ordinal, cue in zip(plans[1].ordinals, new_cues):
+                self.assertEqual((cue.start_ms, cue.end_ms), found[ordinal][:2])
+                if ordinal in bad:
+                    self.assertEqual(cue.text, "一行目\n二行目")
+            self.assertEqual(parse_cues(done.payload, "srt")[:8],
+                             parse_cues(early.payload, "srt"))
+            self.assertEqual({p: p.read_bytes() for p in files}, files)
+            self.assertEqual(translate_segments(root, final, worker, fast_start=True), done)
+            self.assertEqual(len(provider.calls), 2)
+
     def test_segment_membership_survives_earlier_insert_and_provider_resume(self):
         from owner_embedded_smart_seek import (
             EmbeddedIndex, prepare_segments, read_segments, aggregate_segments,
