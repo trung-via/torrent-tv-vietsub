@@ -38,7 +38,8 @@ class R2OwnerP3StatusComposition(OwnerP3StatusComposition):
             return super().trusted_v3_factory(existing_flow)
         if not isinstance(worker, R2ProgressiveWorker):
             existing_flow.worker = R2ProgressiveWorker(
-                existing=worker, emit=getattr(existing_flow, "emit", print))
+                existing=worker, emit=getattr(existing_flow, "emit", print),
+                provider_trace=owner_full_trace)
         # P4 HTTPS runs concurrently with P2: it may rehydrate the latest
         # committed checkpoint even after a lost delivery callback/restart.
         # This binding is read-only and never starts another model operation.
