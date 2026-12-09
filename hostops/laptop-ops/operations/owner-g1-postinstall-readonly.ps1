@@ -45,14 +45,42 @@ except Exception:pass
 def blob(p):
     raw=p.read_text(encoding="utf-8-sig").encode("utf-8")
     return hashlib.sha1(b"blob "+str(len(raw)).encode()+b"\0"+raw).hexdigest()
-for name,expected in (("agy_v13_native_producer.py","6698d00ba2dfaba0f88118e8ada3af4e179a5582"),("owner_session_bridge.py","f2b3f8212509af8534fb6a6cdb303c67d181321a")):
-    try:out["modules"]+=int(blob(root/"app/poc/p2-sub-discovery"/name)==expected)
+# G1-MULTI R1 exact deployed source 24f2a48c059f1c6840d253ece5939de31449b1e1
+for name,expected in [["p2-aisub/cached_en_direct_handoff.py","15379fceb6697a242aa1bc071fb729120664a38d"],["p2-aisub/verified_vietsub_ready.py","b64e44df9b8260251cf155a19ca24756d7bb0e06"],["p2-sub-discovery/agy_v13_browser_evidence.py","d811c5f0542bd98aa4d9ea1cf7fb8c91ae259f28"],["p2-sub-discovery/agy_v13_native_producer.py","617ecd51927bfed6594606e036c547b8cef92049"],["p2-sub-discovery/automatic_vietsub_flow.py","601d68ad0a664dcf647c02744473f7ab487fce2a"],["p2-sub-discovery/dual_subtitle_catalog.py","f740302f8f1e33e5f710c2c4555d4b4d18ecffae"],["p2-sub-discovery/owner_r2_progressive_registry.py","62995bb731212375a82700515e31e4f2ac42d299"],["p2-sub-discovery/owner_vietsub_pipeline.py","79479a44da2168d21ce67bdcb5248a50aae0076a"],["p2-sub-discovery/p3_p4_ready_registry.py","18b67c24c4aafae6570d8fd970d017d825a554ac"]]:
+    try:out["modules"]+=int(blob(root/"app/poc"/name)==expected)
     except Exception:pass
 base=root.parent/"subtitle-trials/.native-v13"
 for field,name in (("pending","browser.pending"),("archive","browser.pending.unknown-effect-20261203")):
     try:
         p=base/name
         out[field]="INVALID" if p.is_symlink() else "PRESENT" if p.is_file() else "ABSENT" if not p.exists() else "INVALID"
+    except Exception:pass
+# Classify only the retained claim and the existing production recovery rule.
+# No acquisition, file move, provider invocation or browser startup.
+if out["pending"]=="PRESENT":
+    out["pending"]="PRESENT_UNVERIFIED"
+    try:
+        p=base/"browser.pending"
+        key=p.read_text(encoding="utf-8")
+        if not re.fullmatch(r"[a-f0-9]{64}",key):raise ValueError()
+        job=base/key
+        if job.is_symlink() or not job.is_dir():raise ValueError()
+        tp=job/"terminal.json"
+        if tp.is_symlink() or not tp.is_file() or not 0<tp.stat().st_size<=4096:raise ValueError()
+        t=json.loads(tp.read_text(encoding="utf-8"))
+        if t.get("status")=="RESULT_UNKNOWN_REVIEW_REQUIRED":
+            reason=t.get("reason")
+            if reason=="AGY_EN_NATIVE_DOWNLOAD_UNVERIFIED":
+                sys.path[:0]=[str(root/"app/poc"/x) for x in ("p2-sub-discovery","p2-aisub","p3-vietsub-trigger")]
+                from agy_v13_native_producer import _completed_download_failure_idle
+                eligible=_completed_download_failure_idle(root.parent/"NativeBrowserTest/CDP9555Profile",job)
+                out["pending"]="PRESENT_DOWNLOAD_UNVERIFIED_RECOVERABLE" if eligible else "PRESENT_DOWNLOAD_UNVERIFIED_HOLD"
+            elif reason=="AGY_EN_NATIVE_ACCESS_BLOCKED":
+                out["pending"]="PRESENT_ACCESS_BLOCKED_UNKNOWN_HOLD"
+            else:
+                out["pending"]="PRESENT_OTHER_UNKNOWN_HOLD"
+        elif t.get("status")=="ACCESS_BLOCKED":
+            out["pending"]="PRESENT_ACCESS_BLOCKED_TERMINAL_HOLD"
     except Exception:pass
 try:
     op=build_opener(ProxyHandler({}))
@@ -83,7 +111,7 @@ try:
     else:out["health"]="STALE_OR_NOT_READY"
 except Exception:pass
 try:
-    out["new_events"]=sum(1 for p in (root/"inbox").glob("event-*") if p.suffix in (".json",".done",".blocked",".review") and p.stat().st_mtime>=1796312371)
+    out["new_events"]=sum(1 for p in (root/"inbox").glob("event-*") if p.suffix in (".json",".done",".blocked",".review") and p.stat().st_mtime>=1796825764)
 except Exception:pass
 print(json.dumps(out,separators=(",",":")))
 '@
