@@ -122,6 +122,9 @@ class AutomaticLean120Worker:
         if provider_trace is not None and not callable(provider_trace):
             raise ValueError("AUTO_LEAN120_TRACE_INVALID")
         self.provider_trace = provider_trace
+        # One volatile measurement from the existing provider attempt, never
+        # restored as an effect receipt or used to authorize another attempt.
+        self.last_provider_window = None
         self.preserve_hydrogen_jobs = preserve_hydrogen_jobs
         self.parallel_batches = parallel_batches
         self.state_root = state_root
@@ -329,6 +332,9 @@ class AutomaticLean120Worker:
                     result = translate_window(window, selected_profile, glossary=self.glossary,
                                               runner=self.runner, **language_args)
                 outcome = "RESULT_RETURNED"
+                self.last_provider_window = (digest, len(window.ids),
+                    sum(len(c.text) for c in window.target),
+                    round((monotonic()-started)*1000), monotonic())
                 return result
             finally:
                 trace("P2_AGY_WINDOW_END", elapsed_ms=round((monotonic()-started)*1000),

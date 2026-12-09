@@ -218,6 +218,179 @@ class R2RollingTests(unittest.TestCase):
     def test_manual_pgs_sparse_ordinals_signed_p4_and_voice_resume(self):
         self._exercise_embedded_aggregate(manual=True, language="ja", bitmap=True)
 
+    def test_ah04_ah05_manual_early_before_capture_and_signed_p4(self):
+        self._exercise_adaptive_handoff(flow3=False)
+
+    def test_ah04_ah05_f3_early_after_capture_and_signed_p4(self):
+        self._exercise_adaptive_handoff(flow3=True)
+
+    def test_ah04_ah05_early_unknown_effect_retains_claim_and_segment(self):
+        self._exercise_adaptive_handoff(flow3=False, fail_early=True)
+
+    def _exercise_adaptive_handoff(self, *, flow3, fail_early=False):
+        from time import monotonic
+        from types import SimpleNamespace
+        from unittest.mock import Mock, patch
+        from owner_embedded_smart_seek import (
+            EmbeddedIndex, EmbeddedCapture, save_capture, read_segments,
+            translate_segments, adaptive_membership, prepare_segments,
+        )
+        from owner_selected_file_resolver import TorrServerSelectedFile
+        from owner_torrserver_readonly import OwnerLocalTorrServer
+        from p3_owner_state_wiring import OwnerP3StatusComposition
+        from p3_owner_state_wiring_r2 import compose_owner_redmi_status
+        from p3_redmi_current_state import SignedRedmiStateCache, sign_synthetic_state
+        from p3_owner_current_redmi import OwnerCurrentRedmiReader
+        from automatic_vietsub_flow import AutomaticVietsubFlow, AutoPermissions
+        from voiceover_audio_lane import VoiceoverAudioLane
+        mode = "f3" if flow3 else "embedded"
+        choice = "F3_REQUESTED" if flow3 else "EMBEDDED_REQUESTED"
+        self.current = replace(self.current, source_mode=mode)
+        selected = TorrServerSelectedFile(MEDIA.file_index, MEDIA.filename, 10000)
+        index = EmbeddedIndex(FP, 10000, 7, 1000000, 0, 10000,
+            "c"*64, tuple((i*2000, i*10, 0) for i in range(350)))
+        def snap(n, omit=()):
+            return EmbeddedCapture(index, tuple((i, i*2000, i*2000+1000, "Line %03d" % i)
+                for i in range(n) if i not in omit), "SMART_SEEK_PARTIAL", n-len(omit))
+        acquirer = Mock(side_effect=AssertionError("no acquisition"))
+        acquirer.native_v13 = True
+        flow = AutomaticVietsubFlow(worker=self.worker, cache_root=self.cache,
+            permissions=AutoPermissions(True, True), dual_mode=True,
+            source_acquirer=acquirer)
+        def read_selected(*_):
+            return selected
+        read_selected.config = OwnerLocalTorrServer(MEDIA.server_profile_id, 8090)
+        read_selected.profile_id = MEDIA.server_profile_id
+        cache = SignedRedmiStateCache(KEY)
+        reader = object.__new__(OwnerCurrentRedmiReader)
+        reader._cache, reader._ts = cache, read_selected
+        reader.read_v3 = lambda: self.current
+        base = OwnerP3StatusComposition(handler=None, cache=cache, current=reader,
+            signal=None, owner_root=self.root, private_media_root=self.root,
+            locate_owner_pinned_files=lambda *_: None, p4_gateway=None, ingress=None)
+        voice_consumer = Mock()
+        with patch("p3_owner_state_wiring_r2._compose_r0", return_value=base), \
+                patch("p3_owner_state_wiring_r2.make_p3_p4_handler_r0"):
+            wiring = compose_owner_redmi_status(paired_device_secret=KEY,
+                enable_verified_vietsub_ready=True, voiceover_lane=Mock(spec=VoiceoverAudioLane),
+                voiceover_consumer=voice_consumer)
+        processor = wiring.trusted_v3_factory(flow)
+        initial_count = 128 if flow3 else 8
+        total_ready = initial_count + 94
+        start = snap(initial_count)
+        save_capture(self.cache, start)
+        # Manual reproduces the original 8 -> 94 continuation. F3 retains
+        # the prior full-batch fixture to cover the post-capture path.
+        translate_segments(self.cache, start, self.worker, fast_start=True)
+        original = read_segments(self.cache, start, self.worker)
+        initial_calls = [8, 120] if flow3 else [8]
+        self.assertEqual([len(p.ordinals) for p in original], initial_calls)
+        frozen = {p: p.read_bytes() for p in self.cache.rglob("segment-*.json")}
+        frozen.update({p: p.read_bytes() for p in self.state.rglob("batch-*.json")})
+        self.assertEqual(self.worker.last_provider_window[0], original[-1].job)
+        # Synthetic duration inputs to exercise the decision, not benchmark data.
+        now = monotonic()
+        previous_count = initial_calls[-1]
+        self.worker.last_provider_window = (original[-1].job, previous_count,
+                                           previous_count*8, 45000, now)
+        flow._adaptive_capture = (FP, index.sha256, 120, 200000, now)
+        # Exact production signed cache/reader, not a mocked decision result.
+        def packet(seq, pos, *, session=SESSION, kind=choice, playing=True, buffering=False):
+            sent = 1234567890000 + seq*3000
+            return sign_synthetic_state(KEY, boot_id="a"*32, sequence=seq,
+                kind="PLAY_REQUEST_ACCEPTED", tv_session_id=session,
+                torrent_hash=MEDIA.torrent_hash, file_index=MEDIA.file_index,
+                active=True, subtitle_choice=kind, sent_at_ms=sent,
+                nonce=f"{seq:032x}", media_key=MEDIA_KEY,
+                playback=(pos, playing, buffering, 0)), sent
+        def receive(seq, pos, **kwargs):
+            raw, sent = packet(seq, pos, **kwargs)
+            cache.receive(raw, now_ms=sent, monotonic_s=now-3+(seq-1)*3)
+        position = initial_count*2000 - 6000
+        receive(1, position-3000)
+        self.assertIsNone(reader.read_adaptive_playback(self.current, mode))
+        receive(2, position)
+        hint = lambda: reader.read_adaptive_playback(self.current, mode)
+        self.assertIsNotNone(hint())
+        self.assertIsNone(reader.read_adaptive_playback(replace(self.current, tv_session_id="d"*32), mode))
+        self.assertIsNone(reader.read_adaptive_playback(self.current, "embedded" if flow3 else "f3"))
+        ready = snap(total_ready)
+        if not flow3:
+            save_capture(self.cache, ready)
+        coords = {"server_id": MEDIA.server_profile_id, "torrent_hash": MEDIA.torrent_hash,
+                  "file_index": MEDIA.file_index, "source_mode": mode}
+        def capture_step(*args, **kwargs):
+            if not flow3:
+                self.fail("already durable early batch must precede capture")
+            save_capture(self.cache, ready)
+            return ready
+        with patch.object(flow.torrent_embedded_en, "extract_warm", side_effect=capture_step) as extract, \
+                patch.object(flow.torrent_embedded_en, "inspect_english", side_effect=AssertionError("no re-probe")), \
+                patch("automatic_vietsub_flow.monotonic", side_effect=[now, now+200, now, now, now] if flow3 else [now, now]):
+            # F3 post-capture needs coherent synthetic elapsed time; only the
+            # decision's local real clock checks age of evidence.
+            if fail_early:
+                from owner_session_bridge import enqueue_selected_media, poll_private_events
+                self.provider.fail_on = len(initial_calls)+1
+                event_id = enqueue_selected_media(MEDIA.filename, owner_root=self.root,
+                    source_fingerprint=FP, tv_session_id=SESSION, authorized_selection=coords)
+                lines = []
+                self.assertEqual(poll_private_events(owner_root=self.root, processor=processor,
+                    emit=lines.append), 1)
+                self.assertIn("OWNER_BRIDGE_EVENT_BLOCKED_NO_RETRY", lines)
+                folder = self.root / "inbox"
+                self.assertTrue((folder / ("claim-"+event_id)).is_file())
+                self.assertTrue((folder / ("event-"+event_id+".blocked")).is_file())
+                plans = read_segments(self.cache, ready, self.worker)
+                self.assertEqual(plans[:-1], original)
+                self.assertEqual(plans[-1].ordinals, tuple(range(initial_count,total_ready)))
+                inflight = self.state / plans[-1].job / "batch-0001.inflight"
+                self.assertTrue(inflight.is_file())
+                marker = inflight.read_bytes()
+                self.assertFalse((inflight.parent / "batch-0001.json").exists())
+                self.assertEqual(poll_private_events(owner_root=self.root, processor=processor,
+                    emit=lines.append), 0)
+                self.assertEqual(inflight.read_bytes(), marker)
+                self.assertEqual([len(c) for c in self.provider.calls], initial_calls+[94])
+                self.assertEqual({p:p.read_bytes() for p in frozen}, frozen)
+                acquirer.assert_not_called()
+                return
+            outcome = processor.selected_media(MEDIA.filename, source_fingerprint=FP,
+                tv_session_id=SESSION, embedded_resume_only=True, authorized_selection=coords)
+        self.assertEqual(extract.call_count, 1 if flow3 else 0)
+        self.assertEqual(outcome.translated_cues, total_ready)
+        self.assertEqual(outcome.embedded_new_vi, 94)
+        self.assertEqual(outcome.embedded_new_en, 94 if flow3 else 0)
+        self.assertEqual([len(c) for c in self.provider.calls], initial_calls+[94])
+        plans = read_segments(self.cache, ready, self.worker)
+        self.assertEqual(plans[:-1], original)
+        self.assertEqual(plans[-1].ordinals, tuple(range(initial_count,total_ready)))
+        self.assertEqual({p:p.read_bytes() for p in frozen}, frozen)
+        p4 = wiring.p4_gateway
+        nonce = "1"*32
+        activation = p4.activate(dict(schema="TTV-P4-ACTIVATE-V1", media_key=MEDIA_KEY,
+            nonce=nonce, auth=activation_request_mac(KEY, MEDIA_KEY, nonce)))
+        self.assertEqual(decode_latest_test_only(p4.feed_for(activation["session_id"]))["translated_count"], total_ready)
+        self.assertTrue(p4.validate_voice_for(activation["session_id"], at_ms=initial_count*2000))
+        self.assertEqual(len(self.provider.calls), len(initial_calls)+1)
+        # A full group after the early split must not reset its cost budget.
+        next_full = total_ready + 120
+        later = snap(next_full+5)
+        save_capture(self.cache, later)
+        self.assertEqual(translate_segments(self.cache, later, self.worker, fast_start=True).ordinals,
+                         tuple(range(next_full)))
+        history = read_segments(self.cache, later, self.worker)
+        self.assertEqual(history[:-1], plans)
+        now = monotonic()
+        self.worker.last_provider_window = (history[-1].job,120,960,45000,now)
+        flow._adaptive_capture = (FP,index.sha256,120,200000,now)
+        self.assertEqual(adaptive_membership(self.cache,later,self.worker,
+            lambda:(next_full*2000,0),flow._adaptive_capture), ())
+        self.assertEqual(prepare_segments(self.cache,later,self.worker,fast_start=True,
+            early_ordinals=tuple(range(next_full,next_full+5))), history)
+        self.assertEqual([len(c) for c in self.provider.calls],initial_calls+[94,120])
+        acquirer.assert_not_called()
+
     def _exercise_embedded_aggregate(self, *, manual, flow3=False, language="en", bitmap=False):
         from owner_embedded_smart_seek import (
             EmbeddedIndex, EmbeddedCapture, save_capture, load_capture,

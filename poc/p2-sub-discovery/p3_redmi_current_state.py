@@ -113,6 +113,7 @@ class SignedRedmiStateCache:
         self._journal = journal
         self._ttl = freshness_seconds
         self._current: RedmiNow | None = None
+        self._previous: RedmiNow | None = None
         self._nonces: dict[str, float] = {}
         # A production owner runtime must persist boot/sequence/nonce high
         # water marks across process restart before claiming durable replay.
@@ -199,6 +200,7 @@ class SignedRedmiStateCache:
         self._boot_id = v["boot_id"]
         self._sequence = v["sequence"]
         self._nonces[v["nonce"]] = local
+        self._previous = self._current
         self._current = RedmiNow(
             v["boot_id"], v["sequence"], v["kind"], v["tv_session_id"],
             v["torrent_hash"], v["file_index"], v["active"],
@@ -242,6 +244,43 @@ class SignedRedmiStateCache:
             raise RedmiStateRejected("P3_STATE_TV_OFF_OR_INACTIVE")
         return state
 
+
+    def read_advancing(self, *, monotonic_s: float | None = None):
+        """Optional timing hint from two adjacent accepted samples; no I/O.
+
+        This is not proof of rendered frames or clock synchronization. A
+        V2, pause, discontinuity or switch removes the adaptive hint only.
+        """
+        now = time.monotonic() if monotonic_s is None else monotonic_s
+        latest = self.read_fresh(monotonic_s=now)
+        previous = self._previous
+        if (previous is None or latest.sequence != previous.sequence + 1
+                or (latest.boot_id, latest.tv_session_id, latest.torrent_hash,
+                    latest.file_index, latest.native_p4_media_key,
+                    latest.subtitle_choice) !=
+                   (previous.boot_id, previous.tv_session_id, previous.torrent_hash,
+                    previous.file_index, previous.native_p4_media_key,
+                    previous.subtitle_choice)
+                or not previous.active or latest.playback is None
+                or previous.playback is None):
+            return None
+        x, y = previous.playback, latest.playback
+        if not (x.playing and y.playing) or x.buffering or y.buffering:
+            return None
+        sample_delta = (latest.sent_at_ms - y.sample_age_ms
+                        - previous.sent_at_ms + x.sample_age_ms)
+        receive_delta = (y.received_monotonic - x.received_monotonic) * 1000
+        position_delta = y.position_ms - x.position_ms
+        if (not 1000 <= sample_delta <= FRESH_SECONDS * 1000
+                or abs(receive_delta - sample_delta) > 1000
+                or not 0.85 * sample_delta <= position_delta <= 1.15 * sample_delta
+                or self._current is not latest):
+            return None
+        # Conservative planning margin, not a measured network transit time.
+        # Do not extrapolate a precise playback cursor from wall clocks.
+        age = (max(0, now - y.received_monotonic) * 1000 + y.sample_age_ms
+               + MAX_CLOCK_SKEW_MS + max(0, y.send_wall_delta_ms))
+        return latest, age
 
 def sign_synthetic_state(key: bytes, *, boot_id: str, sequence: int,
                          kind: str, tv_session_id: str, torrent_hash: str,

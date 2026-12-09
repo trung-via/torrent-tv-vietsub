@@ -550,18 +550,20 @@ def poll_private_events(
                                      en=getattr(result, "cue_count", 0),
                                      vi=getattr(result, "translated_cues", 0))
                 new_en = getattr(result, "embedded_new_en", 0)
+                new_vi = getattr(result, "embedded_new_vi", 0)
                 capture_ms = getattr(result, "embedded_capture_ms", None)
                 translate_ms = getattr(result, "embedded_translate_ms", None)
                 manual = (event.authorized_selection is not None and
                           event.authorized_selection.get("source_mode") in ("embedded", "f3"))
                 progress = (manual and embedded in ("WAIT_CACHE", "PARTIAL")
-                            and type(new_en) is int and new_en > 0)
+                            and ((type(new_en) is int and new_en > 0)
+                                 or (type(new_vi) is int and new_vi > 0)))
                 if embedded is not None and type(capture_ms) is int:
                     owner_full_trace("P2_EMBEDDED_STEP_TIMING", event_id=event.event_id,
                                      source_fingerprint=event.source_fingerprint,
                                      tv_session_id=event.tv_session_id,
                                      capture_ms=capture_ms, translate_ms=translate_ms,
-                                     new_en=new_en, progress_retry=progress)
+                                     new_en=new_en, new_vi=new_vi, progress_retry=progress)
                 if embedded in ("WAIT_CACHE", "PARTIAL", "P2_PREFLIGHT_PENDING"):
                     # A normal completed capture/translation step can yield.
                     # Its next invocation is EMBEDDED ONLY, never an AGY replay.
@@ -570,7 +572,7 @@ def poll_private_events(
                     try:
                         with _PREPROVIDER_RELEASE_LOCK:
                             if progress:
-                                # Durable EN advanced; use the existing poll,
+                                # Durable EN or VI advanced; use the existing poll,
                                 # reset only the no-progress backoff sequence.
                                 _write_retry_record(claim, 1, int(time.time()) + 2,
                                                     schema=_EMBEDDED_RETRY_SCHEMA)

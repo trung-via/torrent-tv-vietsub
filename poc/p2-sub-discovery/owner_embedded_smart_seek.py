@@ -943,7 +943,98 @@ def read_segments(root, saved, worker):
     return tuple(result)
 
 
-def prepare_segments(root, saved, worker, *, fast_start=False):
+def adaptive_membership(root, saved, worker, playback, capture_sample, *, now=None):
+    """Return only a new, short, useful continuation; no writes/provider.
+
+    Estimates use actual same-source capture and completed provider-window
+    measurements, scaled for a larger candidate (not a measured SLA).
+    At most one discretionary short continuation per immutable index, inferred
+    from retained membership. Missing data preserves the existing 8/20/120 plan.
+    """
+    if saved is None or saved.index_complete or not callable(playback):
+        return ()
+    measure = getattr(worker, "last_provider_window", None)
+    if capture_sample is None or measure is None:
+        return ()
+    now = time.monotonic() if now is None else now
+    fp, index_sha, n, capture_ms, measured_at = capture_sample
+    job, previous_count, previous_chars, translate_ms, translated_at = measure
+    if ((fp, index_sha) != (saved.index.source_fingerprint, saved.index.sha256)
+            or not 0 <= now - measured_at <= 300
+            or not 0 <= now - translated_at <= 300
+            or n <= 0 or capture_ms <= 0 or translate_ms <= 0
+            or previous_count <= 0 or previous_chars <= 0):
+        return ()
+    found = _validate_capture(saved, fp, saved.index.file_size)
+    plans = read_segments(root, saved, worker)
+    if not plans or plans[-1].job != job:
+        return ()
+    if any(len(seg.ordinals) < 120 for seg in plans[1:]):
+        return ()
+    used = {o for seg in plans for o in seg.ordinals}
+    pending = tuple(sorted(set(found) - used))
+    if not 0 < len(pending) < 120:
+        return ()
+    # Membership alone is not a paid/complete translation receipt.
+    aggregate = aggregate_segments(root, saved, worker)
+    if aggregate is None or set(aggregate.ordinals) != used:
+        return ()
+    try:
+        candidate = _segment_from_capture(saved, found, worker, len(plans)+1, pending)
+        if worker.profile_for_source(candidate.handoff) != worker.profile_for_source(plans[-1].handoff):
+            return ()
+        windows = worker.progressive_session(candidate.handoff,
+                                             embedded_continuation=True).windows
+    except (ValueError, AttributeError):
+        return ()
+    # Cost budget: one discretionary boundary for this index, one real
+    # LEAN120 window now. Compare projected cue-only calls across the remaining
+    # index; unclassified points may later be cleared, and future text lengths
+    # are unknown. This is NOT a token/price or whole-film window guarantee.
+    remaining = len(saved.index.points) - len(used) - len(saved.cleared)
+    if len(windows) != 1 or remaining < len(pending):
+        return ()
+    baseline = (remaining + 119) // 120
+    projected = len(windows) + (remaining - len(pending) + 119) // 120
+    if projected - baseline > 1:
+        return ()
+    chars = sum(len(c.text) for c in windows[0].target)
+    # Startup 8 is a timing sample, NOT a ceiling on the next segment size.
+    # Conservative linear scaling of both observed cue and character load;
+    # retain the sample duration floor for smaller windows. Only an estimate.
+    estimate_ms = translate_ms * max(1, len(pending) / previous_count,
+                                     chars / previous_chars)
+    try:
+        hint = playback()
+    except Exception:
+        return ()  # optional telemetry, not a new prerequisite for translation
+    if hint is None:
+        return ()
+    position, age_ms = hint
+    if position < 0 or age_ms < 0:
+        return ()
+    cleared = set(saved.cleared)
+    deadline_ms = None
+    for ordinal in range(len(saved.index.points)):
+        # An unresolved indexed point might still overlap the playhead.
+        # Never classify it as silence, or reorder a retained segment.
+        if ordinal in cleared:
+            continue
+        if ordinal not in found:
+            return ()
+        start, end, _ = found[ordinal]
+        if ordinal not in used and end > position:
+            deadline_ms = max(0, (start - position) / 1.25 - age_ms)
+            break
+    if deadline_ms is None:
+        return ()
+    wait_ms = capture_ms * (120-len(pending)) / n
+    # Compare the estimated candidate duration now vs after capture wait.
+    # Earlier admission may reduce delay even when neither path meets deadline.
+    return pending if deadline_ms < wait_ms + estimate_ms else ()
+
+
+def prepare_segments(root, saved, worker, *, fast_start=False, early_ordinals=()):
     """Freeze new ordinal groups BEFORE any translation; no provider here.
 
     Caller is the existing single Owner for this media. EN snapshots must be
@@ -968,7 +1059,12 @@ def prepare_segments(root, saved, worker, *, fast_start=False):
         # The first manual segment can use already validated partial EN.
         # Historical segments retain their exact immutable membership.
         if not startup and len(pending) < limit and not saved.index_complete:
-            break
+            # Only the exact newly eligible continuation can be frozen early.
+            # Never split/rewrite a pre-existing segment or allow a stale hint
+            # to change membership after another capture.
+            if (not fast_start or not result or tuple(pending) != early_ordinals
+                    or any(len(seg.ordinals) < 120 for seg in result[1:])):
+                break
         seg = _segment_from_capture(saved, found, worker, len(result) + 1,
                                     tuple(pending[:limit]))
         _commit_new(folder / ("segment-%05d.json" % seg.number),
@@ -1026,7 +1122,8 @@ def aggregate_segments(root, saved, worker):
                              tuple(sorted(voice_runs)), len(saved.cleared))
 
 
-def translate_segments(root, saved, worker, *, on_aggregate=None, fast_start=False):
+def translate_segments(root, saved, worker, *, on_aggregate=None, fast_start=False,
+                       early_ordinals=()):
     """Run only the existing checkpointed worker on committed EN segments.
 
     This candidate helper is not an Owner lifecycle entry point. Caller
@@ -1035,7 +1132,8 @@ def translate_segments(root, saved, worker, *, on_aggregate=None, fast_start=Fal
     from owner_r2_progressive_registry import R2OwnerProgressiveRegistry
     if on_aggregate is not None and not callable(on_aggregate):
         raise SmartSeekUnavailable("SMART_SEEK_AGGREGATE_CALLBACK_INVALID")
-    plans = prepare_segments(root, saved, worker, fast_start=fast_start)
+    plans = prepare_segments(root, saved, worker, fast_start=fast_start,
+                             early_ordinals=early_ordinals)
     for seg in plans:
         if worker.job_fingerprint(seg.handoff) != seg.job:
             raise SmartSeekUnavailable("SMART_SEEK_SEGMENT_JOB_CHANGED")

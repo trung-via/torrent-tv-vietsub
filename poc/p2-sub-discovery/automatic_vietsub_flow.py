@@ -49,6 +49,7 @@ class AutoResult:
     embedded_reason: str | None = None
     # Per-invocation telemetry is not part of business-result identity.
     embedded_new_en: int = field(default=0, compare=False)
+    embedded_new_vi: int = field(default=0, compare=False)
     embedded_capture_ms: int | None = field(default=None, compare=False)
     embedded_translate_ms: int | None = field(default=None, compare=False)
 
@@ -87,6 +88,7 @@ class AutomaticVietsubFlow:
         self.emit = emit or (lambda _: None)
         self._model_preflight = model_preflight
         self._model_ready = False
+        self._adaptive_capture = None  # one volatile, exact-index timing sample
         self.dual_mode = dual_mode
         self.source_acquirer = source_acquirer
         self.torrent_sidecars: OwnerTorrServerSubtitleReader | None = None
@@ -293,43 +295,62 @@ class AutomaticVietsubFlow:
         return result
 
     def _embedded_step(self, media, fingerprint, selected, on_aggregate, *,
-                       manual_embedded=False, flow3=False):
+                       manual_embedded=False, flow3=False, adaptive_playback=None):
         """One bounded capture/translation step; never marks a whole film ready.
 
         The caller owns the existing event claim. P4 delivery is a consumer
         of durable VI; failure does not invalidate or replay a paid job.
         """
         from owner_embedded_smart_seek import (SmartSeekUnavailable, translate_segments,
-                                               is_range_transient)
+                                               is_range_transient, adaptive_membership)
         from automatic_lean120_worker import Lean120PreflightUnavailable
         catalog = DualSubtitleCatalog(self.cache_root, native=True)
         saved = catalog.read_embedded(media, fingerprint, selected,
                                       manual_embedded=manual_embedded, flow3=flow3)
         prior_count = len(saved.cues) if saved is not None else 0
-        started = monotonic()
-        try:
-            saved = catalog.capture_embedded(
-                media, fingerprint, selected, self.torrent_embedded_en,
-                manual_embedded=manual_embedded, flow3=flow3)
-        except SmartSeekUnavailable as exc:
-            # Retain the existing retry/consumer state, but expose the exact
-            # typed reason (no media identity, subtitle text or URL in logs).
-            self.emit("AUTO_EMBEDDED_CAPTURE_REASON=" + exc.code)
-            reason = exc.code
-            if (not is_range_transient(reason) and reason not in (
-                    "SMART_SEEK_WAIT_CACHE", "SMART_SEEK_TIME_BUDGET",
-                    "SMART_SEEK_READ_BUDGET", "SMART_SEEK_METADATA_UNAVAILABLE")):
-                raise
-            if saved is None:
-                return AutoResult("REVIEW_REQUIRED", embedded_state="WAIT_CACHE",
-                                  embedded_reason=reason,
-                                  embedded_capture_ms=round((monotonic()-started)*1000))
+        if not (manual_embedded or flow3):
+            adaptive_playback = None
+        early = adaptive_membership(self.cache_root, saved, self.worker,
+                                    adaptive_playback, self._adaptive_capture)
+        if early:
+            # Use already durable EN before another potentially cold read.
+            # The existing retry/claim path owns the next capture step.
+            capture_ms = new_en = 0
+            reason = "SMART_SEEK_ADAPTIVE_HANDOFF"
         else:
-            reason = saved.range_reason or saved.state
-            self.emit("AUTO_EMBEDDED_CAPTURE_REASON=" + reason)
-
-        capture_ms = round((monotonic()-started)*1000)
-        new_en = max(0, len(saved.cues)-prior_count)
+            started = monotonic()
+            try:
+                saved = catalog.capture_embedded(
+                    media, fingerprint, selected, self.torrent_embedded_en,
+                    manual_embedded=manual_embedded, flow3=flow3)
+            except SmartSeekUnavailable as exc:
+                # Retain the existing retry/consumer state, but expose the exact
+                # typed reason (no media identity, subtitle text or URL in logs).
+                self.emit("AUTO_EMBEDDED_CAPTURE_REASON=" + exc.code)
+                reason = exc.code
+                if (not is_range_transient(reason) and reason not in (
+                        "SMART_SEEK_WAIT_CACHE", "SMART_SEEK_TIME_BUDGET",
+                        "SMART_SEEK_READ_BUDGET", "SMART_SEEK_METADATA_UNAVAILABLE")):
+                    raise
+                if saved is None:
+                    return AutoResult("REVIEW_REQUIRED", embedded_state="WAIT_CACHE",
+                                      embedded_reason=reason,
+                                      embedded_capture_ms=round((monotonic()-started)*1000))
+            else:
+                reason = saved.range_reason or saved.state
+                self.emit("AUTO_EMBEDDED_CAPTURE_REASON=" + reason)
+            capture_ms = round((monotonic()-started)*1000)
+            new_en = max(0, len(saved.cues)-prior_count)
+            if callable(adaptive_playback) and new_en > 0:
+                self._adaptive_capture = (saved.index.source_fingerprint,
+                    saved.index.sha256, new_en, capture_ms, monotonic())
+            early = adaptive_membership(self.cache_root, saved, self.worker,
+                                        adaptive_playback, self._adaptive_capture)
+        # adaptive_membership verifies every previously assigned ordinal is
+        # already durably translated. Its unassigned membership excludes them.
+        prior_vi = len(saved.cues) - len(early) if early else None
+        if early:
+            self.emit("AUTO_EMBEDDED_ADAPTIVE_HANDOFF=YES")
 
         def deliver(aggregate):
             if aggregate is not None:
@@ -341,7 +362,8 @@ class AutomaticVietsubFlow:
         started = monotonic()
         try:
             aggregate = translate_segments(self.cache_root, saved, self.worker,
-                                           on_aggregate=deliver, fast_start=(manual_embedded or flow3))
+                                           on_aggregate=deliver, fast_start=(manual_embedded or flow3),
+                                           **({"early_ordinals": early} if early else {}))
         except Lean120PreflightUnavailable:
             # AGY discovery already had an effect. Do not route into the
             # old pre-provider retry exception, which releases the claim.
@@ -355,14 +377,16 @@ class AutomaticVietsubFlow:
                  else "PARTIAL" if count else "WAIT_CACHE")
         return AutoResult("REVIEW_REQUIRED", cue_count=len(saved.cues),
                           translated_cues=count, embedded_state=state, embedded_reason=reason,
-                          embedded_new_en=new_en, embedded_capture_ms=capture_ms,
+                          embedded_new_en=new_en,
+                          embedded_new_vi=max(0, count-prior_vi) if prior_vi is not None else 0,
+                          embedded_capture_ms=capture_ms,
                           embedded_translate_ms=round((monotonic()-started)*1000))
 
     def _selected_media_dual(self, media: Media, fingerprint: str,
                              local: object | None, *, selected=None,
                              on_embedded_aggregate=None,
                              embedded_resume_only=False,
-                             manual_embedded=False, flow3=False) -> AutoResult:
+                             manual_embedded=False, flow3=False, adaptive_playback=None) -> AutoResult:
         """Owner AI mode: cached EN, otherwise one AGY OpenSubtitles task.
 
         The older catalog's ai_en kind is deliberately preserved for P4 and
@@ -375,7 +399,8 @@ class AutomaticVietsubFlow:
         # Do not consult the external cache, native terminal or AGY here.
         if manual_embedded:
             return self._embedded_step(media, fingerprint, selected,
-                                       on_embedded_aggregate, manual_embedded=True)
+                                       on_embedded_aggregate, manual_embedded=True,
+                                       **({"adaptive_playback": adaptive_playback} if adaptive_playback is not None else {}))
         # Temporary Brain-inbox mode always verifies a staged file first.
         # A legacy AI cache without the matching staged EN cannot win merely
         # because its film key matches. Never silently use stale subtitles.
@@ -403,7 +428,8 @@ class AutomaticVietsubFlow:
                 if embedded_resume_only or (mkv and catalog.read_embedded(
                         media, fingerprint, selected, flow3=True) is not None):
                     return self._embedded_step(media, fingerprint, selected,
-                                               on_embedded_aggregate, flow3=True)
+                                               on_embedded_aggregate, flow3=True,
+                                               **({"adaptive_playback": adaptive_playback} if adaptive_playback is not None else {}))
                 state = self.torrent_embedded_en.inspect_english(media, multilingual=mkv)
                 self.emit("AUTO_F3_EMBEDDED_EN=" + state)
                 en_asset = None
@@ -411,7 +437,8 @@ class AutomaticVietsubFlow:
                     if mkv:
                         try:
                             return self._embedded_step(media, fingerprint, selected,
-                                                       on_embedded_aggregate, flow3=True)
+                                                       on_embedded_aggregate, flow3=True,
+                                               **({"adaptive_playback": adaptive_playback} if adaptive_playback is not None else {}))
                         except SmartSeekUnavailable as exc:
                             # Known EN, but no usable Smart Seek text/index.
                             # Reuse the complete local extractor only for
@@ -585,7 +612,7 @@ class AutomaticVietsubFlow:
                        verified_selected_file=None,
                        on_embedded_aggregate=None,
                        embedded_resume_only=False,
-                       manual_embedded=False, flow3=False) -> AutoResult:
+                       manual_embedded=False, flow3=False, adaptive_playback=None) -> AutoResult:
         """A single owner-local call from an existing TV/media selection event.
 
         Search exactly once, download the unique highest-confidence source
@@ -661,7 +688,8 @@ class AutomaticVietsubFlow:
                 selected=verified_selected_file,
                 on_embedded_aggregate=on_embedded_aggregate,
                 embedded_resume_only=embedded_resume_only,
-                manual_embedded=manual_embedded, flow3=flow3)
+                manual_embedded=manual_embedded, flow3=flow3,
+                **({"adaptive_playback": adaptive_playback} if adaptive_playback is not None else {}))
 
         cached = self._reuse_source(
             video_name, source_fingerprint=source_fingerprint)
