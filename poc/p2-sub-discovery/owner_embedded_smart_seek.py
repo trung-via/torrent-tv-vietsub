@@ -196,6 +196,7 @@ class WarmRangeReader:
         self.stream_buffer = stream_buffer
         self.direct_ranges = direct_ranges
         self.optimize = bool(optimize and direct_ranges)
+        self.group_hints = set()  # per-step indexed demand, never persisted
         self.metrics = dict(cache_calls=0, cache_ms=0, range_ms=0,
                             warm_requests=0, cold_requests=0, timeouts=0,
                             coalesced=0, fallback=0)
@@ -281,7 +282,8 @@ class WarmRangeReader:
                     for j in range(1, WARM_GROUP_WINDOWS):
                         nxt = hi + 1 + (j-1)*WINDOW
                         candidate = min(nxt+WINDOW-1, self.size-1)
-                        if (nxt >= self.size or nxt in self.windows or nxt in self.failed_windows
+                        if (nxt >= self.size or nxt not in self.group_hints
+                                or nxt in self.windows or nxt in self.failed_windows
                                 or self.bytes+candidate-lo+1 > MAX_PAYLOAD
                                 or not self.warm(lo, candidate)):
                             break
@@ -840,6 +842,15 @@ def capture(reader, *, prior=None, max_new=120, multilingual=False,
                     if rp is not None else 0, i))
     elif rp is not None:
         ready.sort(key=lambda i: (abs((index.segment + index.points[i][1]) // p - rp), i))
+    if reader.optimize:
+        # Only windows predicted by the indexed demand of this bounded step.
+        # Hints cannot authorize a read or substitute for actual EBML validation.
+        for ordinal in ready[:max_new]:
+            _, co, rel = index.points[ordinal]
+            at = index.segment + co
+            for hint in (at, at+11, at+5+rel, at+12+rel):
+                if 0 <= hint < reader.size:
+                    reader.group_hints.add(hint//WINDOW*WINDOW)
     clusters = {}
     state = "SMART_SEEK_WAIT_CACHE"
     range_reason = None

@@ -411,7 +411,7 @@ class R2RollingTests(unittest.TestCase):
             return EmbeddedCapture(index, tuple((i,i*2000,i*2000+1000,"Line %d"%i)
                 for i in range(n)), "SMART_SEEK_PARTIAL", n)
         for case in ("provider_first", "capture_first", "capture_transient",
-                     "capture_fatal", "provider_unknown", "serial", "continuous", "bounded"):
+                     "capture_fatal", "provider_unknown", "serial", "continuous", "bounded", "stop_during_second"):
             with self.subTest(case=case), tempfile.TemporaryDirectory() as tmp:
                 root = Path(tmp)
                 cache = root/"cache"
@@ -435,18 +435,21 @@ class R2RollingTests(unittest.TestCase):
                 flow.set_torrent_embedded_en(reader)
                 counts = []
                 def capture_next(*args, **kwargs):
-                    if case in ("continuous", "bounded"):
+                    if case in ("continuous", "bounded", "stop_during_second"):
                         step = len(counts)
-                        self.assertEqual(kwargs["capture_limit"], 60-20*step if case=="continuous" else 60-5*step)
+                        self.assertEqual(kwargs["capture_limit"], 60-20*step if case in ("continuous","stop_during_second") else 60-5*step)
                         self.assertEqual("stop_capture" in kwargs, step > 0)
                         if step:
                             self.assertFalse(kwargs["stop_capture"]())
                         counts.append(step)
                         entered.set()
-                        saved = snap(8+(20 if case=="continuous" else 5)*(step+1))
+                        saved = snap(8+(20 if case in ("continuous","stop_during_second") else 5)*(step+1))
                         save_capture(cache,saved)
-                        if step==2:
+                        if step==2 or (step==1 and case=="stop_during_second"):
                             captured.set()
+                        if step==1 and case=="stop_during_second":
+                            self.assertTrue(published.wait(5), "VI must commit before second capture drains")
+                            self.assertTrue(kwargs["stop_capture"]())
                         return saved
                     self.assertEqual(kwargs["capture_limit"],60)
                     self.assertTrue(kwargs["direct_ranges"])
@@ -497,7 +500,7 @@ class R2RollingTests(unittest.TestCase):
                         self.assertEqual(result.translated_cues,8)
                         self.assertEqual(result.embedded_new_vi,8)
                         self.assertEqual(result.embedded_new_en,
-                            60 if case in ("provider_first","capture_first","continuous") else 15 if case=="bounded" else 0)
+                            60 if case in ("provider_first","capture_first","continuous") else 15 if case=="bounded" else 40 if case=="stop_during_second" else 0)
                         if case == "capture_transient":
                             self.assertEqual(result.embedded_reason,"SMART_SEEK_RANGE_TIMEOUT")
                     latest = load_capture(cache,FP,10000)
@@ -510,9 +513,9 @@ class R2RollingTests(unittest.TestCase):
                     self.assertFalse((folder/"active.lock").exists())
                     self.assertTrue(published.is_set())
                     self.assertEqual(len(fake.calls),1)
-                    self.assertEqual(extract.call_count,0 if case == "serial" else 3 if case in ("continuous","bounded") else 1)
+                    self.assertEqual(extract.call_count,0 if case == "serial" else 3 if case in ("continuous","bounded") else 2 if case=="stop_during_second" else 1)
                     self.assertEqual(len(latest.cues),68 if case in
-                        ("provider_first","capture_first","continuous") else 23 if case=="bounded" else 8)
+                        ("provider_first","capture_first","continuous") else 23 if case=="bounded" else 48 if case=="stop_during_second" else 8)
 
     def _exercise_embedded_aggregate(self, *, manual, flow3=False, language="en", bitmap=False):
         from owner_embedded_smart_seek import (

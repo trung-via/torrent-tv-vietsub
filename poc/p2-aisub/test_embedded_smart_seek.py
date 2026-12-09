@@ -796,6 +796,7 @@ class EmbeddedSmartSeekTests(unittest.TestCase):
                     "Pieces":{str(i):{"Id":i,"Completed":warm} for i in range(8)},"Readers":[]}
                 reader=WarmRangeReader(size=size,torrent_hash=H,source_fingerprint="b"*64,
                     direct_ranges=True,optimize=optimize,cache_fetch=lambda:cache,range_fetch=fetch)
+                reader.group_hints.update(i*WINDOW for i in range(4))
                 for i in range(4):
                     self.assertEqual(reader.get(i*WINDOW+19,12),blob[i*WINDOW+19:i*WINDOW+31])
                 self.assertEqual(len(calls),expected)
@@ -817,6 +818,7 @@ class EmbeddedSmartSeekTests(unittest.TestCase):
                     return b"x"*(hi-lo+1)
                 reader=WarmRangeReader(size=size,torrent_hash=H,source_fingerprint="b"*64,
                     direct_ranges=True,optimize=True,cache_fetch=lambda:cache,range_fetch=fetch)
+                reader.group_hints.update(i*WINDOW for i in range(4))
                 if code.endswith("MISMATCH"):
                     with self.assertRaisesRegex(SmartSeekUnavailable,code):reader.get(0,12)
                     self.assertEqual(len(calls),1)
@@ -825,6 +827,23 @@ class EmbeddedSmartSeekTests(unittest.TestCase):
                     self.assertEqual(reader.get(0,12),b"x"*12)
                     self.assertEqual(len(calls),2)
                     self.assertEqual(reader.metrics["fallback"],1)
+    def test_avd16_sparse_warm_index_does_not_prefetch_unneeded_windows(self):
+        from owner_embedded_smart_seek import WINDOW
+        size=WINDOW*8
+        cache={"Hash":H,"PiecesLength":WINDOW,"PiecesCount":8,
+               "Pieces":{str(i):{"Id":i,"Completed":True} for i in range(8)},"Readers":[]}
+        calls=[]
+        def fetch(lo,hi):
+            calls.append((lo,hi))
+            return b"x"*(hi-lo+1)
+        reader=WarmRangeReader(size=size,torrent_hash=H,source_fingerprint="b"*64,
+            direct_ranges=True,optimize=True,cache_fetch=lambda:cache,range_fetch=fetch)
+        reader.group_hints.update((0,4*WINDOW))
+        self.assertEqual(reader.get(0,12),b"x"*12)
+        self.assertEqual(reader.get(4*WINDOW,12),b"x"*12)
+        self.assertEqual(calls,[(0,WINDOW-1),(4*WINDOW,5*WINDOW-1)])
+        self.assertEqual(reader.bytes,2*WINDOW)
+
     def test_avd16_playback_priority_and_cooperative_stop(self):
         blob=fixture(100)
         count=(len(blob)+65535)//65536
