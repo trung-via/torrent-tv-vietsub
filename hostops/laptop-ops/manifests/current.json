@@ -4,6 +4,6 @@
   "category": "owner-maintenance",
   "risk": "ROUTINE",
   "script_path": "hostops/laptop-ops/operations/owner-g1-rca-install.ps1",
-  "script_sha256": "42c48bbc2caf06021c0ecdc04ef16421c1c8f690d1497baefdacda1e11390a61",
+  "script_sha256": "778d2fef74534547216ce3665d063c60e2f4de3143436e3e253ab1ded40b1a3f",
   "arguments": []
 }
