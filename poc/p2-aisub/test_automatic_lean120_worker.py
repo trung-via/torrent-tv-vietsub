@@ -83,6 +83,35 @@ class AutoLean120WorkerTests(unittest.TestCase):
         self.root = Path(self.temp.name) / "private-state"
         self.provider = FakeAntigravity()
 
+    def test_ah06_trace_counts_real_attempts_not_checkpoint_restore(self):
+        observations = []
+        def trace(stage, **data):
+            observations.append((stage, data))
+        worker = AutomaticLean120Worker(state_root=self.root, profile=PROFILE,
+            glossary={}, runner=self.provider, provider_trace=trace)
+        source = AssumedEnglishSubtitle.from_supplied(
+            media_key=MEDIA, fmt="srt", source_bytes=source_srt(8))
+        first = worker.run(source)
+        self.assertEqual([s for s, _ in observations],
+                         ["P2_AGY_WINDOW_START", "P2_AGY_WINDOW_END"])
+        self.assertEqual(observations[0][1]["cues"], 8)
+        self.assertEqual(observations[0][1]["job"], worker.job_fingerprint(source))
+        self.assertEqual(observations[1][1]["outcome"], "RESULT_RETURNED")
+        self.assertGreaterEqual(observations[1][1]["elapsed_ms"], 0)
+        self.assertEqual(worker.run(source), first)
+        self.assertEqual(len(self.provider.calls), 1)
+        self.assertEqual(len(observations), 2)
+        # Diagnostic failure is not a provider or checkpoint failure.
+        def broken(*args, **kwargs):
+            raise RuntimeError("trace unavailable")
+        other = AssumedEnglishSubtitle.from_supplied(
+            media_key=OTHER, fmt="srt", source_bytes=source_srt(8))
+        worker.provider_trace = broken
+        self.assertTrue(worker.run(other).complete)
+        self.assertEqual(len(self.provider.calls), 2)
+        self.assertTrue(worker.run(other).complete)
+        self.assertEqual(len(self.provider.calls), 2)
+
     def worker(self, **kwargs):
         return AutomaticLean120Worker(
             state_root=kwargs.pop("state_root", self.root),
