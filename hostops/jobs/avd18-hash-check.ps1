@@ -2,8 +2,17 @@
 Set-StrictMode -Version Latest
 $ErrorActionPreference='Stop'
 if($env:GITHUB_REPOSITORY -cne 'trung-via/torrent-tv-vietsub' -or $env:RUNNER_NAME -cne 'torrent-tv-vietsub-win' -or $env:RUNNER_OS -cne 'Windows'){throw 'AVD18_WRONG_RUNNER'}
-$parent=(& git rev-parse HEAD~3).Trim()
-if($LASTEXITCODE -ne 0 -or $parent -cne '28bc6bc5cfaf26e3ef2ae124ef3197b86cc83806'){throw 'AVD18_CANDIDATE_DRIFT'}
+$pins=[ordered]@{
+    'hostops/jobs/owner-laptop-ops-dispatch.ps1'='153f22bbe7affb4b882bec7cba1e2e14fbeb6a9f'
+    'hostops/laptop-ops/manifests/current.json'='340fe1f724e25b4f8bb4d93124a1120c0f8979e4'
+    'hostops/laptop-ops/operations/owner-avd18-sherlock-dialogue-read.ps1'='c66f659c0373c28e1cefb27fe30cb93edc68c229'
+    'hostops/laptop-ops/test_avd18_hash_isolation.py'='e068f9df35cf397b26a6584b05273be8576a6e51'
+}
+foreach($p in $pins.Keys){
+    $actual=(& git rev-parse ('HEAD:'+$p)).Trim()
+    if($LASTEXITCODE -ne 0 -or $actual -cne $pins[$p]){throw 'AVD18_CANDIDATE_BLOB_DRIFT'}
+}
+Write-Output 'AVD18_EXACT_SOURCE_BLOBS_PASS'
 foreach($f in @('hostops/jobs/owner-laptop-ops-dispatch.ps1','hostops/laptop-ops/operations/owner-avd18-sherlock-dialogue-read.ps1')){
  $t=$null;$e=$null
  [System.Management.Automation.Language.Parser]::ParseFile((Join-Path $env:GITHUB_WORKSPACE $f),[ref]$t,[ref]$e)|Out-Null
