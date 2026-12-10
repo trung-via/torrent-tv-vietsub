@@ -58,29 +58,41 @@ def main():
     if len(ordered)>1 and ordered[0][0]==ordered[1][0]:return {"status":"AMBIGUOUS_LATEST_EVENT"}
     _,e,a=ordered[0];fp=e["source_fingerprint"]
     worker=AutomaticLean120Worker(state_root=base/"P2/auto-lean120-state",profile=load_profile(root/"app/poc/p2-aisub/translator_profile.json"),glossary={},first_window_cues=20,preserve_hydrogen_jobs=True)
-    options=[fp,hashlib.sha256(("TTV-MANUAL-EMBEDDED-MULTI-V1:"+fp).encode()).hexdigest(),hashlib.sha256(("TTV-EMBEDDED-PGS-JPN-V1:"+fp).encode()).hexdigest()]
-    found=[(key,sorted((cache/".embedded-en"/key).glob("capture-*.json"))) for key in options]
-    found=[(key,p) for key,p in found if p]
-    if len(found)>1:return {"status":"AMBIGUOUS_CAPTURE"}
-    if len(found)==1 and a.get("source_mode") in ("EMBEDDED","F3","AUTO"):
-        key,paths=found[0];last=read(paths[-1])["payload"]; saved=load_capture(cache,key,last["index"]["file_size"])
-        agg=aggregate_segments(cache,saved,worker)
-        if agg is None:return {"status":"NO_VERIFIED_VI"}
-        source={n:(s,t,txt) for n,s,t,txt in saved.cues}
-        pairs=[(n+1,source[n][0],source[n][1],source[n][2],c.text) for n,c in zip(agg.ordinals,parse_cues(agg.payload,"srt"))]
-        complete=agg.index_complete; language=saved.index.source_language
-    else:
-        media=Media(a["server_id"],a["torrent_hash"],a["file_index"],e["selected_video_filename"])
-        receipt=DualSubtitleCatalog(cache,native=True).read(media,fp,"f3_en" if a.get("source_mode")=="F3" else "ai_en")
-        if receipt is None:return {"status":"NO_VERIFIED_SOURCE"}
+    mode=a.get("source_mode","auto")
+    if mode not in ("auto","embedded","f3"):return {"status":"UNVERIFIED_SOURCE_MODE"}
+    media=Media(a["server_id"],a["torrent_hash"],a["file_index"],e["selected_video_filename"])
+    catalog=DualSubtitleCatalog(cache,native=True)
+    receipt=None if mode=="embedded" else catalog.read(media,fp,"f3_en" if mode=="f3" else "ai_en")
+    if receipt is not None:
         handoff=prepare_local_translation_source(CachedEnReceipt(receipt.file,receipt.sha256,receipt.cues,language=receipt.language),private_root=cache)
         rev=R2OwnerProgressiveRegistry._committed_revision(worker,handoff)
         if rev is None:return {"status":"NO_VERIFIED_VI"}
         src=parse_cues(pathlib.Path(receipt.file).read_bytes(),"srt")
         vi=parse_cues(rev.payload,"srt")
-        if any((x.start_ms,x.end_ms)!=(y.start_ms,y.end_ms) for x,y in zip(src,vi)):return {"status":"TIMELINE_MISMATCH"}
+        if len(vi)>len(src) or len(vi)!=rev.translated_count or any((x.start_ms,x.end_ms)!=(y.start_ms,y.end_ms) for x,y in zip(src,vi)):return {"status":"TIMELINE_MISMATCH"}
         pairs=[(i+1,x.start_ms,x.end_ms,x.text,y.text) for i,(x,y) in enumerate(zip(src,vi))]
         complete=rev.complete;language=receipt.language
+    else:
+        from owner_embedded_smart_seek import load_manual_capture
+        from agy_v13_native_producer import retained_native_no_source
+        if mode=="auto" and not retained_native_no_source(cache,media):return {"status":"AUTO_EMBEDDED_ADMISSION_UNVERIFIED"}
+        if not media.filename.lower().endswith(".mkv"):return {"status":"NO_VERIFIED_COMPLETE_SOURCE"}
+        options=[fp,hashlib.sha256(("TTV-MANUAL-EMBEDDED-MULTI-V1:"+fp).encode()).hexdigest()]
+        if mode=="embedded":options.append(hashlib.sha256(("TTV-EMBEDDED-PGS-JPN-V1:"+fp).encode()).hexdigest())
+        found=[(key,sorted((cache/".embedded-en"/key).glob("capture-*.json"))) for key in options]
+        found=[(key,p) for key,p in found if p]
+        if not found:return {"status":"NO_VERIFIED_CAPTURE_"+mode.upper()}
+        sizes={read(paths[-1],32*1024*1024)["payload"]["index"]["file_size"] for key,paths in found}
+        if len(sizes)!=1:return {"status":"CAPTURE_SIZE_CONFLICT"}
+        saved=load_manual_capture(cache,fp,sizes.pop(),allow_pgs=mode=="embedded")
+        if saved is None:return {"status":"NO_VERIFIED_CAPTURE_"+mode.upper()}
+        agg=aggregate_segments(cache,saved,worker)
+        if agg is None:return {"status":"NO_VERIFIED_VI"}
+        source={n:(s,t,txt) for n,s,t,txt in saved.cues}
+        vi=parse_cues(agg.payload,"srt")
+        if len(vi)!=len(agg.ordinals):return {"status":"TIMELINE_MISMATCH"}
+        pairs=[(n+1,source[n][0],source[n][1],source[n][2],c.text) for n,c in zip(agg.ordinals,vi)]
+        complete=agg.index_complete; language=saved.index.source_language
     if not pairs:return {"status":"NO_VERIFIED_PAIRS"}
     # Heuristic cue labels, not inferred speaker/emotion facts. Retain local
     # neighboring cue context for listening review. No synthetic subtitle edits.
