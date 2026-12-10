@@ -245,6 +245,56 @@ if ($manifest.operation -ceq 'owner-flow3-agy-trace-comparison') {
     Write-Output 'HOSTOPS_TRACE_RECEIPT_ONLY_NO_REPLAY'
     return
 }
+# Scoped ADB01 recovery: the previous operation's own terminal stage proved
+# it connected the Redmi, but the long-lived daemon left its task running.
+# Preserve verified local target + exact request + evidence before retiring only
+# that maintenance instance. Never kill the daemon directly or touch OwnerAgent.
+if ($manifest.script_path -ceq 'hostops/laptop-ops/operations/owner-adb-autoreconnect.ps1') {
+    $sp=Join-Path $env:ProgramData 'TorrentTVVietsub\LaptopHostOps'
+    $rq=Join-Path $sp 'Requests\request.json'
+    $hist=Join-Path $sp 'History'
+    $old=Get-Content -LiteralPath $rq -Raw|ConvertFrom-Json
+    if($old.source_commit -cne '42e8a38fc8032021313c3a431c2236cbe05b247f' -or $old.nonce -cne '19dcaaab9957412ab8f0e2a910a1ddf0'){throw 'ADB01_PRIOR_REQUEST_DRIFT'}
+    $st=Get-Content -LiteralPath (Join-Path $sp ('Receipts\odyssey-stage-'+$old.nonce+'.json')) -Raw|ConvertFrom-Json
+    if($st.schema -cne 'TTV-ODYSSEY-STAGE-V1' -or $st.nonce -cne $old.nonce -or $st.reason -cne 'ADB_RESTORE_CONNECTED_REDMI_VERIFIED'){throw 'ADB01_PRIOR_STAGE_UNVERIFIED'}
+    if($task.Description -cne 'TTV_LAPTOP_HOSTOPS_OWNER_INTERACTIVE_ROUTINE_V1' -or (SidOf ([string]$task.Principal.UserId)) -cne (SidOf ([string]$owner.Principal.UserId)) -or [string]$task.Principal.LogonType -ine 'Interactive' -or [string]$task.Principal.RunLevel -ine 'Limited' -or @($task.Actions).Count -ne 1 -or [string]$task.Actions[0].Arguments -cnotmatch '\A-NoLogo -NoProfile -NonInteractive -File "[A-Z]:\\[^"\r\n]*\\TorrentTVVietsub\\OwnerBridge\\Maintenance\\owner-laptop-ops-helper\.ps1"\z'){throw 'ADB01_TASK_IDENTITY_DRIFT'}
+    $seed=Join-Path $hist ('adb01-target-'+$old.nonce+'.json')
+    $arch=Join-Path $hist ('request-'+$old.nonce+'.json')
+    $unknown=Join-Path $hist ('unknown-effect-'+$old.nonce+'.json')
+    if((Test-Path -LiteralPath $arch) -or (Test-Path -LiteralPath $unknown)){throw 'ADB01_PRIOR_ARCHIVE_RECONCILE'}
+    if(!(Test-Path -LiteralPath $seed)){
+        $listen=@(Get-NetTCPConnection -State Listen -LocalPort 5037 -ErrorAction SilentlyContinue|Select-Object -ExpandProperty OwningProcess -Unique)
+        if($listen.Count -ne 1 -or (Get-Process -Id $listen[0]).ProcessName -ine 'adb'){throw 'ADB01_SERVER_NOT_VERIFIED'}
+        $adb='C:\TOOL\Android-SDK\platform-tools\adb.exe'
+        $dev=@(& $adb -H 127.0.0.1 -P 5037 devices 2>$null)
+        $ready=@($dev|Where-Object{$_ -match '^\S+\s+device(?:\s|$)'})
+        if($LASTEXITCODE -ne 0 -or $ready.Count -ne 1){throw 'ADB01_TARGET_NOT_READY'}
+        $endpoint=($ready[0] -split '\s+')[0]
+        if($endpoint -cnotmatch '^(?<ip>(?:192\.168|10\.\d{1,3}|172\.(?:1[6-9]|2\d|3[01]))\.\d{1,3}\.\d{1,3}):5555$'){throw 'ADB01_TARGET_ENDPOINT_UNVERIFIED'}
+        foreach($p in @(@('ro.product.model','MiTV-ASTR0'),@('ro.product.device','blueplanet'),@('ro.build.version.sdk','30'))){
+            $v=((& $adb -H 127.0.0.1 -P 5037 -s $endpoint shell getprop $p[0] 2>$null)|Out-String).Trim()
+            if($LASTEXITCODE -ne 0 -or $v -cne $p[1]){throw 'ADB01_TARGET_IDENTITY_MISMATCH'}
+        }
+        $id=((& $adb -H 127.0.0.1 -P 5037 -s $endpoint shell getprop ro.serialno 2>$null)|Out-String).Trim()
+        if($LASTEXITCODE -ne 0 -or $id -cnotmatch '^[A-Za-z0-9._-]{4,128}$' -or $id -in @('unknown','00000000')){throw 'ADB01_TARGET_SERIAL_UNVERIFIED'}
+        $pkg=@(& $adb -H 127.0.0.1 -P 5037 -s $endpoint shell pm path com.spacesarmat.omp.test 2>$null)
+        if($LASTEXITCODE -ne 0 -or @($pkg|Where-Object{$_ -match '^package:'}).Count -ne 1){throw 'ADB01_TARGET_PACKAGE_UNVERIFIED'}
+        $bytes=[Text.Encoding]::UTF8.GetBytes((@{schema='TTV-ADB01-TARGET-V1';endpoint=$endpoint;identity=$id}|ConvertTo-Json -Compress))
+        $fs=[IO.File]::Open($seed,[IO.FileMode]::CreateNew,[IO.FileAccess]::Write,[IO.FileShare]::None)
+        try{$fs.Write($bytes,0,$bytes.Length);$fs.Flush($true)}finally{$fs.Dispose()}
+    }
+    Write-Output 'ADB01_VERIFIED_TARGET_SAVED_PRIVATE'
+    if([string]$task.State -ceq 'Running'){
+        Stop-ScheduledTask -TaskName $name -TaskPath '\' -ErrorAction Stop
+        for($i=0;$i -lt 15;$i++){Start-Sleep -Seconds 1;$task=Get-ScheduledTask -TaskName $name -TaskPath '\';if([string]$task.State -ceq 'Ready'){break}}
+    }
+    if([string]$task.State -cne 'Ready'){throw 'ADB01_PRIOR_TASK_NOT_READY'}
+    $hash=(Get-FileHash -LiteralPath $rq -Algorithm SHA256).Hash
+    Move-Item -LiteralPath $rq -Destination $arch -ErrorAction Stop
+    if((Get-FileHash -LiteralPath $arch -Algorithm SHA256).Hash -cne $hash){throw 'ADB01_ARCHIVE_HASH_MISMATCH'}
+    [IO.File]::WriteAllText($unknown,(@{schema='TTV-HOSTOPS-UNKNOWN-EFFECT-V1';nonce=$old.nonce;source_commit=$old.source_commit;state='ARCHIVED_NO_REPLAY';reconciliation_source=$commit;observed_stage=$st.reason}|ConvertTo-Json -Compress))
+    Write-Output 'ADB01_PRIOR_REQUEST_ARCHIVED_NO_REPLAY'
+}
 if ([string]$task.State -cne 'Ready' -or
     [string]$task.Description -cne 'TTV_LAPTOP_HOSTOPS_OWNER_INTERACTIVE_ROUTINE_V1' -or
     [string]$task.Principal.LogonType -ine 'Interactive' -or
