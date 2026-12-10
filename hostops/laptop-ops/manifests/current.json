@@ -1,9 +1,9 @@
 {
   "schema": "TTV-LAPTOP-HOSTOPS-OPERATION-V1",
-  "operation": "owner-avd17-r4c-demo",
-  "category": "development",
+  "operation": "owner-g1-rca-install",
+  "category": "owner-maintenance",
   "risk": "ROUTINE",
-  "script_path": "hostops/laptop-ops/operations/owner-avd17-r4c-demo.ps1",
-  "script_sha256": "a44392c84ee4b8c244134d138241114d2049b12b3262e27e4f21dcae317852d4",
+  "script_path": "hostops/laptop-ops/operations/owner-g1-rca-install.ps1",
+  "script_sha256": "439be32bf6a546aaf311f0a51d28d598f4840b90de910f8392fce4d1f47203f0",
   "arguments": []
 }
