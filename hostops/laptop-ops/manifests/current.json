@@ -3,7 +3,7 @@
   "operation": "owner-adb-reconnect",
   "category": "owner-maintenance",
   "risk": "ROUTINE",
-  "script_path": "hostops/laptop-ops/operations/owner-adb-reconnect.ps1",
-  "script_sha256": "0fcb5e5fb9fa889aa4cf95ae4dd46d3ad5e53ae47b2452bb4d7bcefbf4d13be4",
+  "script_path": "hostops/laptop-ops/operations/owner-adb-autoreconnect.ps1",
+  "script_sha256": "f8599e935aa665f15bed53495cf8fe17372b0e5b43cfa01a0088b63b2653d182",
   "arguments": []
 }
