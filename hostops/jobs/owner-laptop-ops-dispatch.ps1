@@ -91,6 +91,11 @@ $parseErrors = $null
 [System.Management.Automation.Language.Parser]::ParseFile($operationFile, [ref]$tokens, [ref]$parseErrors) | Out-Null
 if (@($parseErrors).Count -ne 0) { throw 'HOSTOPS_OWNER_OPS_OPERATION_PARSE_FAILED' }
 Write-Output 'HOSTOPS_OWNER_OPS_OPERATION_PARSE=PASS'
+if($manifest.operation -ceq 'owner-avd18-dialogue-audition'){
+    & py -3 -B -m unittest discover -s hostops/laptop-ops -p test_avd18_hash_isolation.py
+    if($LASTEXITCODE -ne 0){throw 'AVD18_AUDITION_SOURCE_TEST_FAILED'}
+    Write-Output 'AVD18_AUDITION_SOURCE_TEST_PASS'
+}
 $name = 'TorrentTV-Vietsub-Laptop-HostOps'
 $task = Get-ScheduledTask -TaskName $name -TaskPath '\' -ErrorAction SilentlyContinue
 if ($manifest.operation -ceq 'owner-ts-ebml-range-readonly') {
