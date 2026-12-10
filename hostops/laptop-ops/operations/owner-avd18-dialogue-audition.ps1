@@ -104,8 +104,30 @@ def choose(rows,limit=6):
   row,parts=rows.pop(i);chosen.append((row,parts));covered.update(row["labels"])
  return chosen,covered
 eligible,whole=eligible_rows(pool)
-strategy="PHRASE" if eligible else "SAMPLING"
-chosen,covered=choose(eligible if eligible else whole)
+# V3: retain exactly the six V2 PHRASE cases; reuse their verified A audio.
+strategy="SAMPLING"
+chosen,covered=choose(eligible)
+previous=source.parent/"TorrentTV-AVD18-Audition-9f6444ecc9e644d09213498754d2b704"
+old_report=previous/"report.json"
+assert not previous.is_symlink() and not old_report.is_symlink() and 0<old_report.stat().st_size<=1048576
+prior_hash=sha(old_report);prior=json.loads(old_report.read_bytes())
+assert prior["schema"]=="TTV-AVD18-PRIVATE-AUDITION-V1" and prior["complete"] is True
+assert prior["strategy"]=="PHRASE" and prior["source_sha256"]==source_hash
+assert (prior["pool_count"],prior["phrase_eligible"],prior["selected"],prior["fit_better"],prior["fit_worse"],prior["fit_equal"])==(85,25,6,0,3,9)
+assert len(chosen)==6 and len(prior["rows"])==24 and len(prior["montages"])==4
+old_rows={}
+for r in prior["rows"]:
+ assert r["voice"] in ("MA","HM") and r["arm"] in ("A","B") and type(r["case"]) is int and 1<=r["case"]<=6
+ key=(r["voice"],r["case"],r["arm"])
+ assert key not in old_rows and r["file"]==f'{r["voice"]}-{r["case"]:02d}-{r["arm"]}.wav'
+ p=previous/r["file"];assert not p.is_symlink() and sha(p)==r["sha256"]
+ row=chosen[r["case"]-1][0]
+ assert r["ordinal"]==row["ordinal"] and r["cue_ms"]==row["end_ms"]-row["start_ms"]
+ old_rows[key]=r
+for r in prior["montages"]:
+ assert re.fullmatch(r"(MA|HM)-[AB]-Audition\.wav",r["file"])
+ p=previous/r["file"];assert not p.is_symlink() and sha(p)==r["sha256"]
+assert len(old_rows)==24
 stage("SAMPLE_SELECTION")
 assert chosen,"NO_SAFE_AUDITION_EXAMPLE"
 out.mkdir(exist_ok=False)
@@ -128,6 +150,7 @@ def put(name,raw):
  assert wave_read(p)[0]==raw
  return sha(p)
 sampling_temperature=None
+sampling_default=None
 def chunks(cue,vid,parts,arm):
  if arm=="A":
   yield from engine.stream(cue,voice_id=vid);return
@@ -150,14 +173,24 @@ try:
   sig=inspect.signature(engine._open().infer_stream)
   default=sig.parameters["temperature"].default
   assert isinstance(default,(int,float)),"SDK_TEMPERATURE_DEFAULT_UNVERIFIED"
-  sampling_temperature=0.65 if abs(float(default)-0.65)>0.001 else 0.8
+  sampling_default=float(default)
+  sampling_temperature=0.65 if abs(sampling_default-0.65)>0.001 else 0.8
  stage("SYNTHESIS")
  for voice,vid in (("MA",ADAPTIVE_VOICE_ID),("HM",HA_MY_VOICE_ID)):
   for i,(row,parts) in enumerate(chosen,1):
    text=" ".join(row["vi"].split());assert " ".join(parts)==text
    for arm in ("A","B"):
     n,s,t=row["ordinal"],row["start_ms"],row["end_ms"]
-    key=hashlib.sha256(json.dumps(["AVD18-PRIVATE-AB-V2",source_hash,vid,n,arm,strategy,sampling_temperature,text],ensure_ascii=False).encode()).hexdigest()
+    if arm=="A":
+     old=old_rows[(voice,i,"A")]
+     raw,peak=wave_read(previous/old["file"])
+     audio_ms=max(1,(len(raw)//2*1000+sr//2)//sr)
+     assert audio_ms==old["audio_ms"] and assess_voice_fit(cue_duration_ms=t-s,audio_duration_ms=audio_ms)==old["fit"]
+     name=f"{voice}-{i:02d}-A.wav";digest=put(name,raw);assert digest==old["sha256"]
+     montage.setdefault((voice,arm),[]).append(raw)
+     rows.append(dict(old,reused=True))
+     continue
+    key=hashlib.sha256(json.dumps(["AVD18-PRIVATE-AB-V3",source_hash,vid,n,arm,strategy,sampling_temperature,text],ensure_ascii=False).encode()).hexdigest()
     cue=NarrationCue(n,s,t,text,key,mastering_profile=CINEMATIC_MASTERING_PROFILES[vid])
     before=time.perf_counter()
     rec,new=store.synthesize(cue,chunks(cue,vid,parts,arm));assert new
@@ -170,7 +203,7 @@ try:
 finally:
  engine.close()
 stage("OUTPUT_VERIFY")
-assert sha(source)==source_hash and sha(profile)==HA_MY_PROFILE_SHA256
+assert sha(source)==source_hash and sha(profile)==HA_MY_PROFILE_SHA256 and sha(old_report)==prior_hash
 files=[]
 for (voice,arm),parts in montage.items():
  name=f"{voice}-{arm}-Audition.wav";files.append({"file":name,"sha256":put(name,(b"\0\0"*19200).join(parts))})
@@ -183,7 +216,13 @@ for voice in ("MA","HM"):
   a,b=[r for r in rows if r["voice"]==voice and r["case"]==i]
   da,db=fitrank[a["fit"]],fitrank[b["fit"]]
   wins+=db<da;losses+=db>da;ties+=da==db
-result=dict(schema="TTV-AVD18-PRIVATE-AUDITION-V1",complete=True,source_sha256=source_hash,source_samples=33,selected=len(chosen),categories=dict(categories),selected_categories=sorted(covered),baseline="A: exact installed single-cue TTS and production mastering",strategy=strategy,pool_count=len(pool),phrase_eligible=len(eligible),sampling_temperature=sampling_temperature,candidate=("B: two punctuation-bounded phrases, same words/voice/mastering, 100ms extra gap" if strategy=="PHRASE" else "B: same full cue, alternate SDK sampling temperature"),note="Controlled single-cue audition, not full R6 renderer or actual movie mix. Stochastic one draw per arm. Human listening pending.",rows=rows,montages=files,fit_better=wins,fit_worse=losses,fit_equal=ties)
+deltas=[]
+for voice in ("MA","HM"):
+ for i in range(1,len(chosen)+1):
+  a,b=[r for r in rows if r["voice"]==voice and r["case"]==i]
+  deltas.append(b["audio_ms"]-a["audio_ms"])
+import statistics
+result=dict(schema="TTV-AVD18-PRIVATE-AUDITION-V1",complete=True,source_sha256=source_hash,source_samples=33,selected=len(chosen),categories=dict(categories),selected_categories=sorted(covered),baseline="A: exact installed single-cue TTS and production mastering",strategy=strategy,pool_count=len(pool),phrase_eligible=len(eligible),sampling_temperature=sampling_temperature,sampling_default=sampling_default,baseline_reused=12,median_delta_ms=round(statistics.median(deltas)),candidate=("B: two punctuation-bounded phrases, same words/voice/mastering, 100ms extra gap" if strategy=="PHRASE" else "B: same full cue, alternate SDK sampling temperature"),note="Controlled single-cue audition, not full R6 renderer or actual movie mix. Stochastic one draw per arm. Human listening pending.",rows=rows,montages=files,fit_better=wins,fit_worse=losses,fit_equal=ties)
 with (out/"report.json").open("x",encoding="utf-8") as f:json.dump(result,f,ensure_ascii=False,indent=2)
 print("AVD18_AUDITION_PASS")
 '@
@@ -222,11 +261,11 @@ try {
  }
 }finally{$p.Dispose()}
 $r=Get-Content -LiteralPath (Join-Path $out 'report.json') -Raw|ConvertFrom-Json
-if($r.schema -cne 'TTV-AVD18-PRIVATE-AUDITION-V1' -or !$r.complete -or $r.strategy -cnotin @('PHRASE','SAMPLING') -or $r.pool_count -lt 33 -or $r.pool_count -gt 99 -or $r.phrase_eligible -lt 0 -or $r.phrase_eligible -gt $r.pool_count -or (($r.strategy -ceq 'PHRASE') -ne ($r.phrase_eligible -gt 0)) -or $r.source_samples -ne 33 -or $r.selected -lt 1 -or $r.selected -gt 6 -or @($r.rows).Count -ne 4*$r.selected -or @($r.montages).Count -ne 4){throw 'AVD18_AUDITION_REPORT_INVALID'}
+if($r.schema -cne 'TTV-AVD18-PRIVATE-AUDITION-V1' -or !$r.complete -or $r.strategy -cne 'SAMPLING' -or $r.pool_count -ne 85 -or $r.phrase_eligible -ne 25 -or $r.baseline_reused -ne 12 -or $r.sampling_temperature -notin @(0.65,0.8) -or $r.sampling_default -lt 0 -or $r.sampling_default -gt 2 -or $r.source_samples -ne 33 -or $r.selected -lt 1 -or $r.selected -gt 6 -or @($r.rows).Count -ne 4*$r.selected -or @($r.montages).Count -ne 4){throw 'AVD18_AUDITION_REPORT_INVALID'}
 foreach($f in @($r.rows)+@($r.montages)){
  if($f.file -cnotmatch '^(MA|HM)-(?:[0-9]{2}-[AB]|[AB]-Audition)\.wav$' -or $f.sha256 -cnotmatch '^[a-f0-9]{64}$' -or (Get-FileHash -LiteralPath (Join-Path $out $f.file) -Algorithm SHA256).Hash.ToLowerInvariant() -cne $f.sha256){throw 'AVD18_AUDITION_WAV_HASH_INVALID'}
 }
-$summary=[ordered]@{schema='TTV-AVD18-AUDITION-V1';nonce=$q.nonce;status='PASS';strategy=[string]$r.strategy;pool_count=[int]$r.pool_count;phrase_eligible=[int]$r.phrase_eligible;samples=33;selected=[int]$r.selected;wav_count=4*$r.selected+4;fit_better=[int]$r.fit_better;fit_worse=[int]$r.fit_worse;fit_equal=[int]$r.fit_equal}
+$summary=[ordered]@{schema='TTV-AVD18-AUDITION-V1';nonce=$q.nonce;status='PASS';strategy=[string]$r.strategy;baseline_reused=[int]$r.baseline_reused;sampling_temperature=[double]$r.sampling_temperature;sampling_default=[double]$r.sampling_default;median_delta_ms=[int]$r.median_delta_ms;pool_count=[int]$r.pool_count;phrase_eligible=[int]$r.phrase_eligible;samples=33;selected=[int]$r.selected;wav_count=4*$r.selected+4;fit_better=[int]$r.fit_better;fit_worse=[int]$r.fit_worse;fit_equal=[int]$r.fit_equal}
 $bytes=[Text.UTF8Encoding]::new($false).GetBytes(($summary|ConvertTo-Json -Compress))
 $f=[IO.File]::Open($summaryPath,[IO.FileMode]::CreateNew,[IO.FileAccess]::Write,[IO.FileShare]::None)
 try{$f.Write($bytes,0,$bytes.Length);$f.Flush($true)}finally{$f.Dispose()}

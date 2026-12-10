@@ -47,3 +47,11 @@ class HashIsolation(unittest.TestCase):
         eligible,whole=env["eligible_rows"]({1:r})
         self.assertEqual(eligible,[])
         self.assertEqual(len(env["choose"](whole)[0]),1)
+
+    def test_v3_reuses_verified_a_and_same_six_cases(self):
+        op = (ROOT / "hostops/laptop-ops/operations/owner-avd18-dialogue-audition.ps1").read_text(encoding="utf-8")
+        self.assertIn('strategy="SAMPLING"\nchosen,covered=choose(eligible)',op)
+        self.assertIn('prior["source_sha256"]==source_hash',op)
+        self.assertIn('assert digest==old["sha256"]',op)
+        self.assertIn('rows.append(dict(old,reused=True))\n     continue',op)
+        self.assertIn('baseline_reused=12',op)
