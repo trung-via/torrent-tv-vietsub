@@ -275,6 +275,10 @@ UNPAIR_MENU = """        val savedPc = P4PairingStore(applicationContext).load()
 def patch_activity(text: str) -> str:
     if "p4VoiceController:" in text:
         raise ValueError("P4_VOICE_ALREADY_APPLIED")
+    # Disable the complete pause card while preserving the non-paused credits path
+    # and the existing NONE branch's skip-button position/reset.
+    text = once(text, "        val mode = DonateQr.mode(enabled, session.error != null, paused, flow.countdown >= 0 && hasNext(), pos, dur, skips.info(index())?.creditsMs)",
+                "        val mode = if (paused) DonateQr.NONE else DonateQr.mode(enabled, session.error != null, paused, flow.countdown >= 0 && hasNext(), pos, dur, skips.info(index())?.creditsMs)")
     text = once(text, UNPAIR_MENU, "")
     text = patch_capsule(text)
     text = once(text, "    private var p4ActivationInFlight = false",
