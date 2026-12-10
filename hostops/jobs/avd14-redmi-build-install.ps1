@@ -1,4 +1,4 @@
-# PR #301: reuse exact main build, then one in-place Redmi install with typed signer verification.
+# AVD17 R5B/R6: reuse exact main build, one in-place Redmi install with typed signer verification.
 Set-StrictMode -Version Latest
 $ErrorActionPreference='Stop'
 $PSNativeCommandUseErrorActionPreference=$false
@@ -20,7 +20,7 @@ function Flow3DualTvRead([string]$requiredHash) {
     if($LASTEXITCODE -ne 0 -or $hash -notmatch '^([a-fA-F0-9]{64})\s' -or $Matches[1].ToLowerInvariant() -cne $requiredHash){throw 'DUAL_TV_INSTALLED_HASH'}
     return $device
 }
-$candidate='a043864a3eda363ccd9e77ae64c585183726987e'
+$candidate='32c84908bc6c52fc1905ce93124093583ab998e3'
 $source=(Resolve-Path -LiteralPath $env:GITHUB_WORKSPACE).Path
 # Owner pairing recovery receipt #48377365029: R04_TV_PAIR_LOCAL_IMPORT_P3_FRESH. Preserve playback and data.
 & git -C $source -c credential.helper= fetch --no-tags --depth 1 origin refs/heads/main
