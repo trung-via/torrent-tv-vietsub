@@ -1,4 +1,4 @@
-# AVD17 R5B/R6: reuse exact main build, one in-place Redmi install with typed signer verification.
+# AVD17 R5B/R6: resume exact staged APK from 48536522374; no rebuild.
 Set-StrictMode -Version Latest
 $ErrorActionPreference='Stop'
 $PSNativeCommandUseErrorActionPreference=$false
@@ -31,17 +31,15 @@ Write-Output ('AVD14_EXACT_MAIN='+$candidate)
 # Reuse the existing builder on exact main (includes the new P3 V3 overlay).
 $cache=Join-Path $env:RUNNER_WORKSPACE '_omp-fast-cache'
 $stage=Join-Path $cache ('omp-upgrade-staged\'+$candidate)
-if(Test-Path -LiteralPath $stage){throw 'AVD14_PRIOR_STAGE_RECONCILE_NO_REBUILD'}
-$builder=Join-Path $source 'hostops/jobs/omp-u5-p4-cursor.ps1'
-& $builder
-if(!$? -or $LASTEXITCODE -ne 0){throw 'AVD14_BUILD_FAILED'}
-Write-Output 'AVD14_BUILD_PASS'
+if(!(Test-Path -LiteralPath $stage -PathType Container)){throw 'AVD17_PRIOR_STAGE_MISSING_NO_REBUILD'}
+Write-Output 'AVD17_REUSE_STAGED_APK_NO_REBUILD'
 $apk=Join-Path $stage 'app-armeabi-v7a-sideload-debug.apk'
 $meta=Get-Content -LiteralPath (Join-Path $stage 'stage-receipt.txt')
 $shas=@($meta|Where-Object{$_ -cmatch '^sha256=[a-f0-9]{64}$'})
 if($shas.Count -ne 1){throw 'AVD14_STAGE_SHA_INVALID'}
 $sha=$shas[0].Substring(7)
-foreach($line in @('schema=TTV-FLOW3-DUAL-APK-STAGE-V1',('app_commit='+$candidate),'baseline_commit=a6bd7882054b2d942809502c34c25c5b9c682cd1','omp_commit=92e3122880b9b7c0dd16224e001a03e837996393','submodule_commit=54ad1a13a398edfe324be1d4956424272df90d00','variant=app-armeabi-v7a-sideload-debug.apk',('run_id='+$env:GITHUB_RUN_ID),'real_lan_tested=no',('sha256='+$sha),'device_installed=no')){
+if($sha -cne 'c0a0583213bc4ec0944edcc220c9c14e9ec7e1fc030d6cb215739454c071179b'){throw 'AVD17_PRIOR_STAGE_HASH_DRIFT'}
+foreach($line in @('schema=TTV-FLOW3-DUAL-APK-STAGE-V1',('app_commit='+$candidate),'baseline_commit=a6bd7882054b2d942809502c34c25c5b9c682cd1','omp_commit=92e3122880b9b7c0dd16224e001a03e837996393','submodule_commit=54ad1a13a398edfe324be1d4956424272df90d00','variant=app-armeabi-v7a-sideload-debug.apk','run_id=48536522374','real_lan_tested=no',('sha256='+$sha),'device_installed=no')){
     if($meta -cnotcontains $line){throw 'AVD14_STAGE_RECEIPT_DRIFT'}
 }
 if((Get-FileHash -LiteralPath $apk -Algorithm SHA256).Hash.ToLowerInvariant() -cne $sha){throw 'AVD14_APK_DRIFT'}
@@ -49,7 +47,11 @@ Write-Output 'FLOW3_DUAL_STAGED_APK_SHA256_PASS'
 $adb='C:\TOOL\Android-SDK\platform-tools\adb.exe'
 $devices=@(& $adb devices 2>$null)
 $auth=@($devices|Where-Object{$_ -match '^\S+\s+device(\s|$)'})
-if($LASTEXITCODE -ne 0 -or $auth.Count -ne 1 -or @($devices|Where-Object{$_ -match '^\S+\s+(offline|unauthorized)(\s|$)'}).Count){Write-Output 'FLOW3_DUAL_TV_HOLD_ADB_UNAVAILABLE';return}
+$adbExit=$LASTEXITCODE
+$offline=@($devices|Where-Object{$_ -match '^\S+\s+offline(\s|$)'}).Count
+$unauthorized=@($devices|Where-Object{$_ -match '^\S+\s+unauthorized(\s|$)'}).Count
+Write-Output ('AVD17_ADB_STATUS exit='+$adbExit+' ready='+$auth.Count+' offline='+$offline+' unauthorized='+$unauthorized)
+if($adbExit -ne 0 -or $auth.Count -ne 1 -or $offline -or $unauthorized){Write-Output 'FLOW3_DUAL_TV_HOLD_ADB_UNAVAILABLE';return}
 $serial=($auth[0] -split '\s+')[0]
 if(((& $adb -s $serial shell getprop ro.product.model 2>$null)|Out-String).Trim() -cne 'MiTV-ASTR0'){throw 'FLOW3_DUAL_TV_MODEL'}
 $abi=((& $adb -s $serial shell getprop ro.product.cpu.abilist 2>$null)|Out-String).Trim()
