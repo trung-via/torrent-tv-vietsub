@@ -18,4 +18,15 @@ class HashIsolation(unittest.TestCase):
         m = json.loads((ROOT / "hostops/laptop-ops/manifests/current.json").read_text())
         raw = subprocess.run(["git","show","HEAD:"+m["script_path"]],cwd=ROOT,check=True,capture_output=True).stdout
         self.assertEqual(hashlib.sha256(raw).hexdigest(),m["script_sha256"])
-        self.assertEqual(m["operation"],"owner-avd18-sherlock-dialogue-read")
+        self.assertIn(m["operation"], {"owner-avd18-sherlock-dialogue-read", "owner-avd18-dialogue-audition"})
+
+    def test_audition_python_compiles_and_is_private(self):
+        op = (ROOT / "hostops/laptop-ops/operations/owner-avd18-dialogue-audition.ps1").read_text(encoding="utf-8")
+        code = op.split("$code=@'\n", 1)[1].split("\n'@", 1)[0]
+        compile(code, "<avd18-audition>", "exec")
+        self.assertIn("VoiceoverWavStore(out/", code)
+        self.assertIn("local_files_only=True", code)
+        self.assertIn("assert \" \".join(parts)==text", code)
+        self.assertIn("HF_HUB_OFFLINE='1'", op)
+        self.assertNotIn("Start-ScheduledTask", op)
+        self.assertNotIn("Invoke-WebRequest", op)
