@@ -1,9 +1,9 @@
 {
   "schema": "TTV-LAPTOP-HOSTOPS-OPERATION-V1",
-  "operation": "owner-avd17-cinematic-demo",
+  "operation": "owner-avd17-r3b-demo",
   "category": "development",
   "risk": "ROUTINE",
-  "script_path": "hostops/laptop-ops/operations/owner-avd17-cinematic-demo.ps1",
-  "script_sha256": "3c2745938cbd6f2c1b766bb0db53014f0df901301bdd45cbfc8f08a9d453060a",
+  "script_path": "hostops/laptop-ops/operations/owner-avd17-r3b-demo.ps1",
+  "script_sha256": "bb9611db0070852ca4fe998c30caf546c1147f3a0b72aaf02e6e600f3f80a0b8",
   "arguments": []
 }
