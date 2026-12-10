@@ -17,7 +17,34 @@ function SaveJson([string]$path,$value){
         [IO.File]::Move($temp,$path,$true)
     }finally{if(Test-Path -LiteralPath $temp){Remove-Item -LiteralPath $temp -Force -ErrorAction SilentlyContinue}}
 }
+# The ordinary interactive desktop owns ADB's long-lived native daemon,
+# not this short-lived scheduled job. Never implicitly start it from a client.
+function ExistingServer {
+    $listeners=@(Get-NetTCPConnection -State Listen -LocalPort 5037 -ErrorAction SilentlyContinue)
+    $pids=@($listeners|Select-Object -ExpandProperty OwningProcess -Unique)
+    if($pids.Count -ne 1){return $false}
+    $p=Get-Process -Id $pids[0] -ErrorAction SilentlyContinue
+    return ($null -ne $p -and $p.ProcessName -ieq 'adb' -and $p.Path -ieq $adb)
+}
+function EnsureServer {
+    if(ExistingServer){return $true}
+    if(@(Get-NetTCPConnection -State Listen -LocalPort 5037 -ErrorAction SilentlyContinue).Count){return $false}
+    # Standard Windows desktop ShellExecute; no runas, no new service or task.
+    # Fail normally if the desktop is not yet ready; next scheduled tick tries again.
+    try{
+        $shell=New-Object -ComObject Shell.Application
+        $windows=$shell.Windows()
+        $loc=0;$rootLoc=$null;$hwnd=0
+        $desktop=$windows.FindWindowSW([ref]$loc,[ref]$rootLoc,8,[ref]$hwnd,1)
+        if($null -eq $desktop){return $false}
+        $desktop.Document.Application.ShellExecute($adb,'start-server',(Split-Path $adb -Parent),'open',0)
+    }catch{return $false}
+    for($i=0;$i -lt 12;$i++){Start-Sleep -Milliseconds 500;if(ExistingServer){return $true}}
+    return $false
+}
 function Adb([string[]]$argsList){
+    if(!(ExistingServer)){return @{code=-1;lines=@()}}
+    $argsList=@('-H','127.0.0.1','-P','5037')+$argsList
     $id=[Guid]::NewGuid().ToString('N')
     $o=Join-Path $env:TEMP ($id+'.out');$e=Join-Path $env:TEMP ($id+'.err')
     try{
@@ -58,6 +85,7 @@ function RunOnce {
         $target=Get-Content -LiteralPath $config -Raw|ConvertFrom-Json
         if($target.schema -cne 'TTV-ADB01-TARGET-V1' -or !(Endpoint ([string]$target.endpoint)) -or [string]$target.identity -cnotmatch '^[A-Za-z0-9._-]{4,128}$'){return 'TARGET_INVALID'}
     }
+    if(!(EnsureServer)){return 'WAITING_ADB_SERVER'}
     $devices=@(Devices)
     $ready=@($devices|Where-Object state -CEQ 'device')
     if($ready.Count -gt 0){
@@ -101,6 +129,14 @@ $stageFile=Join-Path $spool ('Receipts\odyssey-stage-'+$req.nonce+'.json')
 $reason='ADB_RESTORE_ADB01_INSTALL_FAILED'
 try{
     [IO.Directory]::CreateDirectory($root)|Out-Null
+    # Runner captured this target from the verified, connected Redmi BEFORE
+    # retiring the old stuck HostOps instance. No history scraping or LAN scan.
+    $seed=Join-Path $spool 'History\adb01-target-19dcaaab9957412ab8f0e2a910a1ddf0.json'
+    if(!(Test-Path -LiteralPath $config)){
+        $v=Get-Content -LiteralPath $seed -Raw|ConvertFrom-Json
+        if($v.schema -cne 'TTV-ADB01-TARGET-V1' -or !(Endpoint ([string]$v.endpoint)) -or [string]$v.identity -cnotmatch '^[A-Za-z0-9._-]{4,128}$'){throw 'ADB01_SEED_INVALID'}
+        SaveJson $config @{schema='TTV-ADB01-TARGET-V1';endpoint=[string]$v.endpoint;identity=[string]$v.identity}
+    }
     $script=Join-Path $root 'reconnect.ps1'
     $pwsh=(Get-Process -Id $PID).Path
     if([IO.Path]::GetFileName($pwsh) -ine 'pwsh.exe'){throw 'ADB01_PWSH_REQUIRED'}
@@ -149,7 +185,15 @@ try{
         if(!(Test-Path -LiteralPath $status -PathType Leaf)){continue}
         $v=Get-Content -LiteralPath $status -Raw|ConvertFrom-Json
         if($v.schema -ceq 'TTV-ADB01-STATUS-V1' -and [long]$v.utc -ge $before -and [string]$v.result -cmatch '^[A-Z0-9_]{3,60}$'){
-            $reason='ADB_RESTORE_ADB01_TASK_INSTALLED_'+$v.result
+            $result=[string]$v.result
+            for($j=0;$j -lt 10;$j++){
+                if([string](Get-ScheduledTask -TaskName $name -TaskPath '\').State -ceq 'Ready'){
+                    $reason='ADB_RESTORE_ADB01_TASK_INSTALLED_'+$result
+                    break
+                }
+                Start-Sleep -Seconds 1
+            }
+            if($reason -ceq 'ADB_RESTORE_ADB01_TASK_INSTALLED_TEST_PENDING'){$reason='ADB_RESTORE_ADB01_TASK_STUCK_AFTER_STATUS'}
             break
         }
     }
