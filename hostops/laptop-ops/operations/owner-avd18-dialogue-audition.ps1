@@ -23,6 +23,8 @@ from itertools import chain
 from importlib.metadata import version
 out,source,base,modules=map(Path,sys.argv[1:])
 sha=lambda p:hashlib.sha256(p.read_bytes()).hexdigest()
+def stage(name):print('AVD18_AUDITION_STAGE='+name,flush=True)
+stage('BASELINE_MODULES')
 # Verify installed source against exact merged main Git blobs, normalizing checkout CRLF only.
 pins={"cue_pipeline.py":"1198cbbdba73f31c6f7fd1ad1f8dd03edb72baea","voiceover_revision.py":"13421a9b70f9f6c2f8d304463019da6b5c034439","voiceover_vieneu.py":"77c00bf529ca621807aa21443be872a62a18f669","voiceover_audio_store.py":"a9f9100c39d215ede21cba9eb8a344bbde922275"}
 for name,digest in pins.items():
@@ -35,6 +37,7 @@ from voiceover_vieneu import VieNeuOnnxSession,HA_MY_PROFILE_SHA256
 from voiceover_audio_store import VoiceoverWavStore
 from huggingface_hub import hf_hub_download
 import numpy as np
+stage("SDK_PROFILE")
 assert version("vieneu")=="3.8.5"
 profile=base/"profiles/duyen-ha-my-profile.npz"
 assert sha(profile)==HA_MY_PROFILE_SHA256
@@ -42,6 +45,7 @@ codec="OpenMOSS-Team/MOSS-Audio-Tokenizer-Nano-ONNX";cr="ceff0d0749bfb3fa2d61149
 # Existing codec ref required so production adapter cannot create a new one.
 for name in ("moss_audio_tokenizer_decode_full.onnx","moss_audio_tokenizer_decode_shared.data","moss_audio_tokenizer_decode_step.onnx","codec_browser_onnx_meta.json","moss_audio_tokenizer_encode.onnx","moss_audio_tokenizer_encode.data"):
  assert hf_hub_download(codec,name,revision=cr,local_files_only=True,token=False)==hf_hub_download(codec,name,revision="main",local_files_only=True,token=False)
+stage("DIALOGUE_REPORT")
 assert not source.is_symlink() and 0<source.stat().st_size<=4*1024*1024
 source_hash=sha(source);doc=json.loads(source.read_bytes())
 assert doc["schema"]=="TTV-AVD18-PRIVATE-DIALOGUE-V1" and doc["paired_cues"]==1372 and doc["index_complete"] is True and len(doc["examples"])==33
@@ -76,6 +80,7 @@ chosen=[];covered=set()
 while eligible and len(chosen)<6:
  i=max(range(len(eligible)),key=lambda j:(len(set(eligible[j][0]["labels"])-covered),-eligible[j][0]["ordinal"]))
  row,parts=eligible.pop(i);chosen.append((row,parts));covered.update(row["labels"])
+stage("SAMPLE_SELECTION")
 assert chosen,"NO_PUNCTUATION_ELIGIBLE_EXAMPLE"
 out.mkdir(exist_ok=False)
 store=VoiceoverWavStore(out/"isolated-wav-cache")
@@ -105,7 +110,9 @@ def chunks(cue,vid,parts,arm):
   yield from engine.stream(part,voice_id=vid)
 try:
  assert set(engine.available_voice_ids())=={ADAPTIVE_VOICE_ID,HA_MY_VOICE_ID}
+ stage("MODEL_PREPARE")
  engine.prepare()
+ stage("SYNTHESIS")
  for voice,vid in (("MA",ADAPTIVE_VOICE_ID),("HM",HA_MY_VOICE_ID)):
   for i,(row,parts) in enumerate(chosen,1):
    text=" ".join(row["vi"].split());assert " ".join(parts)==text
@@ -123,6 +130,7 @@ try:
     rows.append(dict(voice=voice,arm=arm,case=i,ordinal=n,labels=row["labels"],file=name,sha256=digest,cue_ms=t-s,audio_ms=rec.duration_ms,synth_ms=dt,fit=assess_voice_fit(cue_duration_ms=t-s,audio_duration_ms=rec.duration_ms),peak_pcm=peak,clipping=0))
 finally:
  engine.close()
+stage("OUTPUT_VERIFY")
 assert sha(source)==source_hash and sha(profile)==HA_MY_PROFILE_SHA256
 files=[]
 for (voice,arm),parts in montage.items():
@@ -163,7 +171,16 @@ try {
  if(!$p.WaitForExit(480000)){$p.Kill($true);$p.WaitForExit();throw 'AVD18_AUDITION_TIMEOUT_NO_REPLAY'}
  $stdout=$o.GetAwaiter().GetResult();$stderr=$e.GetAwaiter().GetResult()
  [IO.File]::WriteAllText((Join-Path $PSScriptRoot 'audition-private-stderr.txt'),$stderr)
- if($p.ExitCode -ne 0 -or $stdout -notmatch '(?m)^AVD18_AUDITION_PASS\r?$'){throw 'AVD18_AUDITION_FAILED_PRIVATE_LOG'}
+ if($p.ExitCode -ne 0 -or $stdout -notmatch '(?m)^AVD18_AUDITION_PASS\r?$'){
+   $stage='PYTHON_START'
+   $match=[regex]::Matches($stdout,'(?m)^AVD18_AUDITION_STAGE=(BASELINE_MODULES|SDK_PROFILE|DIALOGUE_REPORT|SAMPLE_SELECTION|MODEL_PREPARE|SYNTHESIS|OUTPUT_VERIFY)\r?$')
+   if($match.Count){$stage=$match[$match.Count-1].Groups[1].Value}
+   $failure=[ordered]@{schema='TTV-AVD18-AUDITION-V1';nonce=$q.nonce;status='FAILED';stage=$stage}
+   $fb=[Text.UTF8Encoding]::new($false).GetBytes(($failure|ConvertTo-Json -Compress))
+   $ff=[IO.File]::Open($summaryPath,[IO.FileMode]::CreateNew,[IO.FileAccess]::Write,[IO.FileShare]::None)
+   try{$ff.Write($fb,0,$fb.Length);$ff.Flush($true)}finally{$ff.Dispose()}
+   throw 'AVD18_AUDITION_FAILED_PRIVATE_LOG'
+ }
 }finally{$p.Dispose()}
 $r=Get-Content -LiteralPath (Join-Path $out 'report.json') -Raw|ConvertFrom-Json
 if($r.schema -cne 'TTV-AVD18-PRIVATE-AUDITION-V1' -or !$r.complete -or $r.source_samples -ne 33 -or $r.selected -lt 1 -or $r.selected -gt 6 -or @($r.rows).Count -ne 4*$r.selected -or @($r.montages).Count -ne 4){throw 'AVD18_AUDITION_REPORT_INVALID'}
