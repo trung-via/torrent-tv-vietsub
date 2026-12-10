@@ -8,6 +8,19 @@ from p4_voiceover_overlay import (patch_activity, patch_vlc, CANCEL_BODY, START,
                                   CAPSULE_OLD_STYLE, UNPAIR_MENU)
 
 class VoiceCurrentOverlayTests(unittest.TestCase):
+    def test_capsule_v2_uses_single_bounds_and_slightly_darker_core(self):
+        native = Path(__file__).resolve().parents[1] / "p4-auto-sub"
+        source = (native / "P4SubtitleCapsuleView.kt").read_text(encoding="utf-8")
+        self.assertIn("lefts.minOrNull()!! - px", source)
+        self.assertIn("rights.maxOrNull()!! + px", source)
+        self.assertIn("canvas.drawRoundRect(left, top, right, bottom, radius, radius, ink)", source)
+        self.assertNotIn("canvas.drawPath", source)
+        self.assertIn("18f, 7f, 128, 142", source)
+        for core in (128, 142):
+            alpha = 1 - (1 - 10/255) * (1 - 18/255) * (1 - core/255)
+            self.assertTrue(0.55 <= alpha <= 0.61)
+        self.assertIn("setPadding(x, y, x, y)", source)
+
     def test_native_both_voices_use_shared_adaptive_policy(self):
         from voiceover_revision import ADAPTIVE_VOICE_IDS
         import re
@@ -34,6 +47,7 @@ class VoiceCurrentOverlayTests(unittest.TestCase):
             "    private fun unbindP4Session() {",
             CANCEL_BODY,
             UNPAIR_MENU,
+            "        val mode = DonateQr.mode(enabled, session.error != null, paused, flow.countdown >= 0 && hasNext(), pos, dur, skips.info(index())?.creditsMs)",
             '                                android.util.Log.i("TorrentTV-Vietsub", "P4_TV_OVERLAY_INSTALLED")',
             '"Tắt Vietsub AI" else "Bật Vietsub AI", "AD01.10")',
             '        add(if (p4BackgroundEnabled()) "Nền mờ phụ đề: Bật"',
@@ -45,6 +59,8 @@ class VoiceCurrentOverlayTests(unittest.TestCase):
             "requestVietsubForCurrent(current)",
         ))
         out = patch_activity(source)
+        self.assertNotIn("        val mode = DonateQr.mode(enabled, session.error != null, paused, flow.countdown >= 0 && hasNext(), pos, dur, skips.info(index())?.creditsMs)", out)
+        self.assertIn("        val mode = if (paused) DonateQr.NONE else DonateQr.mode(enabled, session.error != null, paused, flow.countdown >= 0 && hasNext(), pos, dur, skips.info(index())?.creditsMs)", out)
         self.assertNotIn('AD01.12', out)
         self.assertNotIn('P4PairingStore(applicationContext).revoke()', out)
         self.assertIn('AD01.10', out)
