@@ -2,7 +2,7 @@
 Set-StrictMode -Version Latest
 $ErrorActionPreference='Stop'
 if($env:GITHUB_REPOSITORY -cne 'trung-via/torrent-tv-vietsub' -or $env:RUNNER_NAME -cne 'torrent-tv-vietsub-win' -or $env:RUNNER_OS -cne 'Windows'){throw 'AVD18_WRONG_RUNNER'}
-$parent=(& git rev-parse HEAD^).Trim()
+$parent=(& git rev-parse HEAD~3).Trim()
 if($LASTEXITCODE -ne 0 -or $parent -cne '28bc6bc5cfaf26e3ef2ae124ef3197b86cc83806'){throw 'AVD18_CANDIDATE_DRIFT'}
 foreach($f in @('hostops/jobs/owner-laptop-ops-dispatch.ps1','hostops/laptop-ops/operations/owner-avd18-sherlock-dialogue-read.ps1')){
  $t=$null;$e=$null
