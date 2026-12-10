@@ -33,6 +33,12 @@ _VOICE = re.compile(r"[a-zA-Z0-9_-]{1,64}\Z")
 ADAPTIVE_VOICE_ID = "mai_anh_v3turbo_385_int8_cpu8_avd1"
 HA_MY_VOICE_ID = "duyen_ha_my_v3turbo_385_int8_cpu8_avd1_ba9a7cb7"
 ADAPTIVE_VOICE_IDS = frozenset((ADAPTIVE_VOICE_ID, HA_MY_VOICE_ID))
+# Internal audio-byte recipe identity, not a new selectable voice ID.
+# Retain existing raw cache files and never serve them as mastered audio.
+CINEMATIC_MASTERING_PROFILES = {
+    ADAPTIVE_VOICE_ID: "ma_cinematic_v1",
+    HA_MY_VOICE_ID: "hm_cinematic_v1",
+}
 
 
 @dataclass(frozen=True)
@@ -43,6 +49,7 @@ class NarrationCue:
     text: str
     tts_key: str
     last_number: int | None = None
+    mastering_profile: str | None = None
 
     @property
     def covered_count(self) -> int:
@@ -78,6 +85,9 @@ def _audio_key(revision: TranslationRevision, cue: object, voice_id: str) -> str
         "end_ms": cue.end_ms,
         "text": cue.text,
     }
+    mastering = CINEMATIC_MASTERING_PROFILES.get(voice_id)
+    if mastering is not None:
+        canonical["mastering_profile"] = mastering
     body = json.dumps(canonical, ensure_ascii=False, sort_keys=True,
                       separators=(",", ":")).encode("utf-8")
     return hashlib.sha256(body).hexdigest()
@@ -128,11 +138,15 @@ def _narration_units(revision: TranslationRevision, cues: tuple[Cue, ...],
                          "voice_id": voice_id,
                          "cues": [(c.number, c.start_ms, c.end_ms, c.text)
                                   for c in group]}
+            mastering = CINEMATIC_MASTERING_PROFILES.get(voice_id)
+            if mastering is not None:
+                canonical["mastering_profile"] = mastering
             key = hashlib.sha256(json.dumps(canonical, ensure_ascii=False,
                 sort_keys=True, separators=(",", ":")).encode("utf-8")).hexdigest()
         result.append(NarrationCue(first.number, first.start_ms,
             group[-1].end_ms, " ".join(" ".join(c.text.split()) for c in group),
-            key, group[-1].number if len(group) > 1 else None))
+            key, group[-1].number if len(group) > 1 else None,
+            CINEMATIC_MASTERING_PROFILES.get(voice_id)))
         i += len(group)
     return tuple(result)
 
