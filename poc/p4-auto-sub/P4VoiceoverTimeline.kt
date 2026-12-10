@@ -25,6 +25,7 @@ internal object P4VoiceoverTimeline {
     // A seek, voice switch, offset change or resume restores strict admission.
     const val CONTINUOUS_LATE_MS = 6_000L
     const val DENSE_MAX_RATE = 1.5f
+    private const val NATURAL_RATE_TOLERANCE_MS = 20L
 
     fun canContinue(startMs: Long, endMs: Long, positionMs: Long, epochMs: Long): Boolean =
         canStart(startMs, endMs, epochMs) && positionMs - startMs <= CONTINUOUS_LATE_MS
@@ -36,19 +37,24 @@ internal object P4VoiceoverTimeline {
 
     data class SpeechSpan(val startMs: Long, val endMs: Long, val durationMs: Int)
 
+    private fun requiredRate(durationMs: Long, availableMs: Long): Double {
+        val available = availableMs.coerceAtLeast(1L)
+        return if (durationMs <= available + NATURAL_RATE_TOLERANCE_MS) 1.0
+        else durationMs.toDouble() / available.toDouble()
+    }
+
     /** Use already prepared adjacent WAVs to anticipate a dense conversation.
      * A distant scene cannot accelerate this one. Retain natural rate when it fits. */
     fun continuousRate(current: SpeechSpan, positionMs: Long, deadlineMs: Long,
                        upcoming: List<SpeechSpan>): Float {
-        var needed = current.durationMs.toDouble() / (deadlineMs - positionMs).coerceAtLeast(1L)
+        var needed = requiredRate(current.durationMs.toLong(), deadlineMs - positionMs)
         var total = current.durationMs.toLong()
         var end = current.endMs
         for (next in upcoming) {
             if (next.startMs - end > 500L) break
             total += next.durationMs
             end = maxOf(end, next.endMs)
-            needed = maxOf(needed, total.toDouble() /
-                (end + 150L - positionMs).coerceAtLeast(1L))
+            needed = maxOf(needed, requiredRate(total, end + 150L - positionMs))
         }
         return if (needed <= 1.0) 1.0f
         else maxOf(adaptiveRate(current.durationMs, positionMs, deadlineMs),
@@ -88,10 +94,9 @@ internal object P4VoiceoverTimeline {
     }
 
     fun adaptiveRate(durationMs: Int, positionMs: Long, deadlineMs: Long): Float {
-        val available = (deadlineMs - positionMs).coerceAtLeast(1L)
         // Avoid tiny unnecessary rate changes. Never discard a long cue.
-        if (durationMs.toLong() <= available + 20L) return 1.0f
-        return (durationMs.toDouble() / available.toDouble()).coerceIn(1.0, 1.25).toFloat()
+        return requiredRate(durationMs.toLong(), deadlineMs - positionMs)
+            .coerceIn(1.0, 1.25).toFloat()
     }
 
     // One unambiguous interior quiet interval, not a word/speaker alignment.

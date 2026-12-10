@@ -58,6 +58,22 @@ fun main() {
     check(c.continuousRate(head, 1000, 3000,
         listOf(P4VoiceoverTimeline.SpeechSpan(5000, 6000, 5000))) == 1.0f)
     check(c.continuousRate(head, 3400, 3000, emptyList()) == 1.5f)
+    // R5B: the same 20ms tolerance applies to each cumulative prefix,
+    // not separately to each cue. Meaningful deficits still accelerate.
+    check(c.continuousRate(head.copy(durationMs = 2020), 1000, 3000, emptyList()) == 1.0f)
+    check(c.continuousRate(head.copy(durationMs = 2021), 1000, 3000, emptyList()) > 1.0f)
+    val nearFit = P4VoiceoverTimeline.SpeechSpan(3000, 4000, 1170)
+    check(c.continuousRate(head, 1000, 3000, listOf(nearFit)) == 1.0f)
+    check(c.continuousRate(head, 1000, 3000,
+        listOf(nearFit.copy(durationMs = 1171))) > 1.0f)
+    check(c.continuousRate(head, 1000, 3000, listOf(nearFit,
+        P4VoiceoverTimeline.SpeechSpan(4000, 5000, 1020))) > 1.0f)
+    // A later easy cue must not hide a meaningful earlier deficit.
+    check(c.continuousRate(head.copy(durationMs = 2200), 1000, 3000,
+        listOf(P4VoiceoverTimeline.SpeechSpan(3000, 5000, 100))) > 1.0f)
+    check(c.adaptiveRate(2020, 1000, 3000) == 1.0f)
+    check(c.adaptiveRate(2021, 1000, 3000) > 1.0f)
+    println("P4_VOICEOVER_R5B_SHARED_NATURAL_RATE_TOLERANCE_PASS_NOT_TV_AUDIO")
     println("P4_VOICEOVER_CONTINUITY_DENSE_PASS_NOT_TV_AUDIO")
     // Fitting speech stays at native speed, no premature lead.
     val fit = c.adaptiveWindow(1000, 3000, 1500, null, null)
