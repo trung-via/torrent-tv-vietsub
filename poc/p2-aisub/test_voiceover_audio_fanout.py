@@ -52,6 +52,75 @@ class WavStoreTests(unittest.TestCase):
         self.store = VoiceoverWavStore(Path(self.tmp.name))
         self.cue = NarrationCue(1, 1000, 3000, "Xin chào", "d"*64)
 
+    def test_cinematic_mastering_is_versioned_and_preserves_duration(self):
+        from dataclasses import replace
+        from io import BytesIO
+        import math, struct, wave
+        from voiceover_revision import ADAPTIVE_VOICE_ID, HA_MY_VOICE_ID, plan_voiceover
+        rev = mkrev(cues=1)
+        # Same synthetic two-tone signal for raw and both profile recipes.
+        pcm = [0.23 * math.sin(2 * math.pi * 190 * i / 48000)
+               + 0.12 * math.sin(2 * math.pi * 2800 * i / 48000)
+               for i in range(24000)]
+        old = replace(self.cue, start_ms=0, end_ms=1800)
+        old_receipt, _ = self.store.synthesize(old, [pcm])
+        old_bytes = self.store.read_verified(old)[1]
+        hashes = set()
+        for voice in (ADAPTIVE_VOICE_ID, HA_MY_VOICE_ID):
+            cue, = plan_voiceover(rev, voice_id=voice).new_cues
+            receipt, created = self.store.synthesize(cue, [pcm[:7000], pcm[7000:]])
+            self.assertTrue(created)
+            self.assertEqual(receipt.samples, len(pcm))
+            self.assertEqual(receipt.duration_ms, 500)
+            verified, payload = self.store.read_verified(cue)
+            self.assertEqual(verified, receipt)
+            self.assertEqual(hashlib.sha256(payload).hexdigest(), receipt.wav_sha256)
+            with wave.open(BytesIO(payload), "rb") as w:
+                self.assertEqual((w.getframerate(), w.getnchannels(), w.getsampwidth()),
+                                 (48000, 1, 2))
+                vals = struct.unpack("<" + "h" * len(pcm), w.readframes(len(pcm)))
+            rms = math.sqrt(sum(v*v for v in vals) / len(vals)) / 32768
+            self.assertAlmostEqual(20 * math.log10(rms), -22, delta=0.1)
+            self.assertLessEqual(max(map(abs, vals)), 23200)
+            self.assertNotEqual(payload, old_bytes)
+            hashes.add(receipt.wav_sha256)
+            def no_replay():
+                raise AssertionError("cache replay")
+                yield []
+            self.assertEqual(self.store.synthesize(cue, no_replay()), (receipt, False))
+        self.assertEqual(len(hashes), 2)
+        self.assertEqual(self.store.read_verified(old), (old_receipt, old_bytes))
+
+    def test_mastering_silence_peak_and_gain_guard(self):
+        import math, struct
+        from voiceover_audio_store import _master_pcm
+        raw = lambda values: struct.pack("<" + "h" * len(values), *values)
+        silence = raw([0] * 960)
+        self.assertEqual(_master_pcm(silence, "ma_cinematic_v1", 48000), silence)
+        values = [round(32767 * math.sin(2 * math.pi * 2400 * i / 48000))
+                  for i in range(4800)]
+        out = struct.unpack("<" + "h" * len(values),
+                            _master_pcm(raw(values), "hm_cinematic_v1", 48000))
+        self.assertLessEqual(max(map(abs, out)), 23200)
+        quiet = [round(10 * math.sin(2 * math.pi * 1000 * i / 48000))
+                 for i in range(4800)]
+        out = struct.unpack("<" + "h" * len(quiet),
+                            _master_pcm(raw(quiet), "ma_cinematic_v1", 48000))
+        self.assertLess(max(map(abs, out)), 100)
+        with self.assertRaisesRegex(ValueError, "MASTERING_INPUT_INVALID"):
+            _master_pcm(silence, "unknown", 48000)
+
+    def test_mastering_failure_keeps_existing_transaction_marker(self):
+        from unittest.mock import patch
+        from voiceover_revision import ADAPTIVE_VOICE_ID, plan_voiceover
+        cue, = plan_voiceover(mkrev(cues=1), voice_id=ADAPTIVE_VOICE_ID).new_cues
+        with patch("voiceover_audio_store._master_pcm", side_effect=RuntimeError("DSP failed")):
+            with self.assertRaisesRegex(RuntimeError, "DSP failed"):
+                self.store.synthesize(cue, [[0.2] * 960])
+        self.assertIsNone(self.store.read(cue))
+        with self.assertRaisesRegex(ValueError, "INFLIGHT_UNKNOWN_HOLD"):
+            self.store.synthesize(cue, [[0.2] * 960])
+
     def test_wav_committed_and_reused_without_invoking_stream(self):
         receipt, created = self.store.synthesize(
             self.cue, [[0.0, 0.1, -0.1], [0.5, -0.5]])
