@@ -6,6 +6,7 @@ Only a complete validated waveform receives a success receipt.
 """
 from __future__ import annotations
 
+from array import array
 from dataclasses import dataclass
 import hashlib
 from io import BytesIO
@@ -15,17 +16,91 @@ import os
 from pathlib import Path
 import re
 import struct
+import sys
 import tempfile
 import wave
 from uuid import uuid4
 from typing import Iterable
 
-from voiceover_revision import NarrationCue
+from voiceover_revision import NarrationCue, CINEMATIC_MASTERING_PROFILES
 
 _KEY = re.compile(r"[0-9a-f]{64}\Z")
 _SCHEMA = "TTV-VOICEOVER-WAV-RECEIPT-V1"
 _MAX_SAMPLES = 1_440_000  # 30 seconds at 48 kHz
 _MAX_BYTES = 3_000_000
+
+
+# Bounded, dependency-free IIR approximation of the audition EQ, not a
+# verbatim FFT mastering port. Same sample clock; no tempo/pitch/word edits.
+_EQ = {
+    "ma_cinematic_v1": ((200, 1.6, 1.0), (350, 1.4, -1.1), (2400, 1.6, 1.5)),
+    "hm_cinematic_v1": ((190, 1.6, 0.6), (2800, 1.6, 1.0), (6700, 1.4, -1.6)),
+}
+_TARGET_RMS = 10 ** (-22 / 20)
+_PEAK_LIMIT = 10 ** (-3 / 20)
+_MAX_GAIN = 10 ** (6 / 20)
+
+
+def _biquad(samples: array, b0: float, b1: float, b2: float,
+            a0: float, a1: float, a2: float) -> None:
+    # Direct form II transposed, one independent state per complete cue.
+    b0, b1, b2, a1, a2 = (v / a0 for v in (b0, b1, b2, a1, a2))
+    z1 = z2 = 0.0
+    for i, x in enumerate(samples):
+        y = b0 * x + z1
+        z1 = b1 * x - a1 * y + z2
+        z2 = b2 * x - a2 * y
+        samples[i] = y
+
+
+def _master_pcm(raw: bytes, profile: str, rate: int) -> bytes:
+    if profile not in _EQ or rate != 48_000 or not raw or len(raw) % 2:
+        raise ValueError("VOICEOVER_MASTERING_INPUT_INVALID")
+    pcm = array("h")
+    pcm.frombytes(raw)
+    if sys.byteorder != "little":
+        pcm.byteswap()
+    if len(pcm) > _MAX_SAMPLES:
+        raise ValueError("VOICEOVER_AUDIO_TOO_LONG")
+    x = array("d", (v / 32768 for v in pcm))
+    # 75Hz second-order high-pass; remove DC/rumble before profile EQ.
+    w = 2 * math.pi * 75 / rate
+    c, a = math.cos(w), math.sin(w) / math.sqrt(2)
+    _biquad(x, (1 + c) / 2, -(1 + c), (1 + c) / 2, 1 + a, -2 * c, 1 - a)
+    for hz, bandwidth, gain in _EQ[profile]:
+        w = 2 * math.pi * hz / rate
+        sn, c = math.sin(w), math.cos(w)
+        a = sn * math.sinh(math.log(2) / 2 * bandwidth * w / sn)
+        amp = 10 ** (gain / 40)
+        _biquad(x, 1 + a * amp, -2 * c, 1 - a * amp,
+                1 + a / amp, -2 * c, 1 - a / amp)
+    # Gentle 2:1 compression above -20dBFS, 20ms RMS blocks. Interpolate
+    # between block centres rather than introduce discontinuous gain steps.
+    block = rate // 50
+    gains = []
+    for start in range(0, len(x), block):
+        part = x[start:start + block]
+        rms = math.sqrt(sum(v * v for v in part) / len(part))
+        gains.append(min(1.0, math.sqrt(0.1 / max(rms, 1e-12))))
+    for i, v in enumerate(x):
+        at = i / block - 0.5
+        left = max(0, min(len(gains) - 1, math.floor(at)))
+        right = min(left + 1, len(gains) - 1)
+        fraction = max(0.0, min(1.0, at - left))
+        x[i] = v * (gains[left] + (gains[right] - gains[left]) * fraction)
+    peak = max(map(abs, x))
+    rms = math.sqrt(sum(v * v for v in x) / len(x))
+    if not math.isfinite(peak) or not math.isfinite(rms):
+        raise ValueError("VOICEOVER_MASTERING_NONFINITE")
+    if peak == 0:
+        return raw
+    # Cue RMS target, never boost a quiet cue more than 6dB, leave 3dB
+    # sample-peak headroom for the existing TV mixer. No added/deleted frames.
+    gain = min(_MAX_GAIN, _TARGET_RMS / max(rms, 1e-12), _PEAK_LIMIT / peak)
+    out = array("h", (round(v * gain * 32767) for v in x))
+    if sys.byteorder != "little":
+        out.byteswap()
+    return out.tobytes()
 
 
 @dataclass(frozen=True)
@@ -57,6 +132,7 @@ class VoiceoverWavStore:
         if (not isinstance(cue, NarrationCue)
                 or not isinstance(cue.tts_key, str)
                 or not _KEY.fullmatch(cue.tts_key)
+                or cue.mastering_profile not in (None, *CINEMATIC_MASTERING_PROFILES.values())
                 or type(cue.number) is not int or cue.number < 1
                 or cue.start_ms < 0 or cue.end_ms <= cue.start_ms):
             raise ValueError("VOICEOVER_CUE_INVALID")
@@ -195,6 +271,22 @@ class VoiceoverWavStore:
                         raise ValueError("VOICEOVER_EMPTY_AUDIO")
                 f.flush()
                 os.fsync(f.fileno())
+            # Master only newly synthesized, version-keyed MA/HM audio.
+            # Keep the same temp-file/receipt transaction and unknown-effect marker.
+            if cue.mastering_profile is not None:
+                with wave.open(temp_name, "rb") as wf:
+                    raw = wf.readframes(samples)
+                mastered = _master_pcm(raw, cue.mastering_profile, self.rate)
+                if len(mastered) != samples * 2:
+                    raise ValueError("VOICEOVER_MASTERING_DURATION_CHANGED")
+                with open(temp_name, "wb") as f:
+                    with wave.open(f, "wb") as wf:
+                        wf.setnchannels(1)
+                        wf.setsampwidth(2)
+                        wf.setframerate(self.rate)
+                        wf.writeframes(mastered)
+                    f.flush()
+                    os.fsync(f.fileno())
             payload = Path(temp_name).read_bytes()
             if len(payload) > _MAX_BYTES:
                 raise ValueError("VOICEOVER_AUDIO_TOO_LARGE")

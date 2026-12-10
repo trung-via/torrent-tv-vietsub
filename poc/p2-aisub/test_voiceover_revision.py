@@ -38,6 +38,30 @@ def revision(n: int, *, version: int = 1,
 
 
 class VoiceoverRevisionTests(unittest.TestCase):
+    def test_cinematic_key_version_isolated_without_new_voice_id(self):
+        import hashlib, json
+        from voiceover_revision import HA_MY_VOICE_ID
+        rev = revision(1)
+        for voice, profile in ((ADAPTIVE_VOICE_ID, "ma_cinematic_v1"),
+                               (HA_MY_VOICE_ID, "hm_cinematic_v1"),
+                               ("legacy", None)):
+            plan = plan_voiceover(rev, voice_id=voice)
+            cue, = plan.new_cues
+            raw = {"schema": "TTV-VOICEOVER-CUE-V1", "media_key": rev.media_key,
+                   "source_sha256": rev.source_sha256, "voice_id": voice,
+                   "number": cue.number, "start_ms": cue.start_ms,
+                   "end_ms": cue.end_ms, "text": cue.text}
+            def key():
+                return hashlib.sha256(json.dumps(raw, ensure_ascii=False,
+                    sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+            old = key()
+            self.assertEqual(plan.voice_id, voice)
+            self.assertEqual(cue.mastering_profile, profile)
+            if profile is not None:
+                self.assertNotEqual(cue.tts_key, old)
+                raw["mastering_profile"] = profile
+            self.assertEqual(cue.tts_key, key())
+
     def test_first_batch_and_next_batch_only_new_cues(self):
         first = plan_voiceover(revision(50), voice_id="viet_nam_voice")
         self.assertEqual(len(first.new_cues), 50)
@@ -103,6 +127,7 @@ class VoiceoverRevisionTests(unittest.TestCase):
                          (2, 3, 2))
         self.assertEqual((group.start_ms, group.end_ms), (1100, 4000))
         self.assertEqual(group.text, "Nếu có thể, hãy chờ tôi.")
+        self.assertEqual(group.mastering_profile, "ma_cinematic_v1")
         self.assertTrue(plan_voiceover(make(3), voice_id=ADAPTIVE_VOICE_ID,
             completed_keys=(first.new_cues[0].tts_key, group.tts_key)).is_caught_up)
         # Legacy cache identity and behavior remain independent.
