@@ -4,6 +4,6 @@
   "category": "diagnostics",
   "risk": "ROUTINE",
   "script_path": "hostops/laptop-ops/operations/owner-avd18-dialogue-audition.ps1",
-  "script_sha256": "39687925369d794a571e1bd3f42ceb68d6ab2e57c3cc556aecce1853a0ba4357",
+  "script_sha256": "82768879fc656126ec63c169ea2341a8a2884ce600ec1326bf1d04fe629525f0",
   "arguments": []
 }

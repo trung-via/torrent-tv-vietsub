@@ -30,3 +30,20 @@ class HashIsolation(unittest.TestCase):
         self.assertIn("HF_HUB_OFFLINE='1'", op)
         self.assertNotIn("Start-ScheduledTask", op)
         self.assertNotIn("Invoke-WebRequest", op)
+
+    def test_selection_handles_line_wrap_and_no_split(self):
+        import ast
+        import collections
+        op = (ROOT / "hostops/laptop-ops/operations/owner-avd18-dialogue-audition.ps1").read_text(encoding="utf-8")
+        code = op.split("$code=@'\n",1)[1].split("\n'@",1)[0]
+        tree = ast.parse(code)
+        wanted = {"safe_text","split","eligible_rows","choose"}
+        subset = ast.Module(body=[x for x in tree.body if isinstance(x,ast.FunctionDef) and x.name in wanted],type_ignores=[])
+        env = {"re":re,"collections":collections}
+        exec(compile(subset,"<selector>","exec"),env)
+        self.assertEqual(env["split"]("Toi biet,\nban da den."),("Toi biet,","ban da den."))
+        self.assertIsNone(env["split"]("- Hello.\n- Good evening."))
+        r = {"ordinal":1,"start_ms":0,"end_ms":1800,"vi":"Toi hieu roi.","labels":["ordinary"]}
+        eligible,whole=env["eligible_rows"]({1:r})
+        self.assertEqual(eligible,[])
+        self.assertEqual(len(env["choose"](whole)[0]),1)
