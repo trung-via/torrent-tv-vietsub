@@ -553,7 +553,7 @@ Write-Output 'HOSTOPS_OWNER_OPS=OWNER_TASK_TRIGGERED'
 # observations and rollback. The former 200 s bound expired during recovery
 # and mislabeled the completed Owner-side operation as an unknown effect.
 # Diagnostic jobs retain the short bound; no retry is issued on expiry.
-$waitSeconds = if ($manifest.script_path -ceq 'hostops/laptop-ops/operations/owner-multisub-benchmark.ps1' -and $manifest.script_sha256 -ceq 'cfb498e97226905b82d8e5e880ff2fb2f0e84f341a29f5e039260e72f10e1eac') { 850 } elseif ($manifest.script_path -ceq 'hostops/laptop-ops/operations/agy-r1b-fixture.ps1' -and $manifest.script_sha256 -ceq 'e2ba006575c47b20f4eaad79f827b32eb995c5613cb5098c0b64186c17e6e819') { 1050 } elseif ($manifest.script_path -ceq 'hostops/laptop-ops/operations/owner-ef-r04c-live.ps1' -and $manifest.script_sha256 -ceq '54c1d35d0517e0fb9fa75eb62b44d42ffabea1472133fc745995e92a5927a875') { 750 } elseif ($manifest.script_path -ceq 'hostops/laptop-ops/operations/bt09d-asr-crosscheck.ps1') { 1500 } elseif ($manifest.script_path -ceq 'hostops/laptop-ops/operations/bt09-movie-audio-qa.ps1') { 1500 } elseif ($manifest.script_path -ceq 'hostops/laptop-ops/operations/tr-ttv-06-student-v3.ps1') { 1200 } elseif ($manifest.script_path -ceq 'hostops/laptop-ops/operations/owner-breeder-checkpoint-readonly.ps1' -and $manifest.script_sha256 -ceq '9700f4cf5b2f61492b0f81f90ddfa45ffc05dfa3650e3d4575f570ca49588d17') { 450 } elseif ($manifest.script_path -ceq 'hostops/laptop-ops/operations/owner-avd17-cinematic-demo.ps1' -and $manifest.script_sha256 -ceq '3c2745938cbd6f2c1b766bb0db53014f0df901301bdd45cbfc8f08a9d453060a') { 560 } elseif ($manifest.category -ceq 'owner-maintenance') { 600 } else { 200 }
+$waitSeconds = if ($manifest.script_path -ceq 'hostops/laptop-ops/operations/owner-multisub-benchmark.ps1' -and $manifest.script_sha256 -ceq 'cfb498e97226905b82d8e5e880ff2fb2f0e84f341a29f5e039260e72f10e1eac') { 850 } elseif ($manifest.script_path -ceq 'hostops/laptop-ops/operations/agy-r1b-fixture.ps1' -and $manifest.script_sha256 -ceq 'e2ba006575c47b20f4eaad79f827b32eb995c5613cb5098c0b64186c17e6e819') { 1050 } elseif ($manifest.script_path -ceq 'hostops/laptop-ops/operations/owner-ef-r04c-live.ps1' -and $manifest.script_sha256 -ceq '54c1d35d0517e0fb9fa75eb62b44d42ffabea1472133fc745995e92a5927a875') { 750 } elseif ($manifest.script_path -ceq 'hostops/laptop-ops/operations/bt09d-asr-crosscheck.ps1') { 1500 } elseif ($manifest.script_path -ceq 'hostops/laptop-ops/operations/bt09-movie-audio-qa.ps1') { 1500 } elseif ($manifest.script_path -ceq 'hostops/laptop-ops/operations/tr-ttv-06-student-v3.ps1') { 1200 } elseif ($manifest.script_path -ceq 'hostops/laptop-ops/operations/owner-breeder-checkpoint-readonly.ps1' -and $manifest.script_sha256 -ceq '9700f4cf5b2f61492b0f81f90ddfa45ffc05dfa3650e3d4575f570ca49588d17') { 450 } elseif ($manifest.script_path -ceq 'hostops/laptop-ops/operations/owner-avd17-cinematic-demo.ps1' -and $manifest.script_sha256 -ceq '3c2745938cbd6f2c1b766bb0db53014f0df901301bdd45cbfc8f08a9d453060a') { 560 } elseif ($manifest.script_path -ceq 'hostops/laptop-ops/operations/owner-avd17-r3b-demo.ps1' -and $manifest.script_sha256 -ceq 'bb9611db0070852ca4fe998c30caf546c1147f3a0b72aaf02e6e600f3f80a0b8') { 560 } elseif ($manifest.category -ceq 'owner-maintenance') { 600 } else { 200 }
 for ($i=0; $i -lt $waitSeconds; $i++) {
     Start-Sleep -Seconds 1
     if (-not (Test-Path -LiteralPath $receiptFile -PathType Leaf)) { continue }
@@ -625,6 +625,34 @@ for ($i=0; $i -lt $waitSeconds; $i++) {
                     Write-Output ('AVD17_INIT_MS='+[int]$v.init_ms)
                     Write-Output 'AVD17_PROFILE_UNCHANGED=TRUE'
                     Write-Output 'AVD17_SIX_WAV_RECEIPT_PASS'
+                }
+            }
+        }
+    }
+    if ($receipt.operation -ceq 'owner-avd17-r3b-demo') {
+        $sf=Join-Path $outbox ('odyssey-stage-'+$nonce+'.json')
+        if(Test-Path -LiteralPath $sf -PathType Leaf){
+            $v=Get-Content -LiteralPath $sf -Raw|ConvertFrom-Json
+            if($v.schema -ceq 'TTV-ODYSSEY-STAGE-V1' -and $v.nonce -ceq $nonce -and $v.reason -cmatch '^AVD17_[A-Z0-9_]{3,80}$'){Write-Output ('AVD17_STAGE='+$v.reason)}
+        }
+        $rf=Join-Path $outbox ('avd17-r3b-'+$nonce+'.json')
+        if(Test-Path -LiteralPath $rf -PathType Leaf){
+            $item=Get-Item -LiteralPath $rf -Force
+            if($item.Length -le 8192 -and -not ($item.Attributes -band [IO.FileAttributes]::ReparsePoint)){
+                $v=Get-Content -LiteralPath $rf -Raw|ConvertFrom-Json
+                if($v.schema -ceq 'TTV-AVD17-R3B-V1' -and $v.nonce -ceq $nonce -and $v.status -ceq 'PASS' -and $v.sdk -ceq '3.8.5' -and $v.profile_unchanged -eq $true -and @($v.rows).Count -eq 4){
+                    $names=@('MA-R3B-01-Rhythm.wav','MA-R3B-02-Phrasing.wav','HM-R3B-01-Rhythm.wav','HM-R3B-02-Phrasing.wav')
+                    foreach($name in $names){
+                        $row=@($v.rows|Where-Object {$_.file -ceq $name})
+                        if($row.Count -ne 1 -or $row[0].sha256 -cnotmatch '^[a-f0-9]{64}$' -or $row[0].duration_ms -lt 1000 -or $row[0].duration_ms -gt 180000 -or $row[0].synth_ms -lt 0 -or $row[0].synth_ms -gt 480000 -or $row[0].speech_ms -le 0 -or $row[0].speech_ms -gt $row[0].duration_ms -or $row[0].active_rms_dbfs -lt -60 -or $row[0].active_rms_dbfs -gt 0){throw 'AVD17_RECEIPT_ROW_INVALID'}
+                        Write-Output ('AVD17_WAV='+($row[0]|ConvertTo-Json -Compress))
+                    }
+                    Write-Output ('AVD17_SDK='+$v.sdk)
+                    Write-Output ('AVD17_FOLDER=TorrentTV-AVD17-R3B-'+$nonce)
+                    Write-Output ('AVD17_TEMPERATURE='+$v.temperature)
+                    Write-Output ('AVD17_INIT_MS='+[int]$v.init_ms)
+                    Write-Output 'AVD17_PROFILE_UNCHANGED=TRUE'
+                    Write-Output 'AVD17_R3B_FOUR_WAV_RECEIPT_PASS'
                 }
             }
         }
