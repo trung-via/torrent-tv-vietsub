@@ -13,7 +13,6 @@ Write-Output 'AVD18_POWERSHELL_PARSE_PASS'
 & py -3 -B -m unittest discover -s hostops/laptop-ops -p test_avd18_hash_isolation.py
 if($LASTEXITCODE -ne 0){throw 'AVD18_SOURCE_TEST_FAILED'}
 $op=Get-Content -LiteralPath 'hostops/laptop-ops/operations/owner-avd18-sherlock-dialogue-read.ps1' -Raw
-$pattern="(?ms)^\$python=@'\r?\n(.*?)\r?\n'@"
 # Compile only the embedded Python, no import or execution of its body.
 $start=$op.IndexOf("`$python=@'")
 if($start -lt 0){throw 'AVD18_PYTHON_NOT_FOUND'}
