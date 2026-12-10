@@ -4,6 +4,6 @@
   "category": "owner-maintenance",
   "risk": "ROUTINE",
   "script_path": "hostops/laptop-ops/operations/owner-adb-autoreconnect.ps1",
-  "script_sha256": "f8599e935aa665f15bed53495cf8fe17372b0e5b43cfa01a0088b63b2653d182",
+  "script_sha256": "af57d784b9e12461daf480bc5b5121559018f9a0b878122c75b0a4c7bb15ed65",
   "arguments": []
 }
