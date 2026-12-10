@@ -1,9 +1,9 @@
 {
   "schema": "TTV-LAPTOP-HOSTOPS-OPERATION-V1",
-  "operation": "owner-adb-reconnect",
-  "category": "owner-maintenance",
+  "operation": "owner-avd18-sherlock-dialogue-read",
+  "category": "diagnostics",
   "risk": "ROUTINE",
-  "script_path": "hostops/laptop-ops/operations/owner-adb-autoreconnect.ps1",
-  "script_sha256": "af57d784b9e12461daf480bc5b5121559018f9a0b878122c75b0a4c7bb15ed65",
+  "script_path": "hostops/laptop-ops/operations/owner-avd18-sherlock-dialogue-read.ps1",
+  "script_sha256": "9d0cc833be1f291ce238eefd40ab3b61ea9d6a623b0288a2d82be4742f2c0e31",
   "arguments": []
 }

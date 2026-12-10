@@ -52,7 +52,7 @@ try {
 } finally { $stream.Dispose(); $process.Dispose() }
 $sha256 = [Security.Cryptography.SHA256]::Create()
 try {
-    $hash = [BitConverter]::ToString($sha256.ComputeHash($manifestBytes)).Replace('-','').ToLowerInvariant()
+    $manifestSha256 = [BitConverter]::ToString($sha256.ComputeHash($manifestBytes)).Replace('-','').ToLowerInvariant()
 } finally { $sha256.Dispose() }
 # Issue #82 invokes this dispatcher with Windows PowerShell 5.1, whereas the
 # Owner task helper uses pwsh 7. Keep the dispatcher 5.1-compatible.
@@ -289,9 +289,9 @@ if ($manifest.script_path -ceq 'hostops/laptop-ops/operations/owner-adb-autoreco
         for($i=0;$i -lt 15;$i++){Start-Sleep -Seconds 1;$task=Get-ScheduledTask -TaskName $name -TaskPath '\';if([string]$task.State -ceq 'Ready'){break}}
     }
     if([string]$task.State -cne 'Ready'){throw 'ADB01_PRIOR_TASK_NOT_READY'}
-    $hash=(Get-FileHash -LiteralPath $rq -Algorithm SHA256).Hash
+    $archiveRequestSha256=(Get-FileHash -LiteralPath $rq -Algorithm SHA256).Hash
     Move-Item -LiteralPath $rq -Destination $arch -ErrorAction Stop
-    if((Get-FileHash -LiteralPath $arch -Algorithm SHA256).Hash -cne $hash){throw 'ADB01_ARCHIVE_HASH_MISMATCH'}
+    if((Get-FileHash -LiteralPath $arch -Algorithm SHA256).Hash -cne $archiveRequestSha256){throw 'ADB01_ARCHIVE_HASH_MISMATCH'}
     [IO.File]::WriteAllText($unknown,(@{schema='TTV-HOSTOPS-UNKNOWN-EFFECT-V1';nonce=$old.nonce;source_commit=$old.source_commit;state='ARCHIVED_NO_REPLAY';reconciliation_source=$commit;observed_stage=$st.reason}|ConvertTo-Json -Compress))
     Write-Output 'ADB01_PRIOR_REQUEST_ARCHIVED_NO_REPLAY'
 }
@@ -485,6 +485,34 @@ if($manifest.operation -ceq 'owner-flow3-dual-apply'){
     Write-Output 'FLOW3_DUAL_TV_RECHECK_PASS'
 }
 
+# AVD18: one exact pre-admission failure, preserve both original records; no ADB replay.
+$avd18PreAdmissionArchived=$false
+if($manifest.operation -ceq 'owner-avd18-sherlock-dialogue-read'){
+ if($manifest.script_path -cne 'hostops/laptop-ops/operations/owner-avd18-sherlock-dialogue-read.ps1' -or $manifest.category -cne 'diagnostics' -or $manifest.arguments.Count -ne 0){throw 'AVD18_MANIFEST_SCOPE'}
+ $old=Get-Content -LiteralPath $requestFile -Raw|ConvertFrom-Json
+ $rec=Get-Content -LiteralPath $receiptFile -Raw|ConvertFrom-Json
+ $last=Get-ScheduledTaskInfo -TaskName $name -TaskPath '\'
+ $priorArchive=Join-Path $history 'request-19dcaaab9957412ab8f0e2a910a1ddf0.json'
+ if($old.schema -cne 'TTV-LAPTOP-HOSTOPS-REQUEST-V1' -or $old.source_commit -cne '37cca35e82902f129087f10159d91e2dded2959f' -or $old.nonce -cnotmatch '^[a-f0-9]{32}$' -or $old.manifest_sha256 -cmatch '^[a-f0-9]{64}$' -or $old.manifest_path -cne 'hostops/laptop-ops/manifests/current.json'){throw 'AVD18_OLD_REQUEST_DRIFT'}
+ if($rec.schema -cne 'TTV-LAPTOP-HOSTOPS-RECEIPT-V1' -or $rec.nonce -cne 'NONE' -or $rec.source_commit -cne 'NONE' -or $rec.operation -cne 'NONE' -or $rec.result -cne 'FAILED_NO_RETRY' -or [long]$rec.utc_epoch -lt [long]$old.requested_utc_epoch -or $last.LastTaskResult -ne 1 -or $last.LastRunTime.ToUniversalTime() -lt [DateTimeOffset]::FromUnixTimeSeconds([long]$old.requested_utc_epoch).UtcDateTime.AddSeconds(-2) -or (Test-Path -LiteralPath (Join-Path $outbox ('odyssey-stage-'+$old.nonce+'.json')))){throw 'AVD18_OLD_FAILURE_EVIDENCE_DRIFT'}
+ if((Get-FileHash -LiteralPath $priorArchive -Algorithm SHA256).Hash -cne $old.manifest_sha256){throw 'AVD18_ARCHIVE_HASH_COLLISION_NOT_PROVEN'}
+ if($old.manifest_sha256 -ieq '8c1cb0dff83b865ae3eed16a8042fc56e98272cc30d4a3508f56656212bfb499'){throw 'AVD18_HASH_NOT_WRONG_MANIFEST'}
+ $active=@(Get-CimInstance Win32_Process|Where-Object{$_.CommandLine -and ([string]$_.CommandLine).IndexOf([string]$old.nonce,[StringComparison]::OrdinalIgnoreCase) -ge 0})
+ if($active.Count -ne 0){throw 'AVD18_PRIOR_PROCESS_ACTIVE'}
+ $arc=Join-Path $history ('request-'+$old.nonce+'.json')
+ $recArc=Join-Path $history ('pre-admission-receipt-'+$old.nonce+'.json')
+ $record=Join-Path $history ('unknown-effect-'+$old.nonce+'.json')
+ if((Test-Path -LiteralPath $arc) -or (Test-Path -LiteralPath $recArc) -or (Test-Path -LiteralPath $record)){throw 'AVD18_PRIOR_ARCHIVE_EXISTS_NO_REPLAY'}
+ $oldReqHash=(Get-FileHash -LiteralPath $requestFile -Algorithm SHA256).Hash
+ Copy-Item -LiteralPath $receiptFile -Destination $recArc -ErrorAction Stop
+ if((Get-FileHash -LiteralPath $recArc -Algorithm SHA256).Hash -cne (Get-FileHash -LiteralPath $receiptFile -Algorithm SHA256).Hash){throw 'AVD18_RECEIPT_COPY_HASH'}
+ [IO.File]::WriteAllText($record,(@{schema='TTV-HOSTOPS-UNKNOWN-EFFECT-V1';nonce=$old.nonce;source_commit=$old.source_commit;state='ARCHIVED_NO_REPLAY';reconciliation_source=$commit;observed_stage='PRE_ADMISSION_HASH_COLLISION'}|ConvertTo-Json -Compress))
+ Move-Item -LiteralPath $requestFile -Destination $arc -ErrorAction Stop
+ if((Get-FileHash -LiteralPath $arc -Algorithm SHA256).Hash -cne $oldReqHash){throw 'AVD18_REQUEST_ARCHIVE_HASH'}
+ $avd18PreAdmissionArchived=$true
+ Write-Output 'AVD18_OLD_REQUEST_HASH_COLLISION_CONFIRMED_ARCHIVED_NO_REPLAY'
+}
+
 if (Test-Path -LiteralPath $requestFile) {
     if (-not (Test-Path -LiteralPath $receiptFile -PathType Leaf)) {
         throw 'HOSTOPS_OWNER_OPS_UNRESOLVED_PREVIOUS_REQUEST'
@@ -520,7 +548,7 @@ if (Test-Path -LiteralPath $requestFile) {
     }
     Move-Item -LiteralPath $requestFile -Destination $oldRequestArchive -ErrorAction Stop
 }
-if (Test-Path -LiteralPath $receiptFile) {
+if (-not $avd18PreAdmissionArchived -and (Test-Path -LiteralPath $receiptFile)) {
     # Also recover the interrupted state where the prior request was moved
     # but moving its Owner-owned receipt was denied. Never erase that proof.
     $item = Get-Item -LiteralPath $receiptFile -Force -ErrorAction Stop
@@ -584,12 +612,13 @@ if ($movieIngress) {
     finally { $movieStream.Dispose() }
     Write-Output 'E1_DYNAMIC_INPUT_ACCEPTED'
 }
+if ($manifestSha256 -cnotmatch '\A[0-9a-f]{64}\z') { throw 'HOSTOPS_OWNER_OPS_MANIFEST_SHA_INVALID_BEFORE_SUBMIT' }
 $request = [ordered]@{
     schema = 'TTV-LAPTOP-HOSTOPS-REQUEST-V1'
     nonce = $nonce
     source_commit = $commit
     manifest_path = $manifestRel
-    manifest_sha256 = $hash
+    manifest_sha256 = $manifestSha256
     requested_utc_epoch = [DateTimeOffset]::UtcNow.ToUnixTimeSeconds()
 }
 $bytes = [Text.UTF8Encoding]::new($false).GetBytes(($request | ConvertTo-Json -Compress))
@@ -614,6 +643,23 @@ for ($i=0; $i -lt $waitSeconds; $i++) {
     if ($receipt.schema -cne 'TTV-LAPTOP-HOSTOPS-RECEIPT-V1' -or
         $receipt.nonce -cne $nonce -or
         $receipt.source_commit -cne $commit) { continue }
+    if($manifest.operation -ceq 'owner-avd18-sherlock-dialogue-read'){
+        if($receipt.operation -cne $manifest.operation -or $receipt.result -cne 'SUCCESS'){throw 'AVD18_OWNER_OPERATION_FAILED_NO_RETRY'}
+        $f=Join-Path $outbox ('avd18-dialogue-'+$nonce+'.json')
+        $item=Get-Item -LiteralPath $f -Force
+        if($item.Length -le 0 -or $item.Length -gt 512 -or ($item.Attributes -band [IO.FileAttributes]::ReparsePoint)){throw 'AVD18_SUMMARY_INVALID'}
+        $v=Get-Content -LiteralPath $f -Raw|ConvertFrom-Json
+        if($v.schema -cne 'TTV-AVD18-DIALOGUE-RESULT-V1' -or $v.nonce -cne $nonce -or $v.status -cnotmatch '^[A-Z_]{3,64}$'){throw 'AVD18_SUMMARY_DRIFT'}
+        Write-Output ('AVD18_DIALOGUE_STATUS='+$v.status)
+        if($v.status -cin @('PRIVATE_REPORT_CREATED','EXISTING_REPORT')){
+            if($v.paired_cues -isnot [ValueType] -or $v.paired_cues -lt 1 -or $v.examples -isnot [ValueType] -or $v.examples -lt 1 -or $v.examples -gt 36 -or $v.examples -gt $v.paired_cues -or $v.index_complete -isnot [bool]){throw 'AVD18_SUMMARY_COUNTS_INVALID'}
+            Write-Output ('AVD18_PAIRED_CUES='+$v.paired_cues)
+            Write-Output ('AVD18_EXAMPLES='+$v.examples)
+            Write-Output ('AVD18_INDEX_COMPLETE='+$v.index_complete)
+        }
+        Write-Output 'AVD18_OWNER_READBACK_COMPLETE'
+        return
+    }
     if ($receipt.operation -ceq 'owner-movie-ingress-helper-repair') {
         $file=Join-Path $outbox ('movie-helper-'+$nonce+'.json')
         if(Test-Path -LiteralPath $file -PathType Leaf){
