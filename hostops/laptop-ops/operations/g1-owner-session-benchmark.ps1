@@ -145,6 +145,41 @@ def main():
                 except SubtitleApiError as exc:report["repaired_validator_error"]=safe(str(exc)) or "OTHER"
                 try:report["repaired_parser_cues"]=len(parse_cues(candidate,"srt"))
                 except ValueError as exc:report["repaired_parser_error"]=safe(str(exc)) or "OTHER"
+                # Execute only the reviewed pure verifier from the pinned candidate.
+                # No provider access; raw artifact and all text remain local.
+                import urllib.request,types
+                from agy_v13_browser_evidence import filter_gate,BrowserRequest,BrowserEvidence,verify_evidence
+                from matcher import Media
+                gate=filter_gate(ev["outcomes"],ev["artifacts"])
+                report["bound_language"]=gate["chosen_language"]
+                report["candidate_binding_pass"]=gate["accepted"]
+                media=Media(**ev["media"])
+                original=BrowserEvidence(media,ev["duration"],ev["fps"],tuple(ev["outcomes"]),tuple(ev["artifacts"]),blob,True)
+                try:verify_evidence(BrowserRequest(media),original)
+                except Exception as exc:report["before_verifier"]=safe(str(exc)) or type(exc).__name__
+                try:
+                    import chardet
+                    guess=chardet.detect(raw)
+                    report["detector"]={"encoding":guess.get("encoding"),"confidence":guess.get("confidence")}
+                except ImportError:report["detector"]="NOT_INSTALLED"
+                uri="https://raw.githubusercontent.com/trung-via/torrent-tv-vietsub/aaecadf9c3bf0e6f3352244a16e4ed238b5757ce/poc/p2-sub-discovery/agy_v13_browser_evidence.py"
+                with urllib.request.urlopen(uri,timeout=20) as f: code=f.read(262145)
+                if len(code)>262144 or hashlib.sha1(b"blob "+str(len(code)).encode()+b"\0"+code).hexdigest()!="9b6b66a57df70dd799f02d00163bb3215bc83b3a":raise ValueError("CANDIDATE_PIN_MISMATCH")
+                mod=types.ModuleType("ttv_encoding_candidate")
+                sys.modules[mod.__name__]=mod
+                exec(compile(code,"reviewed-candidate.py","exec"),mod.__dict__)
+                obs={}
+                candidate=mod.BrowserEvidence(media,ev["duration"],ev["fps"],tuple(ev["outcomes"]),tuple(ev["artifacts"]),blob,True)
+                try:
+                    asset=mod.verify_evidence(mod.BrowserRequest(media),candidate,observation=obs)
+                    parsed=parse_cues(asset.contents,"srt")
+                    report["after_verifier"]="PASS";report["after_parser_cues"]=len(parsed);report["source_encoding"]=obs["source_encoding"]
+                    report["raw_hash_bound"]=obs["raw_srt_sha256"]==hashlib.sha256(raw).hexdigest()
+                    report["normalized_hash_bound"]=obs["normalized_srt_sha256"]==asset.sha256==hashlib.sha256(asset.contents).hexdigest()
+                    codec=obs["source_encoding"]
+                    report["roundtrip_exact"]=asset.contents.decode("utf-8").encode(codec)==raw
+                    report["first_cue_ms"]=parsed[0].start_ms;report["last_cue_ms"]=max(c.end_ms for c in parsed)
+                except Exception as exc:report["candidate_error"]=safe(str(exc)) or type(exc).__name__
                 v["artifact_structure"]=report
             except Exception as exc:v["artifact_structure"]={"read_error":type(exc).__name__}
         steps=[q for q in traces.get(eid,[]) if q["stage"]=="P2_EMBEDDED_STEP_TIMING"]
