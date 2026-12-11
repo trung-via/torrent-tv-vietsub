@@ -4,6 +4,6 @@
   "category": "diagnostics",
   "risk": "ROUTINE",
   "script_path": "hostops/laptop-ops/operations/g1-owner-session-benchmark.ps1",
-  "script_sha256": "06c03880a23f11fb90646cd7a08880a004cc82d297b9a5cde9498839f5f053d6",
+  "script_sha256": "cda28e46125f1f05fb80eaca397a558924a2ed88992b099e144dcdeab4a48cec",
   "arguments": []
 }
