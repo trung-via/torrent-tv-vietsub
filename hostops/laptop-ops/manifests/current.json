@@ -4,6 +4,6 @@
   "category": "development",
   "risk": "ROUTINE",
   "script_path": "hostops/laptop-ops/operations/owner-avd19-prosody-transfer.ps1",
-  "script_sha256": "9e26dce772b3cce49c0de1e69ecfcc4a58ae7b8b79dc1a6b60173442c1183d1c",
+  "script_sha256": "40350d80371f608270d8f04ff670556982589ab760f3017d7d8fef7864ca94ed",
   "arguments": []
 }

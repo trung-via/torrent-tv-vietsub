@@ -21,7 +21,7 @@ from huggingface_hub import hf_hub_download
 from vieneu import Vieneu
 downloads,out=map(Path,sys.argv[1:3])
 base=Path(os.environ["LOCALAPPDATA"])/"TorrentTVVietsub"/"VieNeuBenchmark"
-prior=downloads/"TorrentTV-AVD19-Prosody-f3ee4da7802a483ab145af455f16f15a"
+prior=downloads/"TorrentTV-AVD19-Voices-f3ee4da7802a483ab145af455f16f15a"
 sha=lambda p:hashlib.sha256(p.read_bytes()).hexdigest()
 result={"status":"FAILED","stage":"PROFILE_VERIFY","voices":{}}
 def profile(p,digest):
@@ -67,6 +67,9 @@ def write_wav(p,pcm):
         assert w.readframes(w.getnframes())==pcm
     return sha(p)
 def main():
+    failed=downloads/"TorrentTV-AVD19-Prosody-009e0385cc2e42259ba854f7ffdd0f3a"
+    old=json.loads((failed/"result.json").read_bytes())
+    assert old["status"]=="FAILED" and old["stage"]=="PROFILE_VERIFY" and old["voices"]=={} and not list(failed.glob("*.wav"))
     assert version("vieneu")=="3.8.5"
     donor_hashes={"HR01":"18ae1a25cde4a114a8723312d0bff812cd12786372ef8837b28c6ae5f9bb7bf7","HR03":"d33679e6d093c98c348b1255bb250814bf358cd49bf0142e2dfdd38cc4c0ab39"}
     assert not prior.is_symlink()
@@ -140,7 +143,10 @@ def main():
         close=getattr(engine,"close",None)
         if callable(close):close()
 try:main()
-except Exception as e:result["error_type"]=type(e).__name__
+except Exception as e:
+    import traceback
+    result["error_type"]=type(e).__name__
+    result["error_line"]=traceback.extract_tb(e.__traceback__)[-1].lineno
 (out/"result.json").write_text(json.dumps(result,ensure_ascii=True),encoding="utf-8")
 print("AVD19_PROSODY_RESULT_WRITTEN")
 '@
