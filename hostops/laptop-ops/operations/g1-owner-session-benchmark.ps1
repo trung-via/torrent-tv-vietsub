@@ -64,6 +64,31 @@ def main():
             hits.setdefault(label,[]).append((t,p,e))
         except (OSError,ValueError,KeyError,TypeError):continue
     out={"status":"READ_ONLY","observed_utc":stamp(now),"episodes":{}}
+    idle={}
+    import os
+    try:
+        shared=pathlib.Path(os.environ["ProgramData"])/"TorrentTVVietsub/OwnerBridge/Diagnostics/owner-snapshot.json"
+        snap=read(shared,4096)
+        idle["snapshot_status"]=safe(snap.get("status"))
+        idle["snapshot_age_s"]=round(now-snap.get("snapshot_utc_epoch",0))
+        idle["snapshot_p3"]=safe(snap.get("p3_state"))
+        p2=snap.get("p2",{})
+        idle["snapshot_p2_status"]=safe(p2.get("status"))
+        idle["snapshot_p2_counts"]={k:v for k,v in p2.items() if type(v) is int and re.fullmatch("[a-z_]{1,60}",k)}
+    except Exception as exc:idle["snapshot_error"]=type(exc).__name__
+    inbox=root/"inbox"
+    idle["queued_events"]=len(list(inbox.glob("event-*.json")))
+    idle["blocked_events"]=len(list(inbox.glob("event-*.blocked")))
+    idle["active_locks"]=len(list(state.rglob("active.lock")))
+    idle["inflight_batches"]=len(list(state.rglob("batch-*.inflight")))
+    idle["browser_pending"]=(cache/".native-v13/browser.pending").exists()
+    idle["owner_health_age_s"]=round(now-read(root/"agent-health.json",4096).get("observed_utc_epoch",0))
+    idle["installed_modules"]={}
+    for name,prior,new in (("agy_v13_browser_evidence.py","d811c5f0542bd98aa4d9ea1cf7fb8c91ae259f28","9b6b66a57df70dd799f02d00163bb3215bc83b3a"),("agy_v13_native_producer.py","617ecd51927bfed6594606e036c547b8cef92049","b42a9dc7ed09ed9f3c2bbd1ee586b3dc3f7ff1e0")):
+        data=(root/"app/poc/p2-sub-discovery"/name).read_bytes().replace(b"\r\n",b"\n")
+        blob=hashlib.sha1(b"blob "+str(len(data)).encode()+b"\0"+data).hexdigest()
+        idle["installed_modules"][name]="OLD" if blob==prior else "NEW" if blob==new else "OTHER"
+    out["idle"]=idle
     for label,items in hits.items():
         expected=datetime.datetime.fromisoformat({"A":"2026-12-11T15:53:22.590+00:00","B":"2026-12-11T16:06:39.151+00:00"}[label]).timestamp()
         exact=[x for x in items if abs(x[0]-expected)<0.01]
@@ -95,7 +120,7 @@ def main():
             else:v["acquisition"]={"exact_job_exists":False}
         else:v["acquisition"]={"media_binding_unavailable":True}
         # Exact same retained attempt only; probe structure in memory.
-        if label=="B" and v.get("acquisition",{}).get("terminal",{}).get("reason")=="AGY_EN_ARTIFACT_TIMELINE_INVALID":
+        if False:
             try:
                 sys.path[:0]=[str(root/"app/poc"/k) for k in ("p2-sub-discovery","p2-aisub","p3-vietsub-trigger")]
                 from agy_v13_browser_evidence import _subtitle_bytes
