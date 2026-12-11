@@ -4,6 +4,6 @@
   "category": "diagnostics",
   "risk": "ROUTINE",
   "script_path": "hostops/laptop-ops/operations/g1-sherlock-dual-voice-readonly.ps1",
-  "script_sha256": "73b4c90c5b34ca2c532b45b476b7235ccaad90f89fb54701fd49d7a0748d3c53",
+  "script_sha256": "782c614f715d358c359b29897437d7346851e5e0aa8864c07d5ae44693b636ea",
   "arguments": []
 }

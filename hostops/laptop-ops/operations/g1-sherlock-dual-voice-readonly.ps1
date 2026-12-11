@@ -63,7 +63,7 @@ def main():
             recent.append({"episode":label,"sherlock":("sherlock" in n),"created":datetime.datetime.fromtimestamp(born,datetime.timezone.utc).isoformat(),"status":safe(p.suffix[1:]),"mode":safe((e.get("authorized_selection") or {}).get("source_mode","auto")),"claim_seen":any(k=="P2_EVENT_CLAIMED" and v.get("event_id")==e.get("event_id") for k,v in traces)})
         except Exception:continue
     out["recent_events"]=sorted(recent,key=lambda v:v["created"],reverse=True)[:30]
-    for film in ("S03E02","S02E02"):
+    for film in ("S03E02","S02E03","S02E02"):
         row={"film":film,"scope":"NO_EVENT","candidates":0,"event":"NONE","mode":"UNKNOWN","source":"UNKNOWN","language":"UNKNOWN","model":"UNKNOWN","age_ms":-1,"source_cues":-1,"vi":-1,"index_points":-1,"first_capture_ms":-1,"first_commit_ms":-1,"final_commit_ms":-1,"p4_exact":0,"voice_commits":0,"first_voice_ms":-1,"steps":[],"snapshots":[],"segments":[],"provider":[],"complete":False,"retained":False,"active":0,"reason":"NONE"}
         out["films"].append(row)
         hits=[]
@@ -156,6 +156,7 @@ def main():
                     row["source"]="NO_VERIFIED_CAPTURE" if not matching else "AMBIGUOUS_CAPTURE"
                     continue
                 row["source"]="EXTERNAL_VERIFIED";row["language"]=safe(receipt.language);row["source_cues"]=receipt.cues
+                row["source_file_delta_ms"]=ms(pathlib.Path(receipt.file))
                 handoff=prepare_local_translation_source(CachedEnReceipt(receipt.file,receipt.sha256,receipt.cues,language=receipt.language),private_root=cache)
                 jobkey=worker.job_fingerprint(handoff);jobs[jobkey]=0;job=worker.state_root/jobkey
                 row["model"]=safe(worker.profile_for_source(handoff).model);voice_sha=handoff.source_sha256
@@ -184,7 +185,12 @@ def main():
                 unique={(v["start_ms"],v["end_ms"],v["cue_number"]):v for v in fresh}
                 vals=list(unique.values())
                 x=row["voice_profiles"][label];x.update(fresh_commits=len(vals),retained_trace_commits=len(retained))
+                req=[v["epoch_ms"] for k,v in traces if k=="VOICEOVER_STATUS" and v.get("code")=="VOICEOVER_REQUESTED" and v.get("source_sha256")==voice_sha and v.get("voice_id")==vid and type(v.get("epoch_ms")) is int and v["epoch_ms"]>=t0*1000]
+                started=[v["epoch_ms"] for k,v in traces if k=="VOICEOVER_STATUS" and v.get("code")=="VOICEOVER_REVISION_STARTED" and v.get("source_sha256")==voice_sha and v.get("voice_id")==vid and type(v.get("epoch_ms")) is int and v["epoch_ms"]>=t0*1000]
+                if req:x["first_request_delta_ms"]=round(min(req)-t0*1000)
+                if started:x["first_worker_start_delta_ms"]=round(min(started)-t0*1000)
                 if vals:
+                    if req and min(req)<=min(v["epoch_ms"] for v in vals):x["request_to_first_wav_ms"]=min(v["epoch_ms"] for v in vals)-min(req)
                     duration=sum(v["duration_ms"] for v in vals);build=sum(v["build_ms"] for v in vals)
                     x.update(first_commit_delta_ms=round(min(v["epoch_ms"] for v in vals)-t0*1000),last_commit_delta_ms=round(max(v["epoch_ms"] for v in vals)-t0*1000),build_ms=build,audio_ms=duration,rtf=round(build/duration,4) if duration else None,median_build_ms=round(statistics.median(v["build_ms"] for v in vals)),p95_build_ms=sorted(v["build_ms"] for v in vals)[(95*len(vals)+99)//100-1],first_cue_start_ms=min(v["start_ms"] for v in vals),last_cue_end_ms=max(v["end_ms"] for v in vals),audio_longer_than_cue=sum(v["duration_ms"]>v["end_ms"]-v["start_ms"] for v in vals))
             # Verify current plan against the existing committed WAV files.
@@ -206,14 +212,24 @@ def main():
                 # Existing WAV store is local; discover candidate directories by
                 # exact plan-key files, with a bounded traversal of project data only.
                 plan_keys={c.tts_key for units in plans.values() for c in units}
+                import collections
                 locations=set();visited=0
-                for here,dirs,files in os.walk(base,followlinks=False):
-                    here=pathlib.Path(here);visited+=1
-                    if visited>2500:break
-                    dirs[:]=[d for d in dirs if not (d.lower() in (".git","node_modules","site-packages","models","auto-lean120-state",".native-v13",".embedded-en","__pycache__","venv",".venv","cache","profiles","logs","diagnostics","app") or "venv" in d.lower()) and not (here/d).is_symlink()]
-                    if len(here.relative_to(base).parts)>5:dirs[:]=[]
-                    if any(f.endswith(".json") and f[:-5] in plan_keys for f in files):locations.add(here)
-                row["wav_store_scan"]={"dirs":visited,"stores":len(locations),"bounded":visited>2500}
+                queue=collections.deque([(base,0)])
+                pruned={"app",".git","node_modules","site-packages","models","auto-lean120-state",".native-v13",".embedded-en","__pycache__","venv",".venv","profiles","logs","diagnostics","checkpoints","training","downloads"}
+                while queue and visited<3500:
+                    here,depth=queue.popleft();visited+=1
+                    try:
+                        with os.scandir(here) as stream:
+                            entries=list(stream)
+                        if any(x.name.endswith(".json") and x.name[:-5] in plan_keys and x.is_file(follow_symlinks=False) for x in entries):locations.add(here)
+                        if depth<5:
+                            next_dirs=[(pathlib.Path(x.path),depth+1) for x in entries if x.name.lower() not in pruned and "venv" not in x.name.lower() and not re.fullmatch("[a-f0-9]{32,64}",x.name) and x.is_dir(follow_symlinks=False)]
+                            for item in next_dirs:
+                                if re.search("voice|wav|narrat|audio",item[0].name,re.I):queue.appendleft(item)
+                                else:queue.append(item)
+                    except OSError:continue
+                row["wav_store_scan"]={"dirs":visited,"stores":len(locations),"bounded":bool(queue)}
+                if not locations:raise ValueError("EXACT_WAV_STORE_UNLOCATED")
                 for label,units in plans.items():
                     x=row["voice_profiles"][label];x["planned_units"]=len(units);x["planned_cues"]=sum(c.covered_count for c in units)
                     x.update(verified_wavs=0,verified_cues=0,invalid_wavs=0,missing_wavs=0,verified_audio_ms=0)
