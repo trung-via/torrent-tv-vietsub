@@ -635,6 +635,18 @@ for ($i=0; $i -lt $waitSeconds; $i++) {
         $receipt.nonce -cne $nonce -or
         $receipt.source_commit -cne $commit) { continue }
 
+
+    if ($manifest.operation -ceq 'g1-encoding-recover') {
+        if($receipt.operation -cne $manifest.operation -or $receipt.result -cne 'SUCCESS'){throw 'G1_ENCODING_OWNER_FAILED'}
+        $f=Join-Path $outbox ('odyssey-stage-'+$nonce+'.json')
+        $item=Get-Item -LiteralPath $f -Force
+        if($item.Length -gt 512 -or $item.Length -le 0 -or ($item.Attributes -band [IO.FileAttributes]::ReparsePoint)){throw 'G1_ENCODING_RECEIPT_INVALID'}
+        $v=Get-Content -LiteralPath $f -Raw|ConvertFrom-Json
+        if($v.schema -cne 'TTV-ODYSSEY-STAGE-V1' -or $v.nonce -cne $nonce -or $v.reason -cnotmatch '^G1_ENCODING_[A-Z0-9_]{3,120}$'){throw 'G1_ENCODING_RECEIPT_UNBOUND'}
+        Write-Output ('G1_ENCODING_OWNER_RESULT='+$v.reason)
+        return
+    }
+
     if ($receipt.operation -ceq 'g1-owner-session-benchmark') {
         if($receipt.result -cne 'SUCCESS'){throw 'G1_BENCHMARK_OWNER_FAILED'}
         $f=Join-Path $outbox ('g1-benchmark-'+$nonce+'.json')
