@@ -1,9 +1,9 @@
 {
   "schema": "TTV-LAPTOP-HOSTOPS-OPERATION-V1",
-  "operation": "owner-avd19-dual-reference-demo",
+  "operation": "owner-avd19-prosody-transfer",
   "category": "development",
   "risk": "ROUTINE",
-  "script_path": "hostops/laptop-ops/operations/owner-avd19-dual-reference-demo.ps1",
-  "script_sha256": "3934cf6b5dea8494bd487a12163e15749d4648046b1536767c9d52a703bdaf5b",
+  "script_path": "hostops/laptop-ops/operations/owner-avd19-prosody-transfer.ps1",
+  "script_sha256": "9e26dce772b3cce49c0de1e69ecfcc4a58ae7b8b79dc1a6b60173442c1183d1c",
   "arguments": []
 }
