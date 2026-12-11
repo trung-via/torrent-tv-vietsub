@@ -65,8 +65,11 @@ def main():
         except (OSError,ValueError,KeyError,TypeError):continue
     out={"status":"READ_ONLY","observed_utc":stamp(now),"episodes":{}}
     for label,items in hits.items():
-        t,p,e=max(items,key=lambda x:x[0]);fp=e["source_fingerprint"];eid=e["event_id"];a=e.get("authorized_selection",{})
-        v={"event_created_utc":stamp(t),"event_file_status":p.suffix,"matching_events":len(items),"source_mode":safe(a.get("source_mode")),"event_last_write_ms":ms(p,t),"claim_exists":(root/"inbox"/("claim-"+eid)).is_file()}
+        expected=datetime.datetime.fromisoformat({"A":"2026-12-11T15:53:22.590+00:00","B":"2026-12-11T16:06:39.151+00:00"}[label]).timestamp()
+        exact=[x for x in items if abs(x[0]-expected)<0.01]
+        if len(exact)!=1:continue
+        t,p,e=exact[0];fp=e["source_fingerprint"];eid=e["event_id"];a=e.get("authorized_selection",{})
+        v={"event_created_utc":stamp(t),"event_file_status":p.suffix,"matching_events":len(items),"source_mode":safe(str(a.get("source_mode","")).upper()),"event_last_write_ms":ms(p,t),"claim_exists":(root/"inbox"/("claim-"+eid)).is_file()}
         v["trace"]=[{k:q[k] for k in q if k not in ("index","binding")} for q in traces.get(eid,[])][-25:]
         h=a.get("torrent_hash");server=a.get("server_id");idx=a.get("file_index")
         if isinstance(server,str) and isinstance(h,str) and type(idx) is int:
@@ -91,6 +94,64 @@ def main():
                 if isinstance(obs,dict):z["timeline_numeric"]={k:n for k,n in obs.items() if isinstance(k,str) and re.fullmatch("[a-zA-Z0-9_]{1,60}",k) and type(n) in (int,float,bool)}
             else:v["acquisition"]={"exact_job_exists":False}
         else:v["acquisition"]={"media_binding_unavailable":True}
+        # Exact same retained attempt only; probe structure in memory.
+        if label=="B" and v.get("acquisition",{}).get("terminal",{}).get("reason")=="AGY_EN_ARTIFACT_TIMELINE_INVALID":
+            try:
+                sys.path[:0]=[str(root/"app/poc"/k) for k in ("p2-sub-discovery","p2-aisub","p3-vietsub-trigger")]
+                from agy_v13_browser_evidence import _subtitle_bytes
+                from opensubtitles import validate_timed_text,_repair_provider_srt,_milliseconds,SubtitleApiError
+                from cue_pipeline import parse_cues
+                blob=(run/"download.bin").read_bytes()
+                raw=_subtitle_bytes(blob)
+                report={"download_bytes":len(blob),"srt_bytes":len(raw),"zip":blob.startswith(b"PK"),"utf8_bom":raw.startswith(b"\xef\xbb\xbf"),"utf16_bom":raw.startswith((b"\xff\xfe",b"\xfe\xff"))}
+                ev=read(run/"evidence.json"); arts=ev.get("artifacts",[])
+                report["original_artifact_matches_evidence"]=len(arts)==1 and arts[0].get("sha256")==hashlib.sha256(blob).hexdigest() and arts[0].get("bytes")==len(blob)
+                try:report["validator_cues"]=validate_timed_text(raw,"srt")
+                except SubtitleApiError as exc:report["validator_error"]=safe(str(exc)) or "OTHER"
+                try:report["parser_cues"]=len(parse_cues(raw,"srt"))
+                except ValueError as exc:report["parser_error"]=safe(str(exc)) or "OTHER"
+                try:
+                    decoded=raw.decode("utf-8-sig")
+                    blocks=re.split(r"\n[ \t]*\n",decoded.replace("\r\n","\n").replace("\r","\n").strip())
+                    counts={k:0 for k in ("no_timing","bad_arrow","bad_timestamp","nonpositive_duration","out_of_order","empty_text","valid")}
+                    prev=-1; first={}
+                    for i,block in enumerate(blocks,1):
+                        ls=[line.strip() for line in block.split("\n")]
+                        if not any(ls):continue
+                        ti=next((j for j,l in enumerate(ls[:2]) if "-->" in l),-1)
+                        issues=[]
+                        if ti<0 or ti+1>=len(ls):issues=["no_timing"]
+                        else:
+                            pts=ls[ti].split("-->")
+                            if len(pts)!=2:issues=["bad_arrow"]
+                            else:
+                                try:st=_milliseconds(pts[0].strip(),"srt");en=_milliseconds(pts[1].strip().split(" ",1)[0],"srt")
+                                except SubtitleApiError:issues=["bad_timestamp"]
+                                else:
+                                    if en<=st:issues.append("nonpositive_duration")
+                                    if st<prev:issues.append("out_of_order")
+                                    if not any(ls[ti+1:]):issues.append("empty_text")
+                                    prev=st
+                        if not issues:counts["valid"]+=1
+                        for issue in issues:
+                            counts[issue]+=1
+                            first.setdefault(issue,i)
+                    report["structural_counts"]=counts;report["first_defect_block"]=first
+                except UnicodeDecodeError:report["utf8_invalid"]=True
+                # Existing REST normalization is evaluated offline, not persisted.
+                candidate=_repair_provider_srt(raw)
+                report["existing_repair_changed_bytes"]=candidate!=raw
+                try:report["repaired_validator_cues"]=validate_timed_text(candidate,"srt")
+                except SubtitleApiError as exc:report["repaired_validator_error"]=safe(str(exc)) or "OTHER"
+                try:report["repaired_parser_cues"]=len(parse_cues(candidate,"srt"))
+                except ValueError as exc:report["repaired_parser_error"]=safe(str(exc)) or "OTHER"
+                v["artifact_structure"]=report
+            except Exception as exc:v["artifact_structure"]={"read_error":type(exc).__name__}
+        steps=[q for q in traces.get(eid,[]) if q["stage"]=="P2_EMBEDDED_STEP_TIMING"]
+        if steps:
+            v["embedded_totals"]={"steps":len(steps),**{k:sum(q.get(k,0) for q in steps) for k in ("capture_ms","translate_ms","new_en","new_vi")}}
+            v["embedded_first_step"]={k:steps[0].get(k) for k in ("capture_ms","translate_ms","new_en","new_vi")}
+            v["embedded_last_step"]={k:steps[-1].get(k) for k in ("capture_ms","translate_ms","new_en","new_vi")}
         v["catalog"]={}
         for prefix,kind in ((".dual-source-native-v13-","ai_en"),(".dual-source-","ai_en"),(".dual-source-","f3_en")):
             path=cache/(prefix+fp+"-"+kind+".json")
