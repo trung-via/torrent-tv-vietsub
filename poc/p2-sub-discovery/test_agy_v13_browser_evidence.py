@@ -65,7 +65,7 @@ class V13EvidenceTests(unittest.TestCase):
 
     def test_compact_recipe_keeps_verifier_contract_and_rollback(self):
         self.assertEqual(RECIPE_VERSION, "V13.6-MULTI")
-        self.assertEqual(VERIFICATION_REVISION, "V13.6-MULTI-1")
+        self.assertEqual(VERIFICATION_REVISION, "V13.6-MULTI-2")
         self.assertLess(len(RECIPE), len(RECIPE_V13_1) * 0.75)
         self.assertLess(len(RECIPE), len(RECIPE_V13_4))
         self.assertIn('Return ONLY compact JSON', RECIPE)
@@ -108,6 +108,45 @@ class V13EvidenceTests(unittest.TestCase):
         click = p.outcomes[-1]["output"]
         with self.assertRaises(AgyEnglishUnavailable):
             self.verify(replace(p, outcomes=(out(1,detail),out(2,click))))
+
+    def test_external_legacy_encoding_preserves_cues_and_receipts(self):
+        from cue_pipeline import parse_cues
+        from agy_v13_browser_evidence import _normalize_external_srt
+        for tag, codec, text in (("en", "cp1252", "It\u2019s caf\u00e9."),
+                                 ("ru", "cp1251", "\u041f\u0440\u0438\u0432\u0435\u0442"),
+                                 ("pl", "cp1250", "\u0141\u00f3d\u017a"),
+                                 ("ja", "cp932", "\u65e5\u672c\u8a9e")):
+            with self.subTest(tag=tag):
+                want = ("1\r\n00:00:01,123 --> 00:00:02,456\r\n"+text+"\r\n").encode("utf-8")
+                raw = want.decode("utf-8").encode(codec)
+                buf = io.BytesIO()
+                with zipfile.ZipFile(buf, "w") as z:
+                    z.writestr("source.srt", raw)
+                p = proof(buf.getvalue())
+                listing = dict(p.outcomes[0]["output"], url=URL+"/en/search/moviename-example")
+                listing["rows"] = [dict(listing["rows"][0],lang=tag,href=f"/en/subtitles/111/example-{tag}")]
+                detail = dict(p.outcomes[2]["output"],url=URL+f"/en/subtitles/111/example-{tag}",language_code=tag)
+                click = dict(p.outcomes[-1]["output"],pageUrl=detail["url"])
+                candidate = replace(p,outcomes=(out(1,listing),out(2,detail),out(3,click)))
+                observation = {}
+                asset = verify_evidence(BrowserRequest(MEDIA),candidate,observation=observation)
+                self.assertEqual(asset.contents,want)
+                self.assertEqual(asset.language,tag)
+                self.assertEqual(parse_cues(asset.contents,"srt"),parse_cues(want,"srt"))
+                self.assertEqual(observation["raw_srt_sha256"],hashlib.sha256(raw).hexdigest())
+                self.assertEqual(observation["normalized_srt_sha256"],asset.sha256)
+                self.assertTrue(observation["encoding_normalized"])
+                self.assertEqual(_normalize_external_srt(want,tag),(want,"utf-8"))
+
+    def test_bom_utf16_and_unsupported_encoding(self):
+        from agy_v13_browser_evidence import _normalize_external_srt
+        source = "1\n00:00:01,000 --> 00:00:02,000\nHi \u00e9\n"
+        for raw in (source.encode("utf-16"),source.encode("utf-32")):
+            self.assertEqual(self.verify(proof(raw)).contents,source.encode("utf-8"))
+        with self.assertRaisesRegex(AgyEnglishUnavailable,"ENCODING_UNSUPPORTED"):
+            _normalize_external_srt(b"\xffinvalid", "hi")
+        with self.assertRaises(AgyEnglishUnavailable):
+            self.verify(proof(b"1\n00:00:03,000 --> 00:00:02,000\ncaf\xe9\n"))
 
     def test_zip_only_one_srt(self):
         b = io.BytesIO()

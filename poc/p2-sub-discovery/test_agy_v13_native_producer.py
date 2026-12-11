@@ -260,6 +260,31 @@ class NativeProducerTests(unittest.TestCase):
             self.assertEqual(producer(BrowserRequest(replace(MEDIA, file_index=3)), root).media.file_index, 3)
             self.assertEqual(calls, [2, 3])
 
+    def test_recover_retained_encoding_rejection_without_provider(self):
+        from dataclasses import asdict
+        from agy_v13_native_producer import recover_comparison_rejected
+        p = proof(b"1\n00:00:01,123 --> 00:00:02,456\nIt\x92s caf\xe9.\n")
+        with TemporaryDirectory() as temp:
+            root = Path(temp)
+            run = _job(root, MEDIA)
+            run.mkdir(parents=True)
+            (run / "download.bin").write_bytes(p.download_bytes)
+            _write(run / "evidence.json", {"media": asdict(MEDIA), "duration": p.duration_seconds,
+                   "fps": p.fps, "outcomes": p.outcomes, "artifacts": p.artifacts})
+            _write(run / "provider.started.json", {"started": 1})
+            _write(run / "terminal.json", {"status": "SOURCE_REJECTED",
+                   "reason": "AGY_EN_ARTIFACT_TIMELINE_INVALID"})
+            terminal = (run / "terminal.json").read_bytes()
+            asset = recover_comparison_rejected(run, MEDIA)
+            self.assertEqual(asset.contents, b"1\n00:00:01,123 --> 00:00:02,456\nIt\xe2\x80\x99s caf\xc3\xa9.\n")
+            self.assertEqual((run/"download.bin").read_bytes(), p.download_bytes)
+            self.assertEqual((run/"terminal.json").read_bytes(), terminal)
+            execute = mock.Mock(side_effect=AssertionError("no second provider"))
+            producer = NativeBrowserProducer(profile=root, probe=execute, execute=execute)
+            self.assertEqual(make_v13_acquirer(producer)(MEDIA,root),asset)
+            self.assertTrue(native_cache_verified(root,MEDIA,asset.sha256,asset.cues))
+            execute.assert_not_called()
+
     def test_recover_retained_comparison_rejection_without_provider(self):
         from dataclasses import asdict
         from agy_v13_native_producer import recover_comparison_rejected

@@ -25,7 +25,7 @@ from opensubtitles import Asset, MAX_SUBTITLE_BYTES, SubtitleApiError, validate_
 RECIPE_VERSION = "V13.6-MULTI"
 # Bump whenever local acquisition acceptance semantics change.
 LEGACY_VERIFICATION_REVISION = "V13.5-FLAT-ADVISORY-2"
-VERIFICATION_REVISION = "V13.6-MULTI-1"
+VERIFICATION_REVISION = "V13.6-MULTI-2"
 MODEL = "gemini-4-neon-low"
 THINKING_LEVEL = "low"
 MAX_DOWNLOAD_BYTES = 6 * 1024 * 1024
@@ -338,6 +338,70 @@ def _subtitle_bytes(blob: bytes) -> bytes:
     return blob
 
 
+# Legacy Windows code pages are scoped to the independently observed source
+# language; do not guess a Latin-1 decoding for every arbitrary byte stream.
+# BOM-tagged UTF-16/32 is explicit. Existing UTF-8 bytes stay byte-identical.
+_LEGACY_SRT_CODECS = {
+    **dict.fromkeys(("en", "fr", "de", "es", "pt", "it", "nl", "sv", "da",
+                     "no", "nb", "nn", "fi", "is", "id", "ms", "fil", "ca",
+                     "eu", "gl", "af"), ("cp1252",)),
+    **dict.fromkeys(("pl", "cs", "sk", "hu", "sl", "hr", "bs", "ro", "sq"),
+                    ("cp1250",)),
+    **dict.fromkeys(("ru", "uk", "be", "bg", "mk", "sr", "kk", "ky", "mn"),
+                    ("cp1251",)),
+    "el": ("cp1253",), "tr": ("cp1254",), "he": ("cp1255",),
+    "ar": ("cp1256",), "fa": ("cp1256",), "ur": ("cp1256",),
+    "et": ("cp1257",), "lv": ("cp1257",), "lt": ("cp1257",),
+    "th": ("cp874",), "ja": ("cp932", "euc_jp"),
+    "ko": ("cp949",), "zh-Hans": ("gb18030",), "zh-Hant": ("big5",),
+    "zh": ("gb18030", "big5"),
+}
+
+def _normalize_external_srt(raw: bytes, language: str) -> tuple[bytes, str]:
+    """Decode only a bounded source with strict, reversible conversion.
+
+    A language-specific legacy codec is a compatibility default, not proof
+    of the original encoding. Ambiguous distinct valid decodings fail safely.
+    No replacement characters, retiming, cue repair or text normalization.
+    """
+    if not 0 < len(raw) <= MAX_SUBTITLE_BYTES:
+        raise AgyEnglishUnavailable("AGY_EN_ARTIFACT_TIMELINE_INVALID")
+    try:
+        raw.decode("utf-8-sig")
+    except UnicodeDecodeError:
+        pass
+    else:
+        return raw, "utf-8"
+    if raw.startswith((b"\xff\xfe\x00\x00", b"\x00\x00\xfe\xff")):
+        codecs = ("utf-32-le",) if raw.startswith(b"\xff") else ("utf-32-be",)
+        payload = raw[4:]
+    elif raw.startswith((b"\xff\xfe", b"\xfe\xff")):
+        codecs = ("utf-16-le",) if raw.startswith(b"\xff") else ("utf-16-be",)
+        payload = raw[2:]
+    else:
+        codecs = _LEGACY_SRT_CODECS.get(language,
+                    _LEGACY_SRT_CODECS.get(language.split("-")[0], ()))
+        payload = raw
+    decoded = {}
+    for codec in codecs:
+        try:
+            text = payload.decode(codec, errors="strict")
+            if text.encode(codec, errors="strict") != payload:
+                continue
+            if any(ord(c) < 32 and c not in "\t\r\n" or 127 <= ord(c) <= 159
+                   or c == "\ufffd" for c in text):
+                continue
+            candidate = text.encode("utf-8")
+            validate_timed_text(candidate, "srt")
+        except (UnicodeError, SubtitleApiError):
+            continue
+        decoded.setdefault(candidate, codec)
+    if len(decoded) != 1:
+        raise AgyEnglishUnavailable("AGY_EN_ARTIFACT_ENCODING_UNSUPPORTED"
+                                    if not decoded else "AGY_EN_ARTIFACT_ENCODING_AMBIGUOUS")
+    return next(iter(decoded.items()))
+
+
 def _check_selected_movie(media, release, detail_texts=()):
     """Report release-label title/year disagreement for advisory quality QA.
 
@@ -435,7 +499,8 @@ def verify_evidence(request: BrowserRequest, proof: BrowserEvidence, *, observat
                                     if not gate["accepted"] else "AGY_EN_RELEASE_UNOBSERVED")
     # AGY owns selection. The independently bound English download remains
     # required; local metadata heuristics no longer veto the chosen artifact.
-    contents = _subtitle_bytes(proof.download_bytes)
+    raw_srt = _subtitle_bytes(proof.download_bytes)
+    contents, encoding = _normalize_external_srt(raw_srt, gate["chosen_language"])
     try:
         count = validate_timed_text(contents, "srt")
     except SubtitleApiError:
@@ -460,6 +525,10 @@ def verify_evidence(request: BrowserRequest, proof: BrowserEvidence, *, observat
     if measured_probe and measured["last_cue_ms"] > (proof.duration_seconds + 2) * 1000:
         warnings.append("AGY_EN_ARTIFACT_OVERRUN")
     measured["quality_warnings"] = warnings
+    measured["source_encoding"] = encoding
+    measured["encoding_normalized"] = contents != raw_srt
+    measured["raw_srt_sha256"] = hashlib.sha256(raw_srt).hexdigest()
+    measured["normalized_srt_sha256"] = hashlib.sha256(contents).hexdigest()
     if observation is not None:
         observation.update(measured)
     # Preserve all cues and timings. A valid bound SRT is not sync proof.
