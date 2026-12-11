@@ -180,7 +180,7 @@ def _retained_verified(run, media):
 
 
 def recover_comparison_rejected(run, media):
-    """Owner maintenance: revalidate completed, retained release-policy rejection.
+    """Owner maintenance: revalidate completed, retained release or encoding rejection.
 
     No browser/provider call; preserve terminal evidence and original ZIP.
     Caller must stop Owner and bind the exact event/media before requeue.
@@ -194,7 +194,10 @@ def recover_comparison_rejected(run, media):
                                               "AGY_EN_EXPLICIT_RUNTIME_CONFLICT",
                                               "AGY_EN_ARTIFACT_OVERRUN",
                                               "AGY_EN_LIST_COVERAGE_UNVERIFIED",
-                                              "AGY_EN_DOWNLOAD_BOUND_LIST_COVERAGE_HOLD"}
+                                              "AGY_EN_DOWNLOAD_BOUND_LIST_COVERAGE_HOLD",
+                                              "AGY_EN_ARTIFACT_TIMELINE_INVALID",
+                                              "AGY_EN_ARTIFACT_ENCODING_UNSUPPORTED",
+                                              "AGY_EN_ARTIFACT_ENCODING_AMBIGUOUS"}
             or not (run / "provider.started.json").is_file()):
         _hold("PRIOR_ATTEMPT_REVIEW_REQUIRED")
     observation = {}
@@ -222,7 +225,7 @@ def native_cache_verified(root, media, sha, cues, *, language="en"):
                     "verification_revision": VERIFICATION_REVISION}
         if language != "en":
             expected["language"] = language
-        if row == expected or (language == "en" and
+        if row in (expected, dict(expected, verification_revision="V13.6-MULTI-1")) or (language == "en" and
                 row == dict(expected, verification_revision=LEGACY_VERIFICATION_REVISION)):
             return True
         if isinstance(row, dict) and all(row.get(k) == expected[k] for k in ("filename", "sha256", "cues")):
