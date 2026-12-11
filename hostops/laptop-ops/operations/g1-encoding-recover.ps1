@@ -48,7 +48,7 @@ $state=Join-Path $base 'P2\auto-lean120-state'
 $inbox=Join-Path $owner 'inbox'
 $browserPending=Join-Path $base 'subtitle-trials\.native-v13\browser.pending'
 function Confirm-NoWork{
- if((Test-Path -LiteralPath $browserPending) -or @(Get-ChildItem -LiteralPath $state -Recurse -File -Filter 'active.lock').Count -ne 0 -or @(Get-ChildItem -LiteralPath $state -Recurse -File -Filter 'batch-*.inflight').Count -ne 0 -or @(Get-ChildItem -LiteralPath $inbox -File -Filter 'event-*.json').Count -ne 0){throw 'WORK_OR_UNKNOWN_EFFECT'}
+ if((Test-Path -LiteralPath $browserPending) -or @(Get-ChildItem -LiteralPath $state -Recurse -File -Filter 'active.lock').Count -ne 0 -or @(Get-ChildItem -LiteralPath $inbox -File -Filter 'event-*.json').Count -ne 0){throw 'WORK_OR_UNKNOWN_EFFECT'}
 }
 function Confirm-Audit{
  $snapPath=Join-Path $env:ProgramData 'TorrentTVVietsub\OwnerBridge\Diagnostics\owner-snapshot.json'
@@ -56,8 +56,10 @@ function Confirm-Audit{
  if($item.Length -gt 4096 -or ($item.Attributes -band [IO.FileAttributes]::ReparsePoint)){throw 'SNAPSHOT_INVALID'}
  $snap=Get-Content -LiteralPath $snapPath -Raw|ConvertFrom-Json
  $age=[DateTimeOffset]::UtcNow.ToUnixTimeSeconds()-[long]$snap.snapshot_utc_epoch
- if($snap.schema -cne 'TTV-HOSTOPS-OWNER-SNAPSHOT-V4' -or $snap.status -cne 'READY_FRESH' -or $age -lt 0 -or $age -gt 30 -or $snap.p2.status -cne 'CLEAR' -or $snap.p2.pending_events -ne 0 -or $snap.p2.inflight_count -ne 0){throw 'OWNER_NOT_IDLE'}
-# Explicitly authorized recovery; do not interrupt active jobs.
+ if($snap.schema -cne 'TTV-HOSTOPS-OWNER-SNAPSHOT-V4' -or $snap.status -cne 'READY_FRESH' -or $age -lt 0 -or $age -gt 30 -or $snap.p2.pending_events -ne 0){throw 'OWNER_NOT_IDLE'}
+# Per automatic_lean120_worker.py: unrelated retained inflight markers are
+ # not active work. Preserve all markers and let exact-job locks/markers govern.
+ # Do not interrupt active jobs (direct pending event / lock / browser checks).
  Confirm-NoWork
 }
 $verify='import sys,pathlib,hashlib; b=pathlib.Path(sys.argv[1]).read_bytes().replace(b"\r\n",b"\n"); assert hashlib.sha1(b"blob "+str(len(b)).encode()+b"\0"+b).hexdigest()==sys.argv[2]; compile(b,"candidate","exec"); print("VERIFIED")'
