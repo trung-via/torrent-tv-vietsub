@@ -1,9 +1,9 @@
 {
   "schema": "TTV-LAPTOP-HOSTOPS-OPERATION-V1",
-  "operation": "g1-encoding-recover",
-  "category": "owner-maintenance",
+  "operation": "g1-owner-session-benchmark",
+  "category": "diagnostics",
   "risk": "ROUTINE",
-  "script_path": "hostops/laptop-ops/operations/g1-encoding-recover.ps1",
-  "script_sha256": "48949703b0020bacb619b9be79fe41c0de4044b18b2ea1c5e49ca14a0659a7d3",
+  "script_path": "hostops/laptop-ops/operations/g1-owner-session-benchmark.ps1",
+  "script_sha256": "109273a1694a35787227285ee8f7b3c64a7a28e3bd58bc8c6a32530277993429",
   "arguments": []
 }
