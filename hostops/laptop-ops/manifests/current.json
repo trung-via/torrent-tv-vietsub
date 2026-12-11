@@ -3,7 +3,7 @@
   "operation": "g1-owner-session-benchmark",
   "category": "diagnostics",
   "risk": "ROUTINE",
-  "script_path": "hostops/laptop-ops/operations/g1-sherlock-dual-voice-readonly.ps1",
-  "script_sha256": "782c614f715d358c359b29897437d7346851e5e0aa8864c07d5ae44693b636ea",
+  "script_path": "hostops/laptop-ops/operations/g1-sherlock-voice-quality-readonly.ps1",
+  "script_sha256": "1391c2c87b76fb07c3ebe187cdd62dc12fed041e54fb92ee3cb1120092ebeb1d",
   "arguments": []
 }
