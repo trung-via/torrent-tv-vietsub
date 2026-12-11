@@ -49,17 +49,31 @@ def main():
                 if isinstance(v,dict):traces.append((k.strip("'"),v))
             except Exception:pass
     worker=AutomaticLean120Worker(state_root=base/"P2/auto-lean120-state",profile=load_profile(root/"app/poc/p2-aisub/translator_profile.json"),glossary={},first_window_cues=20,preserve_hydrogen_jobs=True)
+    # Enumerate recent event labels only; never disclose filename, hash or text.
+    recent=[]
+    for p in (root/"inbox").glob("event-*"):
+        try:
+            if p.suffix not in (".json",".done",".blocked",".review",".deferred"):continue
+            born=getattr(p.stat(),"st_birthtime",p.stat().st_ctime)
+            if born<time.time()-24*3600:continue
+            e=read(p,65536);n=str(e.get("selected_video_filename","")).lower()
+            ep=re.search(r"(?:s0?([1-9])[ ._-]*e0?([0-9]{1,2})|([1-9])x0?([0-9]{1,2}))(?:\D|$)",n)
+            if not ("sherlock" in n or (ep and ((ep.group(1) or ep.group(3)),int(ep.group(2) or ep.group(4))) in (("2",2),("3",2)))):continue
+            label=("S%02dE%02d"%(int(ep.group(1) or ep.group(3)),int(ep.group(2) or ep.group(4)))) if ep else "EPISODE_UNPARSED"
+            recent.append({"episode":label,"sherlock":("sherlock" in n),"created":datetime.datetime.fromtimestamp(born,datetime.timezone.utc).isoformat(),"status":safe(p.suffix[1:]),"mode":safe((e.get("authorized_selection") or {}).get("source_mode","auto")),"claim_seen":any(k=="P2_EVENT_CLAIMED" and v.get("event_id")==e.get("event_id") for k,v in traces)})
+        except Exception:continue
+    out["recent_events"]=sorted(recent,key=lambda v:v["created"],reverse=True)[:30]
     for film in ("S03E02","S02E02"):
         row={"film":film,"scope":"NO_EVENT","candidates":0,"event":"NONE","mode":"UNKNOWN","source":"UNKNOWN","language":"UNKNOWN","model":"UNKNOWN","age_ms":-1,"source_cues":-1,"vi":-1,"index_points":-1,"first_capture_ms":-1,"first_commit_ms":-1,"final_commit_ms":-1,"p4_exact":0,"voice_commits":0,"first_voice_ms":-1,"steps":[],"snapshots":[],"segments":[],"provider":[],"complete":False,"retained":False,"active":0,"reason":"NONE"}
         out["films"].append(row)
         hits=[]
         for p in (root/"inbox").glob("event-*"):
-            if p.suffix not in (".json",".blocked",".review",".done") or getattr(p.stat(),"st_birthtime",p.stat().st_ctime)<time.time()-12*3600:continue
+            if p.suffix not in (".json",".blocked",".review",".done",".deferred") or getattr(p.stat(),"st_birthtime",p.stat().st_ctime)<time.time()-12*3600:continue
             try:
                 e=read(p);eid=e["event_id"];fp=e["source_fingerprint"];session=e["tv_session_id"]
                 name=e["selected_video_filename"].lower()
                 season=film[2]; ep=film[-1]
-                if not re.search(r"\bsherlock\b",name) or not re.search(r"(?:s0?"+season+r"[ ._-]*e0?"+ep+r"|"+season+r"x0?"+ep+r")(?:\D|$)",name):continue
+                if "sherlock" not in name or not re.search(r"(?:s0?"+season+r"[ ._-]*e0?"+ep+r"|"+season+r"x0?"+ep+r")(?:\D|$)",name):continue
                 if p.stem!="event-"+eid or not re.fullmatch("[a-f0-9]{32}",eid):continue
                 auth=_authorized_selection(e["authorized_selection"],fp,session)
                 if p.suffix!=".json" and not any(k=="P2_EVENT_CLAIMED" and v.get("event_id")==eid and v.get("source_fingerprint")==fp and v.get("tv_session_id")==session for k,v in traces):continue
@@ -173,6 +187,54 @@ def main():
                 if vals:
                     duration=sum(v["duration_ms"] for v in vals);build=sum(v["build_ms"] for v in vals)
                     x.update(first_commit_delta_ms=round(min(v["epoch_ms"] for v in vals)-t0*1000),last_commit_delta_ms=round(max(v["epoch_ms"] for v in vals)-t0*1000),build_ms=build,audio_ms=duration,rtf=round(build/duration,4) if duration else None,median_build_ms=round(statistics.median(v["build_ms"] for v in vals)),p95_build_ms=sorted(v["build_ms"] for v in vals)[(95*len(vals)+99)//100-1],first_cue_start_ms=min(v["start_ms"] for v in vals),last_cue_end_ms=max(v["end_ms"] for v in vals),audio_longer_than_cue=sum(v["duration_ms"]>v["end_ms"]-v["start_ms"] for v in vals))
+            # Verify current plan against the existing committed WAV files.
+            # The source hash is from the verified checkpoint, never filename inference.
+            try:
+                from voiceover_revision import plan_voiceover
+                from voiceover_audio_store import VoiceoverWavStore
+                from progressive_handoff import SubtitleRevision
+                from cue_pipeline import parse_cues
+                if row["source"]=="EXTERNAL_VERIFIED":
+                    mapped=rev
+                else:
+                    keys={v.get("media_key") for k,v in traces if k=="VOICEOVER_STATUS" and v.get("code")=="VOICEOVER_WAV_COMMITTED" and v.get("source_sha256")==voice_sha and isinstance(v.get("media_key"),str)}
+                    if len(keys)!=1:raise ValueError("VOICE_MEDIA_BINDING_UNVERIFIED")
+                    cues=parse_cues(agg.payload,"srt")
+                    mapped=SubtitleRevision(len(agg.ordinals),voice_sha,keys.pop(),"srt",len(agg.ordinals),agg.indexed_count,cues[-1].end_ms,agg.sha256,agg.payload,coverage="embedded_index",embedded_ordinals=agg.ordinals,embedded_voice_runs=agg.voice_runs)
+                if mapped is None:raise ValueError("NO_VERIFIED_VI")
+                plans={label:plan_voiceover(mapped,voice_id=vid).new_cues for label,vid in ids.items()}
+                # Existing WAV store is local; discover candidate directories by
+                # exact plan-key files, with a bounded traversal of project data only.
+                plan_keys={c.tts_key for units in plans.values() for c in units}
+                locations=set();visited=0
+                for here,dirs,files in os.walk(base,followlinks=False):
+                    here=pathlib.Path(here);visited+=1
+                    if visited>2500:break
+                    dirs[:]=[d for d in dirs if not (d.lower() in (".git","node_modules","site-packages","models","auto-lean120-state",".native-v13",".embedded-en","__pycache__","venv",".venv","cache","profiles","logs","diagnostics","app") or "venv" in d.lower()) and not (here/d).is_symlink()]
+                    if len(here.relative_to(base).parts)>5:dirs[:]=[]
+                    if any(f.endswith(".json") and f[:-5] in plan_keys for f in files):locations.add(here)
+                row["wav_store_scan"]={"dirs":visited,"stores":len(locations),"bounded":visited>2500}
+                for label,units in plans.items():
+                    x=row["voice_profiles"][label];x["planned_units"]=len(units);x["planned_cues"]=sum(c.covered_count for c in units)
+                    x.update(verified_wavs=0,verified_cues=0,invalid_wavs=0,missing_wavs=0,verified_audio_ms=0)
+                    deltas=[];fit=[]
+                    for c in units:
+                        hits=[d for d in locations if (d/(c.tts_key+".json")).is_file() or (d/(c.tts_key+".wav")).is_file()]
+                        if len(hits)!=1:
+                            if hits:x["invalid_wavs"]+=1
+                            else:x["missing_wavs"]+=1
+                            continue
+                        try:
+                            store=VoiceoverWavStore(hits[0]);rec=store.read(c)
+                            if rec is None:raise ValueError("CACHE_MISSING")
+                            x["verified_wavs"]+=1;x["verified_cues"]+=c.covered_count;x["verified_audio_ms"]+=rec.duration_ms
+                            deltas.append(ms(hits[0]/(c.tts_key+".json")));fit.append(rec.duration_ms/max(1,c.end_ms-c.start_ms))
+                        except Exception:x["invalid_wavs"]+=1
+                    if deltas:
+                        x["earliest_verified_wav_delta_ms"]=min(deltas);x["latest_verified_wav_delta_ms"]=max(deltas)
+                        x["verified_duration_exceeds_cue"]=sum(v>1 for v in fit)
+                        x["verified_duration_ratio_median"]=round(statistics.median(fit),3)
+            except Exception as exc:row["wav_verification"]=safe(str(exc)) if isinstance(exc,ValueError) else type(exc).__name__
             row["scope"]="VERIFIED_CHECKPOINT"
             row["provider_elapsed_ms"]=sum(v[-1] for v in row["provider"])
             row["provider_windows"]=len(row["provider"])
