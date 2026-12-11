@@ -1,0 +1,134 @@
+# Read-only recent G1 A/B trace, exact event/media binding. No provider, playback,
+# task start, cache changes, raw private media/log/identifier output or replay.
+Set-StrictMode -Version Latest
+$ErrorActionPreference='Stop'
+if($env:GITHUB_REPOSITORY -cne 'trung-via/torrent-tv-vietsub' -or $env:RUNNER_NAME -cne 'torrent-tv-vietsub-win' -or $env:RUNNER_OS -cne 'Windows'){throw 'WRONG_RUNNER'}
+$task=Get-ScheduledTask -TaskName 'TorrentTV-Vietsub-OwnerAgent' -TaskPath '\'
+Write-Output ('OWNER_TASK='+$task.State)
+$u=[string]$task.Principal.UserId
+$sid=if($u -match '^S-\d-'){$u}else{([Security.Principal.NTAccount]::new($u)).Translate([Security.Principal.SecurityIdentifier]).Value}
+$profile=@(Get-CimInstance Win32_UserProfile|Where-Object{$_.SID -ceq $sid -and -not $_.Special})
+if($profile.Count -ne 1){throw 'OWNER_PROFILE_UNVERIFIED'}
+$root=Join-Path $profile[0].LocalPath 'AppData\Local\TorrentTVVietsub\OwnerBridge'
+$python=@'
+import ast,datetime,hashlib,json,pathlib,re,sys,time
+root=pathlib.Path(sys.argv[1]); cache=root.parent/"subtitle-trials"; state=root.parent/"P2/auto-lean120-state"
+now=time.time()
+def read(p,limit=16*1024*1024):
+    if p.is_symlink() or not p.is_file() or not 0<p.stat().st_size<=limit:return {}
+    return json.loads(p.read_bytes())
+def stamp(t):return datetime.datetime.fromtimestamp(t,datetime.timezone.utc).isoformat(timespec="milliseconds")
+def ms(p,t):
+    return round((p.stat().st_mtime-t)*1000) if p.is_file() and not p.is_symlink() else None
+def safe(v):
+    return v if isinstance(v,str) and re.fullmatch(r"[A-Z][A-Z0-9_]{2,110}",v) else None
+def episode(s):
+    if not re.search(r"(?i)\bsherlock\b",s):return None
+    m=re.search(r"(?i)(?:s0?2[ ._-]*e?0?([12])(?:\D|$)|2x0?([12])(?:\D|$))",s)
+    return ("A" if (m.group(1) or m.group(2))=="1" else "B") if m else None
+def main():
+    if root.is_symlink() or cache.is_symlink() or not root.is_dir():return {"status":"PRIVATE_ROOT_UNVERIFIED"}
+    with (root/"diagnostics/owner-full.log").open("rb") as f:
+        n=f.seek(0,2);off=max(0,n-64*1024*1024);f.seek(off);raw=f.read(64*1024*1024)
+    if off:raw=raw.partition(b"\n")[2]
+    lines=raw.decode("utf-8","replace").splitlines()
+    traces={}
+    for i,l in enumerate(lines):
+        if not l.startswith("OWNER_FULL_TRACE "):continue
+        try:
+            _,k,v=l.split(" ",2);k=ast.literal_eval(k);v=ast.literal_eval(v)
+            if not isinstance(v,dict):continue
+            eid=v.get("event_id")
+            if not isinstance(eid,str):continue
+            if k not in ("P2_EVENT_CLAIMED","P2_EVENT_FINISHED","P2_EVENT_BLOCKED","P2_PREPROVIDER_TRANSIENT","P2_EMBEDDED_STEP_TIMING"):continue
+            row={"stage":k,"index":i}
+            if k=="P2_EVENT_CLAIMED":row["binding"]=(v.get("source_fingerprint"),v.get("tv_session_id"))
+            if k=="P2_EVENT_FINISHED":row["result"]=safe(v.get("result"))
+            if k in ("P2_EVENT_BLOCKED","P2_PREPROVIDER_TRANSIENT"):
+                errors=[]
+                for q in lines[i+1:i+45]:
+                    if q.startswith("OWNER_FULL_TRACE "):break
+                    m=re.search(r"(?:Error|Unavailable|Transient|Rejected|Exception):\s*([A-Z][A-Z0-9_]{2,110})\s*$",q)
+                    if m:errors.append(m.group(1))
+                row["errors"]=errors
+            if k=="P2_EMBEDDED_STEP_TIMING":
+                row.update({z:v[z] for z in ("capture_ms","translate_ms","new_en","new_vi") if type(v.get(z)) is int})
+            traces.setdefault(eid,[]).append(row)
+        except (ValueError,SyntaxError,TypeError):pass
+    hits={}
+    for p in (root/"inbox").glob("event-*"):
+        if p.suffix not in (".json",".done",".review",".blocked"):continue
+        try:
+            t=getattr(p.stat(),"st_birthtime",p.stat().st_ctime)
+            if not now-12*3600<=t<=now+2:continue
+            e=read(p,65536);eid=e["event_id"];fp=e["source_fingerprint"];sess=e["tv_session_id"];label=episode(e["selected_video_filename"])
+            if label is None or p.stem!="event-"+eid or not re.fullmatch("[a-f0-9]{64}",fp):continue
+            if not any(q.get("binding")== (fp,sess) for q in traces.get(eid,[])) and p.suffix!=".json":continue
+            hits.setdefault(label,[]).append((t,p,e))
+        except (OSError,ValueError,KeyError,TypeError):continue
+    out={"status":"READ_ONLY","observed_utc":stamp(now),"episodes":{}}
+    for label,items in hits.items():
+        t,p,e=max(items,key=lambda x:x[0]);fp=e["source_fingerprint"];eid=e["event_id"];a=e.get("authorized_selection",{})
+        v={"event_created_utc":stamp(t),"event_file_status":p.suffix,"matching_events":len(items),"source_mode":safe(a.get("source_mode")),"event_last_write_ms":ms(p,t),"claim_exists":(root/"inbox"/("claim-"+eid)).is_file()}
+        v["trace"]=[{k:q[k] for k in q if k not in ("index","binding")} for q in traces.get(eid,[])][-25:]
+        h=a.get("torrent_hash");server=a.get("server_id");idx=a.get("file_index")
+        if isinstance(server,str) and isinstance(h,str) and type(idx) is int:
+            key=hashlib.sha256("\0".join((server,h.lower(),str(idx))).encode()).hexdigest()
+            run=cache/".native-v13"/key
+            if run.is_dir() and not run.is_symlink():
+                v["acquisition"]={}
+                z=v["acquisition"]
+                for f in ("provider.started.json","agy-stdout.jsonl","download.bin","evidence.json","verified.json","terminal.json","cli-timing.json"):
+                    x=run/f
+                    z[f]={"exists":x.is_file(),"mtime_delta_ms":ms(x,t)}
+                terminal=read(run/"terminal.json",4096)
+                z["terminal"]={k:safe(terminal.get(k)) for k in ("status","reason")}
+                timing=read(run/"cli-timing.json",4096)
+                z["timing_ms"]={k:n for k,n in timing.items() if k.endswith("_ms") and type(n) is int and 0<=n<=3600000}
+                started=read(run/"provider.started.json",4096).get("started")
+                if type(started) in (float,int):z["provider_start_delta_ms"]=round((started-t)*1000)
+                verified=read(run/"verified.json",4096)
+                if type(verified.get("cues")) is int:z["verified_cues"]=verified["cues"]
+                evidence=read(run/"evidence.json")
+                obs=evidence.get("timeline_observation",{})
+                if isinstance(obs,dict):z["timeline_numeric"]={k:n for k,n in obs.items() if isinstance(k,str) and re.fullmatch("[a-zA-Z0-9_]{1,60}",k) and type(n) in (int,float,bool)}
+            else:v["acquisition"]={"exact_job_exists":False}
+        else:v["acquisition"]={"media_binding_unavailable":True}
+        v["catalog"]={}
+        for prefix,kind in ((".dual-source-native-v13-","ai_en"),(".dual-source-","ai_en"),(".dual-source-","f3_en")):
+            path=cache/(prefix+fp+"-"+kind+".json")
+            row=read(path,4096)
+            if not row:continue
+            rec={"mtime_delta_ms":ms(path,t),"cues":row.get("cues"),"language":row.get("language") if re.fullmatch(r"[a-z]{2,3}(?:-[a-zA-Z0-9]{2,8})?",str(row.get("language"))) else None}
+            source=cache/str(row.get("file",""))
+            if source.parent==cache and source.is_file() and not source.is_symlink() and source.stat().st_size<=16*1024*1024:rec["source_bytes_match"]=hashlib.sha256(source.read_bytes()).hexdigest()==row.get("sha256")
+            v["catalog"][prefix+kind]=rec
+            if not rec.get("source_bytes_match"):continue
+            # Reuse existing pure fingerprint calculation only; never run worker or provider.
+            try:
+                sys.path[:0]=[str(root/"app/poc"/k) for k in ("p2-sub-discovery","p2-aisub","p3-vietsub-trigger")]
+                from cached_en_direct_handoff import CachedEnReceipt,prepare_local_translation_source
+                from automatic_lean120_worker import AutomaticLean120Worker
+                from lean120_api import load_profile
+                worker=AutomaticLean120Worker(state_root=state,profile=load_profile(root/"app/poc/p2-aisub/translator_profile.json"),glossary={},first_window_cues=20,preserve_hydrogen_jobs=True)
+                handoff=prepare_local_translation_source(CachedEnReceipt(source,row["sha256"],row["cues"],language=row["language"]),private_root=cache)
+                folder=state/worker.job_fingerprint(handoff)
+                batches=sorted(folder.glob("batch-*.json")) if folder.is_dir() else []
+                batches=[q for q in batches if re.fullmatch(r"batch-\d+\.json",q.name)]
+                v["p2"]={"job_exists":folder.is_dir(),"batch_count":len(batches),"first_batch_delta_ms":ms(batches[0],t) if batches else None,"last_batch_delta_ms":ms(batches[-1],t) if batches else None,"first_inflight_delta_ms":min([ms(q,t) for q in folder.glob("batch-*.inflight")],default=None),"inflight_count":len(list(folder.glob("batch-*.inflight"))),"final_delta_ms":ms(folder/"vi-final.srt",t),"active_lock":(folder/"active.lock").is_file()}
+            except Exception as exc:v["p2"]={"read_error":type(exc).__name__}
+        out["episodes"][label]=v
+    return out
+try: result=main()
+except PermissionError:result={"status":"OWNER_PRIVATE_READ_DENIED"}
+except Exception as exc:result={"status":"READ_INCOMPLETE","error_type":type(exc).__name__}
+print(json.dumps(result,ensure_ascii=True,separators=(",",":")))
+'@
+$f=Join-Path $env:RUNNER_TEMP 'ttv-g1-session-handoff-benchmark.py'
+try{
+ [IO.File]::WriteAllText($f,$python,[Text.UTF8Encoding]::new($false))
+ $rows=@(& py -3 -I -B $f $root 2>$null)
+ if($LASTEXITCODE -ne 0 -or $rows.Count -ne 1){throw 'DIAGNOSTIC_PYTHON_FAILED'}
+ $v=$rows[0]|ConvertFrom-Json
+ Write-Output ('G1_BENCHMARK_READONLY='+($v|ConvertTo-Json -Depth 15 -Compress))
+}finally{Remove-Item -LiteralPath $f -Force -ErrorAction SilentlyContinue}
