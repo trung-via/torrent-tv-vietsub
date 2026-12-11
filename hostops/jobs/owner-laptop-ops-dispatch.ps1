@@ -84,6 +84,18 @@ if ($movieIngress) {
         throw 'E1_DYNAMIC_MANIFEST_DRIFT'
     }
 }
+
+# Observe only the exact previous failed diagnostic before normal archive.
+if ($manifest.operation -ceq 'g1-owner-session-benchmark') {
+    $priorPath=Join-Path $env:ProgramData 'TorrentTVVietsub\LaptopHostOps\Receipts\receipt.json'
+    if(Test-Path -LiteralPath $priorPath -PathType Leaf){
+        $prior=Get-Content -LiteralPath $priorPath -Raw|ConvertFrom-Json
+        if($prior.source_commit -ceq 'd8c2afac7aa6032386a96e581950037fbd87a469' -and $prior.result -ceq 'FAILED_NO_RETRY'){
+            Write-Output ('G1_PRIOR_OWNER_OPERATION='+$(if($prior.operation -ceq 'NONE'){'NONE'}elseif($prior.operation -ceq 'g1-owner-session-benchmark'){'DIAGNOSTIC'}else{'OTHER'}))
+        }
+    }
+}
+
 # Parse the exact checked-out operation before sending it to Owner.
 $operationFile = Join-Path $env:GITHUB_WORKSPACE ($manifest.script_path.Replace('/', '\'))
 $tokens = $null
@@ -622,6 +634,18 @@ for ($i=0; $i -lt $waitSeconds; $i++) {
     if ($receipt.schema -cne 'TTV-LAPTOP-HOSTOPS-RECEIPT-V1' -or
         $receipt.nonce -cne $nonce -or
         $receipt.source_commit -cne $commit) { continue }
+
+    if ($receipt.operation -ceq 'g1-owner-session-benchmark') {
+        if($receipt.result -cne 'SUCCESS'){throw 'G1_BENCHMARK_OWNER_FAILED'}
+        $f=Join-Path $outbox ('g1-benchmark-'+$nonce+'.json')
+        $item=Get-Item -LiteralPath $f -Force
+        if($item.Length -le 0 -or $item.Length -gt 32768 -or ($item.Attributes -band [IO.FileAttributes]::ReparsePoint)){throw 'G1_BENCHMARK_SUMMARY_INVALID'}
+        $v=Get-Content -LiteralPath $f -Raw|ConvertFrom-Json
+        if($v.schema -cne 'TTV-G1-READONLY-BENCHMARK-V1' -or $v.nonce -cne $nonce -or $v.source_commit -cne $commit){throw 'G1_BENCHMARK_SUMMARY_UNBOUND'}
+        Write-Output ('G1_BENCHMARK_OWNER_READONLY='+($v.summary|ConvertTo-Json -Depth 15 -Compress))
+        return
+    }
+
     if($manifest.operation -ceq 'owner-avd18-dialogue-audition'){
         $f=Join-Path $outbox ('avd18-audition-'+$nonce+'.json')
         if($receipt.operation -cne $manifest.operation -or $receipt.result -cne 'SUCCESS'){
