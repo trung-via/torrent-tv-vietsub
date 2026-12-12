@@ -53,7 +53,7 @@ function AssertIdle {
     if ($active.Count -ne 0) { Hold 'DEDICATED_PROVIDER_STILL_ACTIVE' }
 }
 function StopVerifiedWorkers {
-    for ($i=0; $i -lt 8; $i++) {
+    for ($i=0; $i -lt 5; $i++) {
         if (@(OwnerWorkers).Count -eq 0) { return }
         Start-Sleep -Seconds 1
     }
@@ -63,20 +63,36 @@ function StopVerifiedWorkers {
     $allowed = @((Join-Path $app 'owner_p3_p4_entrypoint.py'),
                  (Join-Path $app 'owner_session_bridge.py'))
     foreach ($worker in $workers) {
-        $matches = @($allowed | Where-Object {
-            [string]$worker.CommandLine -and
-            $worker.CommandLine.IndexOf($_,[StringComparison]::OrdinalIgnoreCase) -ge 0
+        AssertIdle
+        if ([string](OwnerTask).State -cne 'Disabled') { Hold 'OWNER_TASK_REENABLED' }
+        $live = Get-CimInstance Win32_Process -Filter ('ProcessId=' + [int]$worker.ProcessId)
+        if ($null -eq $live) { continue }
+        $pathHits = @($allowed | Where-Object {
+            [string]$live.CommandLine -and
+            $live.CommandLine.IndexOf($_,[StringComparison]::OrdinalIgnoreCase) -ge 0
         })
-        $who = Invoke-CimMethod -InputObject $worker -MethodName GetOwnerSid -ErrorAction Stop
-        if ($matches.Count -ne 1 -or $who.ReturnValue -ne 0 -or $who.Sid -cne $sid) {
+        if ($pathHits.Count -ne 1 -or $live.CommandLine -cne $worker.CommandLine -or
+            $live.CreationDate -ne $worker.CreationDate) { Hold 'WORKER_IDENTITY_CHANGED' }
+        try {
+            $who = Invoke-CimMethod -InputObject $live -MethodName GetOwnerSid -ErrorAction Stop
+        } catch {
+            if ($null -eq (Get-CimInstance Win32_Process -Filter ('ProcessId=' + [int]$live.ProcessId))) { continue }
+            throw
+        }
+        if ($who.ReturnValue -ne 0 -or $who.Sid -cne $sid) {
+            if ($null -eq (Get-CimInstance Win32_Process -Filter ('ProcessId=' + [int]$live.ProcessId))) { continue }
             Hold 'WORKER_IDENTITY_UNVERIFIED'
         }
+        try { Stop-Process -Id ([int]$live.ProcessId) -Force -ErrorAction Stop }
+        catch {
+            if ($null -ne (Get-CimInstance Win32_Process -Filter ('ProcessId=' + [int]$live.ProcessId))) { throw }
+        }
     }
-    foreach ($worker in $workers) {
-        AssertIdle
-        Stop-Process -Id ([int]$worker.ProcessId) -Force -ErrorAction Stop
+    for($i=0;$i -lt 10;$i++){
+        if(@(OwnerWorkers).Count -eq 0){return}
+        Start-Sleep -Seconds 1
     }
-    if (@(OwnerWorkers).Count -ne 0) { Hold 'WORKERS_STILL_RUNNING' }
+    Hold 'WORKERS_STILL_RUNNING'
 }
 function StartOwner([long]$oldPid) {
     $since = [DateTimeOffset]::UtcNow.ToUnixTimeSeconds()
@@ -135,6 +151,9 @@ try {
     }
     StopVerifiedWorkers
     AssertIdle
+    $cacheFiles = @(Get-ChildItem -LiteralPath $cache -File -Recurse -Force).Count
+    $p2Files = @(Get-ChildItem -LiteralPath $p2 -File -Recurse -Force).Count
+    $inboxFiles = @(Get-ChildItem -LiteralPath $inbox -File -Recurse -Force).Count
     [IO.Directory]::CreateDirectory($archive) | Out-Null
     Move-Item -LiteralPath $cache -Destination (Join-Path $archive 'subtitle-trials') -ErrorAction Stop
     $movedCache = $true
