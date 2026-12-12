@@ -8,13 +8,16 @@ from p4_voiceover_overlay import (patch_activity, patch_vlc, CANCEL_BODY, START,
                                   CAPSULE_OLD_STYLE, UNPAIR_MENU)
 
 class VoiceCurrentOverlayTests(unittest.TestCase):
-    def test_capsule_v2_uses_single_bounds_and_slightly_darker_core(self):
+    def test_capsule_v3_follows_visual_lines_without_double_alpha(self):
         native = Path(__file__).resolve().parents[1] / "p4-auto-sub"
         source = (native / "P4SubtitleCapsuleView.kt").read_text(encoding="utf-8")
-        self.assertIn("lefts.minOrNull()!! - px", source)
-        self.assertIn("rights.maxOrNull()!! + px", source)
-        self.assertIn("canvas.drawRoundRect(left, top, right, bottom, radius, radius, ink)", source)
-        self.assertNotIn("canvas.drawPath", source)
+        for expected in ("for (line in lefts.indices)", "lefts[line] - px",
+                         "rights[line] + px", "tops[line] - py", "tops[line + 1] + py",
+                         "Path.FillType.WINDING", "Path.Direction.CW", "silhouette.addRoundRect"):
+            self.assertIn(expected, source)
+        self.assertEqual(source.count("canvas.drawPath(silhouette, ink)"), 1)
+        self.assertNotIn("lefts.minOrNull()", source)
+        self.assertNotIn("canvas.drawRoundRect", source)
         self.assertIn("18f, 7f, 128, 142", source)
         for core in (128, 142):
             alpha = 1 - (1 - 10/255) * (1 - 18/255) * (1 - core/255)
