@@ -3,6 +3,26 @@ package com.spacesarmat.omp.player
 
 fun main() {
     val c = P4VoiceoverTimeline
+    val balance = P4OriginalAudioBalance()
+    var originalVolume = 100
+    var writes = 0
+    val readVolume = { originalVolume }
+    val writeVolume: (Int) -> Boolean = { originalVolume = it; writes++; true }
+    check(balance.apply(0, readVolume, writeVolume) && writes == 0)
+    check(balance.apply(15, readVolume, writeVolume) && originalVolume == 85)
+    check(balance.apply(10, readVolume, writeVolume) && originalVolume == 90)
+    check(balance.apply(30, readVolume, writeVolume) && originalVolume == 70)
+    check(balance.apply(0, readVolume, writeVolume) && originalVolume == 100)
+    originalVolume = 80
+    check(balance.apply(15, readVolume, writeVolume) && originalVolume == 68)
+    check(!balance.apply(0, readVolume) { false })
+    check(balance.apply(0, readVolume, writeVolume) && originalVolume == 80)
+    check(!balance.apply(15, { -1 }, writeVolume))
+    check(!balance.apply(15, readVolume) { false })
+    val beforeWrites = writes
+    check(balance.apply(0, readVolume, writeVolume) && writes == beforeWrites)
+    check(P4OriginalAudioBalance.normalize(99) == 15)
+    println("P4_ORIGINAL_AUDIO_BALANCE_PASS_NOT_TV_AUDIO")
     check(c.decision(500, 1000, true, false) == "WAIT")
     check(c.decision(900, 1000, true, false) == "PLAY")
     check(c.decision(1200, 1000, true, false) == "PLAY")
