@@ -673,6 +673,11 @@ for ($i=0; $i -lt $waitSeconds; $i++) {
         return
     }
 
+    if ($receipt.operation -ceq 'owner-native-retry-unlock' -and $receipt.result -ceq 'SUCCESS') {
+        $v=Get-Content -LiteralPath (Join-Path $outbox ('native-retry-'+$nonce+'.json')) -Raw|ConvertFrom-Json
+        if($v.schema -cne 'TTV-NATIVE-RETRY-V1' -or $v.nonce -cne $nonce -or $v.source_commit -cne $commit -or $v.status -cnotmatch '^[A-Z_]{3,80}$'){throw 'NATIVE_RETRY_RECEIPT_UNBOUND'}
+        Write-Output ('NATIVE_RETRY_STATUS='+$v.status)
+    }
     if ($receipt.operation -ceq 'g1-owner-session-benchmark') {
         if($receipt.result -cne 'SUCCESS'){throw 'G1_BENCHMARK_OWNER_FAILED'}
         $f=Join-Path $outbox ('g1-benchmark-'+$nonce+'.json')
