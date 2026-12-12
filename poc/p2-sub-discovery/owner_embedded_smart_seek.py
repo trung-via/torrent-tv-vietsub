@@ -462,7 +462,7 @@ def _select_track(raw, *, multilingual=False):
         # Older muxers often omit FlagHearingImpaired but name the track SDH.
         name = f.get(0x536E, b"").decode("utf-8", "replace")
         sdh = (number(f.get(0x55AB, b"\0")) == 1 or
-               re.search(r"\b(?:sdh|cc|hearing[\s-]+impaired|closed[\s-]+captions?)\b",
+               re.search(r"(?<![a-z0-9])(?:sdh|hi|cc|hearing[\s_.-]+impaired|closed[\s_.-]+captions?)(?![a-z0-9])",
                          name, re.IGNORECASE) is not None)
         rank = (sdh, number(f.get(0x88, b"\1")) != 1)
         if lang == "en":
