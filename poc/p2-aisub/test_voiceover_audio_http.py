@@ -186,6 +186,26 @@ class PairedAudioLaneTests(unittest.TestCase):
         self.assertEqual(code, 200)
         self.assertEqual(json.loads(data)["offers"][0]["voice_id"], DEFAULT_VOICE_CACHE_ID)
 
+    def test_avd19_four_voice_signed_manifest_isolation(self):
+        from voiceover_revision import AVD19_VOICE_IDS
+        lane = VoiceoverAudioLane(store=self.store, voice_ids=(DEFAULT_VOICE_CACHE_ID, *AVD19_VOICE_IDS))
+        url = "/p4/voice/" + self.sid
+        keys = set()
+        for i, voice in enumerate(AVD19_VOICE_IDS, 1):
+            cue = plan_voiceover(self.revision, voice_id=voice).new_cues[0]
+            receipt, _ = self.store.synthesize(cue, [[0.2] * 1440])
+            lane.on_audio_ready(self.revision, cue, receipt, voice_id=voice)
+            headers = self._auth(f"manifest:0:0:{voice}", str(i)*32)
+            headers.update({"X-P4-At-Ms": "0", "X-P4-Voice-Id": voice})
+            code, _, data = self._get(url, headers, lane=lane)
+            self.assertEqual(code, 200)
+            offers = json.loads(data)["offers"]
+            self.assertEqual([o["voice_id"] for o in offers], [voice])
+            self.assertEqual(offers[0]["tts_key"], cue.tts_key)
+            keys.add(cue.tts_key)
+        self.assertEqual(len(keys), 4)
+        self.assertNotIn(self.cue.tts_key, keys)
+
     def test_manifest_and_actual_wav_have_exact_paired_scope(self):
         url = "/p4/voice/" + self.sid
         status, headers, payload = self._get(

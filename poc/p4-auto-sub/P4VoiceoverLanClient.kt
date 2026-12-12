@@ -16,6 +16,11 @@ internal object P4VoiceoverLanClient {
     private val SHA = Regex("[0-9a-f]{64}")
     internal const val MAI_ANH = "mai_anh_v3turbo_385_int8_cpu8_avd1"
     internal const val HA_MY = "duyen_ha_my_v3turbo_385_int8_cpu8_avd1_ba9a7cb7"
+    internal const val MA_V1 = "mai_anh_v3turbo_385_int8_cpu8_avd19_hr01_18ae1a25"
+    internal const val HM_V1 = "duyen_ha_my_v3turbo_385_int8_cpu8_avd19_hr01_18ae1a25"
+    internal const val HR01 = "hr01_v3turbo_385_int8_cpu8_avd19_18ae1a25"
+    internal const val HR03 = "hr03_v3turbo_385_int8_cpu8_avd19_d33679e6"
+    internal val SELECTABLE_VOICES = setOf(MA_V1, HM_V1, HR01, HR03)
     private const val MAX_JSON = 160_000
     private const val MAX_WAV = 3_000_000
     internal data class Page(val offers: List<P4VoiceoverOffer>, val more: Boolean)
@@ -81,11 +86,11 @@ internal object P4VoiceoverLanClient {
 
     internal fun listCues(
         host: String, port: Int, sid: String, secret: ByteArray,
-        pin: String, afterCue: Int, atMs: Long, voiceId: String = MAI_ANH,
+        pin: String, afterCue: Int, atMs: Long, voiceId: String = MA_V1,
     ): Page {
         if (afterCue !in 0..100_000) throw IllegalArgumentException("P4_VOICE_CURSOR_INVALID")
         require(atMs in 0L..999_999_999_999L) { "P4_VOICE_POSITION_INVALID" }
-        require(voiceId in setOf(MAI_ANH, HA_MY)) { "P4_VOICE_SELECTION_INVALID" }
+        require(voiceId in SELECTABLE_VOICES) { "P4_VOICE_SELECTION_INVALID" }
         val (code, body) = fetch(
             host, port, sid, secret, pin, "manifest:$afterCue:$atMs:$voiceId",
             "/voice/$sid", "application/json", MAX_JSON, afterCue, atMs, voiceId)
