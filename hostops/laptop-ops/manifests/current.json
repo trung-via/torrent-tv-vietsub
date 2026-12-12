@@ -1,9 +1,9 @@
 {
   "schema": "TTV-LAPTOP-HOSTOPS-OPERATION-V1",
-  "operation": "owner-subtitle-full-reset",
-  "category": "owner-maintenance",
+  "operation": "owner-subtitle-reset-reconcile",
+  "category": "diagnostics",
   "risk": "ROUTINE",
-  "script_path": "hostops/laptop-ops/operations/owner-subtitle-full-reset.ps1",
-  "script_sha256": "3a50fba911ec0f600e18d979dbc52e322c8792601e511c93da2338cef5cc8592",
+  "script_path": "hostops/laptop-ops/operations/owner-subtitle-reset-reconcile.ps1",
+  "script_sha256": "5949f6a0d79563a3d108d5a0d53a8c18ac86a43fa86da9716129d30dcd064823",
   "arguments": []
 }
