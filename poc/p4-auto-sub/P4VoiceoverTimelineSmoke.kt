@@ -119,7 +119,11 @@ fun main() {
     // Regression: AVD07's new profile was excluded at BOTH native gates.
     // Equal PCM and timeline must receive the exact same adaptive policy.
     for (voiceId in listOf("mai_anh_v3turbo_385_int8_cpu8_avd1",
-        "duyen_ha_my_v3turbo_385_int8_cpu8_avd1_ba9a7cb7")) {
+        "duyen_ha_my_v3turbo_385_int8_cpu8_avd1_ba9a7cb7",
+        "mai_anh_v3turbo_385_int8_cpu8_avd19_hr01_18ae1a25",
+        "duyen_ha_my_v3turbo_385_int8_cpu8_avd19_hr01_18ae1a25",
+        "hr01_v3turbo_385_int8_cpu8_avd19_18ae1a25",
+        "hr03_v3turbo_385_int8_cpu8_avd19_d33679e6")) {
         check(c.isAdaptiveVoice(voiceId))
         val detected = if (c.isAdaptiveVoice(voiceId))
             c.quietWindow(pcm(2000..2319)) else null

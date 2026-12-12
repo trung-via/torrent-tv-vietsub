@@ -57,6 +57,39 @@ class VieNeuAdapterTests(unittest.TestCase):
         self.assertEqual(session.available_voice_ids(), (DEFAULT_VOICE_CACHE_ID,))
         session.close()
 
+    def test_avd19_exact_cross_conditioning_one_engine(self):
+        from voiceover_revision import MA_V1_VOICE_ID, HM_V1_VOICE_ID, HR01_VOICE_ID, HR03_VOICE_ID
+        engine = FakeEngine()
+        engine._resolve_ref = Mock(return_value=("ma-embedding", "ma-codes"))
+        factory = Mock(return_value=engine)
+        session = VieNeuOnnxSession(factory=factory)
+        cue = NarrationCue(1, 0, 1500, "Xin chào", "a"*64)
+        hr01 = {"speaker_emb": "hr01-embedding", "codes": "hr01-codes"}
+        hr03 = {"speaker_emb": "hr03-embedding", "codes": "hr03-codes"}
+        hm = {"speaker_emb": "hm-embedding", "codes": "hm-codes"}
+        with patch.object(session, "_ha_my_voice", return_value=hm), \
+                patch.object(session, "_reference_voice", side_effect=lambda v: {
+                    HR01_VOICE_ID: hr01, HR03_VOICE_ID: hr03}[v]):
+            for v in (MA_V1_VOICE_ID, HM_V1_VOICE_ID, HR01_VOICE_ID, HR03_VOICE_ID):
+                list(session.stream(cue, voice_id=v))
+        self.assertEqual(factory.call_count, 1)
+        self.assertEqual([v for _, v in engine.calls], [
+            {"speaker_emb": "ma-embedding", "codes": "hr01-codes"},
+            {"speaker_emb": "hm-embedding", "codes": "hr01-codes"}, hr01, hr03])
+        self.assertEqual(session.available_voice_ids(), ("mai_anh_v3turbo_385_int8_cpu8_avd1",))
+
+    def test_avd19_availability_is_reference_bound(self):
+        from voiceover_revision import AVD19_VOICE_IDS, MA_V1_VOICE_ID, HM_V1_VOICE_ID, HR01_VOICE_ID, HR03_VOICE_ID, HA_MY_VOICE_ID
+        session = VieNeuOnnxSession(factory=FakeEngine)
+        with patch.object(session, "_profile_available", return_value=True):
+            self.assertEqual(set(session.available_voice_ids()), {
+                "mai_anh_v3turbo_385_int8_cpu8_avd1", HA_MY_VOICE_ID, *AVD19_VOICE_IDS})
+        with patch.object(session, "_profile_available", side_effect=lambda n, h: n == "avd19-hr01-profile.npz"):
+            self.assertEqual(set(session.available_voice_ids()), {
+                "mai_anh_v3turbo_385_int8_cpu8_avd1", MA_V1_VOICE_ID, HR01_VOICE_ID})
+        with self.assertRaisesRegex(ValueError, "PROFILE_MISSING"):
+            list(session.stream(NarrationCue(1, 0, 1500, "Xin chào", "a"*64), voice_id=HR03_VOICE_ID))
+
     def test_default_factory_uses_verified_int8_cpu_profile(self):
         engine = FakeEngine()
         create = Mock(return_value=engine)

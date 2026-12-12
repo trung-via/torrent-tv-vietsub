@@ -27,7 +27,7 @@ internal class P4VoiceoverController(
     private var generation = 0
     private var closed = false
     private var mode = "SUBS"
-    private var voiceId = P4VoiceoverLanClient.MAI_ANH
+    private var voiceId = P4VoiceoverLanClient.MA_V1
     private var cursor = 0
     private var embeddedIndex = false
 
@@ -65,7 +65,7 @@ internal class P4VoiceoverController(
 
     internal fun setMode(next: String, voice: String = voiceId) {
         require(next in setOf("SUBS", "VOICE", "BOTH")) { "P4_VOICE_MODE_INVALID" }
-        require(voice in setOf(P4VoiceoverLanClient.MAI_ANH, P4VoiceoverLanClient.HA_MY))
+        require(voice in P4VoiceoverLanClient.SELECTABLE_VOICES)
         if (closed || (mode == next && voiceId == voice)) return
         val changedVoice = voiceId != voice
         voiceId = voice

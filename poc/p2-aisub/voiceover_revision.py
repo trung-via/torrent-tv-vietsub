@@ -32,12 +32,21 @@ _VOICE = re.compile(r"[a-zA-Z0-9_-]{1,64}\Z")
 # Profile binds the grouping/timing policy as well as voice/model precision.
 ADAPTIVE_VOICE_ID = "mai_anh_v3turbo_385_int8_cpu8_avd1"
 HA_MY_VOICE_ID = "duyen_ha_my_v3turbo_385_int8_cpu8_avd1_ba9a7cb7"
-ADAPTIVE_VOICE_IDS = frozenset((ADAPTIVE_VOICE_ID, HA_MY_VOICE_ID))
+MA_V1_VOICE_ID = "mai_anh_v3turbo_385_int8_cpu8_avd19_hr01_18ae1a25"
+HM_V1_VOICE_ID = "duyen_ha_my_v3turbo_385_int8_cpu8_avd19_hr01_18ae1a25"
+HR01_VOICE_ID = "hr01_v3turbo_385_int8_cpu8_avd19_18ae1a25"
+HR03_VOICE_ID = "hr03_v3turbo_385_int8_cpu8_avd19_d33679e6"
+AVD19_VOICE_IDS = (MA_V1_VOICE_ID, HM_V1_VOICE_ID, HR01_VOICE_ID, HR03_VOICE_ID)
+ADAPTIVE_VOICE_IDS = frozenset((ADAPTIVE_VOICE_ID, HA_MY_VOICE_ID, *AVD19_VOICE_IDS))
 # Internal audio-byte recipe identity, not a new selectable voice ID.
 # Retain existing raw cache files and never serve them as mastered audio.
 CINEMATIC_MASTERING_PROFILES = {
     ADAPTIVE_VOICE_ID: "ma_cinematic_v1",
     HA_MY_VOICE_ID: "hm_cinematic_v1",
+    MA_V1_VOICE_ID: "ma_cinematic_v1",
+    HM_V1_VOICE_ID: "hm_cinematic_v1",
+    HR01_VOICE_ID: "reference_cinematic_v1",
+    HR03_VOICE_ID: "reference_cinematic_v1",
 }
 
 

@@ -72,9 +72,13 @@ internal object P4VoiceoverTimeline {
     const val ADAPTIVE_VOICE_ID = "mai_anh_v3turbo_385_int8_cpu8_avd1"
     const val HA_MY_VOICE_ID = "duyen_ha_my_v3turbo_385_int8_cpu8_avd1_ba9a7cb7"
 
-    // Both accepted profiles use the same AVD timing and phrase policy.
-    fun isAdaptiveVoice(voiceId: String): Boolean =
-        voiceId == ADAPTIVE_VOICE_ID || voiceId == HA_MY_VOICE_ID
+    const val MA_V1_VOICE_ID = "mai_anh_v3turbo_385_int8_cpu8_avd19_hr01_18ae1a25"
+    const val HM_V1_VOICE_ID = "duyen_ha_my_v3turbo_385_int8_cpu8_avd19_hr01_18ae1a25"
+    const val HR01_VOICE_ID = "hr01_v3turbo_385_int8_cpu8_avd19_18ae1a25"
+    const val HR03_VOICE_ID = "hr03_v3turbo_385_int8_cpu8_avd19_d33679e6"
+    // All six identities share the existing adaptive timing policy.
+    private val adaptiveVoiceIds = setOf(ADAPTIVE_VOICE_ID, HA_MY_VOICE_ID, MA_V1_VOICE_ID, HM_V1_VOICE_ID, HR01_VOICE_ID, HR03_VOICE_ID)
+    fun isAdaptiveVoice(voiceId: String): Boolean = voiceId in adaptiveVoiceIds
     data class Window(val startMs: Long, val deadlineMs: Long)
 
     /** Subtitle span and actual PCM length are already signed in the V1 offer.

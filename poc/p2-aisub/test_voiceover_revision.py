@@ -62,6 +62,17 @@ class VoiceoverRevisionTests(unittest.TestCase):
                 raw["mastering_profile"] = profile
             self.assertEqual(cue.tts_key, key())
 
+    def test_avd19_all_cache_keys_distinct_and_timing_equal(self):
+        from voiceover_revision import ADAPTIVE_VOICE_IDS, AVD19_VOICE_IDS
+        rev = revision(2)
+        plans = [plan_voiceover(rev, voice_id=v) for v in ADAPTIVE_VOICE_IDS]
+        keys = [c.tts_key for p in plans for c in p.new_cues]
+        self.assertEqual(len(ADAPTIVE_VOICE_IDS), 6)
+        self.assertEqual(len(AVD19_VOICE_IDS), 4)
+        self.assertEqual(len(keys), len(set(keys)))
+        self.assertEqual(len({tuple((c.number, c.start_ms, c.end_ms, c.text)
+                                    for c in p.new_cues) for p in plans}), 1)
+
     def test_first_batch_and_next_batch_only_new_cues(self):
         first = plan_voiceover(revision(50), voice_id="viet_nam_voice")
         self.assertEqual(len(first.new_cues), 50)
