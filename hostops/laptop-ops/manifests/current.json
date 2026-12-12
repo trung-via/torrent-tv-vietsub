@@ -4,6 +4,6 @@
   "category": "diagnostics",
   "risk": "ROUTINE",
   "script_path": "hostops/laptop-ops/operations/g1-last-three-audit.ps1",
-  "script_sha256": "9320c81c50a9d4f8b94785bab28140daf8eb55134dd701d5b355b5b24b58bdd9",
+  "script_sha256": "43437565ad6164c3571ed1d38ec12f6b6cde75addc6c61965a7736d6643df837",
   "arguments": []
 }
