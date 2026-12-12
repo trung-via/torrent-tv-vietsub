@@ -170,9 +170,9 @@ MENU = """        if (p4LanScope != null || p4OverlayState != null) {
         if (p4LanScope != null) {
             add("Chỉ Vietsub AI", "AD01.20") { setP4VoiceMode("SUBS") }
             add("Thuyết minh Mai Anh", "AD01.21") { setP4VoiceMode("VOICE", P4VoiceoverLanClient.MA_V1) }
-            add("Thuyết minh Duyên Hà My", "AD01.24") { setP4VoiceMode("VOICE", P4VoiceoverLanClient.HM_V1) }
-            add("Thuyết minh Phóng sự 1", "AD01.27") { setP4VoiceMode("VOICE", P4VoiceoverLanClient.HR01) }
-            add("Thuyết minh Phóng sự 2", "AD01.28") { setP4VoiceMode("VOICE", P4VoiceoverLanClient.HR03) }
+            add("Thuyết minh Hà My", "AD01.24") { setP4VoiceMode("VOICE", P4VoiceoverLanClient.HM_V1) }
+            add("Thuyết minh An Nhiên", "AD01.27") { setP4VoiceMode("VOICE", P4VoiceoverLanClient.HR01) }
+            add("Thuyết minh Minh Châu", "AD01.28") { setP4VoiceMode("VOICE", P4VoiceoverLanClient.HR03) }
             add("Vietsub AI + thuyết minh", "AD01.22") { setP4VoiceMode("BOTH") }
             add("Chỉ âm gốc (tắt AI)", "AD01.23") { setP4VoiceMode("ORIGINAL") }
         }
