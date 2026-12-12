@@ -18,7 +18,7 @@ if($abi -notmatch '(^|,)armeabi-v7a(,|$)' -or $api -cne '30'){throw 'S05_DEVICE_
 function ReadInstalled([string]$name){
  $p=@(& $adb -s $serial shell pm path $name 2>$null|ForEach-Object{([string]$_).Trim()}|Where-Object{$_ -match '^package:'})
  if($p.Count -eq 0){return ''}
- if($p.Count -ne 1 -or $p[0] -notmatch '^package:(/[a-zA-Z0-9._/+=-]+\.apk)$'){throw 'S05_PACKAGE_LAYOUT'}
+ if($p.Count -ne 1 -or $p[0] -notmatch '^package:(/[a-zA-Z0-9._/+=~-]+\.apk)$'){throw 'S05_PACKAGE_LAYOUT'}
  $remote=$Matches[1]
  $h=((& $adb -s $serial shell sha256sum $remote 2>$null)|Out-String).Trim()
  if($LASTEXITCODE -ne 0 -or $h -notmatch '^([a-fA-F0-9]{64})\s'){throw 'S05_PACKAGE_HASH_READ'}
