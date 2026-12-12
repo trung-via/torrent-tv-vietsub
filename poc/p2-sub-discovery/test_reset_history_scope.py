@@ -74,6 +74,56 @@ class ResetHistoryScopeTests(unittest.TestCase):
             self.assertEqual(calls, [1])
             self.assertFalse((root / "inbox").exists())
 
+    def test_real_r2_reset_adapter_rejects_stale_session_and_revokes_exact_media(self):
+        from types import SimpleNamespace
+        from dataclasses import replace
+        from p3_owner_state_wiring_r2 import R2OwnerP3StatusComposition
+        from p3_signed_playback_signal import SignedPlaybackVerifier, sign_synthetic_event
+        from p3_signed_signal_to_owner import SignedP3ToOwner
+        from owner_selected_file_resolver import CurrentPlaying
+        from paired_activation import PairedActivation, activation_request_mac
+        from assumed_source_handoff import AssumedEnglishSubtitle
+        key = b"x"*32
+        media_key, other_key = "media." + "c"*64, "media." + "d"*64
+        raw = b"1\\n00:00:00,000 --> 00:00:01,000\\nSynthetic\\n\\n"
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            cache = root / "cache"
+            cache.mkdir()
+            current = CurrentPlaying("PLAY_REQUEST_ACCEPTED", True, True, "server",
+                "a"*32, "b"*40, 1, "A.mkv", False, "OFF", False, "UNKNOWN",
+                native_p4_media_key=media_key)
+            live = [current]
+            adapter = SignedP3ToOwner(verifier=SignedPlaybackVerifier(key), owner_root=root,
+                read_verified_current_selection=lambda: self.fail("Reset must not authorize acquisition"))
+            gateway = PairedActivation(device_secret=key, supplied={
+                mk: AssumedEnglishSubtitle.from_supplied(media_key=mk, fmt="srt", source_bytes=raw)
+                for mk in (media_key, other_key)})
+            def activate(mk, nonce):
+                return gateway.activate({"schema":"TTV-P4-ACTIVATE-V1", "media_key":mk,
+                    "nonce":nonce, "auth":activation_request_mac(key,mk,nonce)})["session_id"]
+            old, other = activate(media_key, "1"*32), activate(other_key,"2"*32)
+            revoked = []
+            wiring = SimpleNamespace(current=SimpleNamespace(read_reset=lambda: live[0]),
+                signal=adapter, owner_root=root, p4_gateway=gateway,
+                ready_registry=SimpleNamespace(invalidate_media=revoked.append))
+            R2OwnerP3StatusComposition._bind_reset(wiring, SimpleNamespace(
+                cache_root=cache, source_acquirer=None))
+            fp = _fingerprint(current.server_id, current.torrent_hash, current.file_index)
+            def reset(session, nonce):
+                return adapter.on_wire(sign_synthetic_event(key, kind="VIEWER_RESET_REQUESTED",
+                    tv_session_id=session, torrent_hash=current.torrent_hash,
+                    file_index=current.file_index, sent_at_ms=10000, nonce=nonce), now_ms=10000)
+            self.assertEqual(reset("f"*32, "3"*32).status, "HOLD")
+            self.assertIsNone(history_scope(cache, fp))
+            self.assertIsNotNone(gateway.feed_for(old))
+            self.assertEqual(reset(current.tv_session_id, "4"*32).reason, "RESET_HISTORY_COMMITTED")
+            self.assertIsNotNone(history_scope(cache, fp))
+            self.assertIsNone(gateway.feed_for(old))
+            self.assertIsNotNone(gateway.feed_for(other))
+            self.assertEqual(revoked, [media_key])
+            self.assertEqual(list((root / "inbox").glob("event-*.json")), [])
+
     def test_source_history_isolated_for_exact_media_not_shared_bytes(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp).resolve()
