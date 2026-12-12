@@ -59,6 +59,38 @@ def main():
                 if "output" not in info and "error" not in info:continue
                 c=v["tools"].setdefault(tool,{"ok":0,"error":0})
                 c["error" if info.get("error") else "ok"]+=1
+                if info.get("error"):
+                    err=str(info["error"])
+                    patterns={
+                      "NAV_TIMEOUT":r"timed?\s*out|timeout|deadline",
+                      "PAGE_ID_REQUIRED":r"pageId.*(?:required|missing|invalid)|(?:required|missing|invalid).*pageId",
+                      "TARGET_CLOSED":r"target closed|session closed|page closed|no page|no target",
+                      "NAV_ABORTED":r"ERR_ABORTED|navigation.*abort",
+                      "DNS_ERROR":r"ERR_NAME_NOT_RESOLVED|DNS",
+                      "CONNECTION_ERROR":r"ERR_CONNECTION|ERR_NETWORK|ERR_INTERNET",
+                      "INVALID_URL":r"invalid URL|URL.*invalid",
+                      "ACCESS_DENIED":r"access denied|403|captcha",
+                      "PROTOCOL_ERROR":r"protocol error|CDP",
+                      "MCP_ERROR":r"MCP|tool error"
+                    }
+                    net=re.findall(r"net::(ERR_[A-Z0-9_]{3,64})",err)
+                    v.setdefault("error_classes",[]).append({"tool":tool,"classes":[k for k,p in patterns.items() if re.search(p,err,re.I)],"net":net[:3]})
+                    # Return only fixed safe classifications and numeric timeouts, never raw URLs.
+                    vals=re.findall(r"(?:timeout|timed out).*?(\d{3,7})\s*ms",err,re.I)
+                    if vals:v["error_classes"][-1]["timeout_ms"]=int(vals[0])
+                if tool=="navigate_page":
+                    u=params.get("url") or params.get("URL")
+                    rawargs=params.get("Arguments") or params.get("arguments")
+                    if isinstance(rawargs,str):
+                        try:rawargs=json.loads(rawargs)
+                        except ValueError:rawargs={}
+                    if isinstance(rawargs,dict):u=rawargs.get("url",u)
+                    if isinstance(u,str):
+                        from urllib.parse import urlsplit
+                        url=urlsplit(u)
+                        v["navigate_provider"]=url.hostname in ("www.opensubtitles.org","opensubtitles.org")
+                        v["navigate_path_type"]="HOME" if url.path in ("","/") else "SEARCH" if "search" in url.path else "DETAIL_OR_OTHER"
+
                 raw=info.get("output",""); raw=raw if isinstance(raw,str) else json.dumps(raw)
                 if re.search(r'"clicked"\s*:\s*true',raw,re.I):v["click_confirmed"]=True
                 if re.search(r"making sure you.re not a bot|anti.bot challenge|captcha|access denied",raw,re.I):v["access_challenge"]=True
