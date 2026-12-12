@@ -213,8 +213,40 @@ class EmbeddedSmartSeekTests(unittest.TestCase):
                                 track(8,b"English",0) + track(9,b"French",lang=b"fra")),8)
         self.assertEqual(_track(track(7,b"English",hearing=1)+track(8,b"English",0)),8)
         self.assertEqual(_track(track(7,b"English SDH")),7)
+        self.assertEqual(_track(track(7,b"English_SDH")+track(8,b"English",0)),8)
         with self.assertRaisesRegex(SmartSeekUnavailable,"EN_TRACK_AMBIGUOUS"):
             _track(track(7,b"English")+track(8,b"English"))
+
+    def test_regular_en_beats_default_sdh_ffprobe_and_companion_files(self):
+        import json
+        from owner_torrserver_embedded_en import _english_text_track, EmbeddedEnglishUnavailable
+        from owner_torrserver_subs import OwnerTorrServerSubtitleReader
+        from owner_torrserver_readonly import OwnerLocalTorrServer
+        from matcher import Media
+
+        def probe(index, title, default=0, hi=0):
+            return {"index": index, "codec_type": "subtitle", "codec_name": "subrip",
+                    "tags": {"language": "eng", "title": title},
+                    "disposition": {"default": default, "hearing_impaired": hi}}
+
+        def select(*tracks):
+            return _english_text_track(json.dumps({"streams": tracks}).encode())
+
+        self.assertEqual(select(probe(7, "English_SDH", 1), probe(8, "English")), 8)
+        self.assertEqual(select(probe(7, "English", 1, 1), probe(8, "English")), 8)
+        self.assertEqual(select(probe(7, "English (SDH)", 1)), 7)
+        with self.assertRaisesRegex(EmbeddedEnglishUnavailable, "TRACK_AMBIGUOUS"):
+            select(probe(7, "English"), probe(8, "English"))
+
+        rows = [{"index": 7, "name": "movie.eng.SDH.srt", "format": "srt"},
+                {"index": 8, "name": "movie.eng.srt", "format": "srt"}]
+        config = OwnerLocalTorrServer("test", 8090)
+        media = Media("test", H, 0, "movie.mkv")
+        reader = OwnerTorrServerSubtitleReader(
+            config, transport=lambda *_: json.dumps(rows).encode())
+        self.assertEqual(reader.list_for_media(media).en.index, 8)
+        rows.pop()
+        self.assertEqual(reader.list_for_media(media).en.index, 7)
 
     def test_f3_en_inventory_distinguishes_absent_from_unusable(self):
         import json
