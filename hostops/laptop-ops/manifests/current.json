@@ -4,6 +4,6 @@
   "category": "owner-maintenance",
   "risk": "ROUTINE",
   "script_path": "hostops/laptop-ops/operations/owner-pr313-install.ps1",
-  "script_sha256": "f9323dcf213ea3c085c7ac5bae5a2c871f52154be691990ed9dc890a4d5e2c6c",
+  "script_sha256": "3e6a64c8781aba83c4834dd6aacd6ae82890cda590238b472510775e36804a5b",
   "arguments": []
 }
