@@ -1,9 +1,9 @@
 {
   "schema": "TTV-LAPTOP-HOSTOPS-OPERATION-V1",
-  "operation": "g1-owner-session-benchmark",
-  "category": "diagnostics",
+  "operation": "subtitle-retry-reset-20261212",
+  "category": "owner-maintenance",
   "risk": "ROUTINE",
-  "script_path": "hostops/laptop-ops/operations/avd19-post-install-readonly.ps1",
-  "script_sha256": "cb00c5ac5c4f70b5731e6205e5c4a74a75bf27676ce4a2658ef17fe11dcdf2a4",
+  "script_path": "hostops/laptop-ops/operations/subtitle-retry-reset-20261212.ps1",
+  "script_sha256": "3efb28d9a1ee58426982c6b3f995fae88a1cfd1646b70edac3335e5766460f03",
   "arguments": []
 }
