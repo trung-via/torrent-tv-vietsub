@@ -25,11 +25,33 @@ $tmp=Join-Path $env:RUNNER_TEMP ('s05-webview-'+[Guid]::NewGuid().ToString('N')+
 try{
  & $adb -s $serial pull $remote $tmp 2>$null|Out-Null
  if($LASTEXITCODE -ne 0 -or !(Test-Path -LiteralPath $tmp -PathType Leaf)){throw 'S05_WEBVIEW_READ_FAILED'}
- $lines=@(& (Join-Path $tool[0].FullName 'apksigner.bat') verify --min-sdk-version 30 --max-sdk-version 30 --print-certs $tmp 2>&1)
- if($LASTEXITCODE -ne 0){throw 'S05_WEBVIEW_SIGNATURE_VERIFY_FAILED'}
- $certs=@($lines|ForEach-Object{([string]$_).Trim()}|Where-Object{$_ -match '^Signer #\d+ certificate SHA-256 digest: [a-fA-F0-9]{64}$'})
- if($certs.Count -ne 1){throw 'S05_WEBVIEW_SIGNER_COUNT'}
- Write-Output ('S05_WEBVIEW_CERT '+$certs[0])
+ $jar=Join-Path $tool[0].FullName 'lib\apksigner.jar'
+ $java=Join-Path $env:JAVA_HOME 'bin\java.exe'
+ $src=Join-Path $env:RUNNER_TEMP ('S05Cert-'+[Guid]::NewGuid().ToString('N')+'.java')
+ $code=@'
+import com.android.apksig.ApkVerifier;
+import java.io.File;
+import java.security.MessageDigest;
+class S05Cert {
+ public static void main(String[] a) throws Exception {
+  var r=new ApkVerifier.Builder(new File(a[0])).setMinCheckedPlatformVersion(30).setMaxCheckedPlatformVersion(30).build().verify();
+  if(!r.isVerified() || r.getSignerCertificates().size()!=1) throw new IllegalStateException("APK_VERIFY_OR_SIGNER_COUNT");
+  byte[] b=MessageDigest.getInstance("SHA-256").digest(r.getSignerCertificates().get(0).getEncoded());
+  StringBuilder s=new StringBuilder();
+  for(byte x:b) s.append(String.format("%02x", x&255));
+  System.out.println("S05_WEBVIEW_CERT_SHA256="+s);
+ }
+}
+'@
+ try{
+  [IO.File]::WriteAllText($src,$code,[Text.UTF8Encoding]::new($false))
+  $lines=@(& $java --class-path $jar $src $tmp 2>&1)
+  $exit=$LASTEXITCODE
+  $certs=@($lines|ForEach-Object{([string]$_).Trim()}|Where-Object{$_ -cmatch '^S05_WEBVIEW_CERT_SHA256=[a-f0-9]{64}$'})
+  if($exit -ne 0 -or $certs.Count -ne 1){throw 'S05_WEBVIEW_APKSIG_UNVERIFIED'}
+  Write-Output $certs[0]
+ }finally{if(Test-Path -LiteralPath $src){Remove-Item -LiteralPath $src -Force}}
+
  Write-Output 'S05_WEBVIEW_SIGNATURE_VERIFIED'
 }finally{if(Test-Path -LiteralPath $tmp){Remove-Item -LiteralPath $tmp -Force}}
 Write-Output 'S05_COMPAT_READ_ONLY_DONE'
