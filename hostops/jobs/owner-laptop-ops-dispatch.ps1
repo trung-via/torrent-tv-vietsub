@@ -678,6 +678,12 @@ for ($i=0; $i -lt $waitSeconds; $i++) {
         if($v.schema -cne 'TTV-NATIVE-RETRY-V1' -or $v.nonce -cne $nonce -or $v.source_commit -cne $commit -or $v.status -cnotmatch '^[A-Z_]{3,80}$'){throw 'NATIVE_RETRY_RECEIPT_UNBOUND'}
         Write-Output ('NATIVE_RETRY_STATUS='+$v.status)
     }
+    if ($receipt.operation -ceq 'owner-pr313-install' -and $receipt.result -ceq 'SUCCESS') {
+        $v=Get-Content -LiteralPath (Join-Path $outbox ('pr313-install-'+$nonce+'.json')) -Raw|ConvertFrom-Json
+        if($v.schema -cne 'TTV-PR313-INSTALL-V1' -or $v.nonce -cne $nonce -or $v.source_commit -cne $commit -or $v.status -cnotmatch '^[A-Z_0-9]{3,140}$' -or $v.installed -lt 0 -or $v.installed -gt 4){throw 'PR313_INSTALL_RECEIPT_UNBOUND'}
+        Write-Output ('PR313_INSTALL_STATUS='+$v.status)
+        Write-Output ('PR313_INSTALL_MODULES='+$v.installed)
+    }
     if ($receipt.operation -ceq 'g1-owner-session-benchmark') {
         if($receipt.result -cne 'SUCCESS'){throw 'G1_BENCHMARK_OWNER_FAILED'}
         $f=Join-Path $outbox ('g1-benchmark-'+$nonce+'.json')
