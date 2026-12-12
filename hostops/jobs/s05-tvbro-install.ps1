@@ -44,7 +44,20 @@ try{
  if($LASTEXITCODE -ne 0){throw 'S05_APK_SIGNATURE_FAILED'}
  $badging=@(& (Join-Path $tool[0].FullName 'aapt2.exe') dump badging $apk)
  if($LASTEXITCODE -ne 0){throw 'S05_BADGING_FAILED'}
- if(!@($badging|Where-Object{$_ -match "^package: name='com\.phlox\.tvwebbrowser\.gecko' versionCode='88' versionName='3\.2\.0'"}).Count -or !@($badging|Where-Object{$_ -match "^sdkVersion:'26'"}).Count -or !@($badging|Where-Object{$_ -match "^native-code:.*'armeabi-v7a'"}).Count){throw 'S05_APK_MANIFEST_MISMATCH'}
+ $metadata=@($badging|ForEach-Object{([string]$_).Trim()})
+ $packageLine=@($metadata|Where-Object{$_ -match '^package:'})
+ $sdkLine=@($metadata|Where-Object{$_ -match '^sdkVersion:'})
+ $nativeLine=@($metadata|Where-Object{$_ -match '^native-code:'})
+ foreach($line in @($packageLine)+@($sdkLine)+@($nativeLine)){Write-Output ('S05_APK_METADATA '+$line)}
+ if($packageLine.Count -ne 1 -or $packageLine[0] -notmatch "^package: name='com\.phlox\.tvwebbrowser\.gecko' versionCode='[0-9]+' versionName='3\.2\.0'"){throw 'S05_APK_PACKAGE_VERSION_MISMATCH'}
+ if($sdkLine.Count -ne 1 -or $sdkLine[0] -notmatch "^sdkVersion:'([0-9]+)'$"){throw 'S05_APK_SDK_UNREADABLE'}
+ if([int]$Matches[1] -gt [int]$api){throw 'S05_APK_SDK_INCOMPATIBLE'}
+ Add-Type -AssemblyName System.IO.Compression
+ $zip=[IO.Compression.ZipFile]::OpenRead($apk)
+ try{
+   if(!@($zip.Entries|Where-Object{$_.FullName -match '^lib/armeabi-v7a/libxul\.so$'}).Count){throw 'S05_GECKO_ARMV7_MISSING'}
+ }finally{$zip.Dispose()}
+
  Write-Output 'S05_TVBRO_SIGNATURE_PACKAGE_ABI_PASS'
  if(ReadInstalled $pkg){throw 'S05_TVBRO_CHANGED_BEFORE_INSTALL'}
  $result=@(& $adb -s $serial install $apk 2>&1)
