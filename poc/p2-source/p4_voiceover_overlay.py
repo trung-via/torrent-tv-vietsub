@@ -32,6 +32,47 @@ CANCEL_BODY = """                handler.removeCallbacks(p3ActivationTick)
 
 VOICE_FIELDS = """    private var p4VoiceController: P4VoiceoverController? = null
     private var p4VoiceMode = "SUBS"
+    private var p4BalancedEngine: VlcEngine? = null
+
+    private fun p4OriginalReduction(): Int =
+        P4OriginalAudioBalance.normalize(getSharedPreferences("p4_voice_settings", MODE_PRIVATE)
+            .getInt("original_reduction", 15))
+
+    private fun p4OriginalBalanceLabel(): String =
+        "Giảm âm gốc khi thuyết minh: " + p4OriginalReduction() + "%"
+
+    private fun p4RestoreOriginalBalance() {
+        p4BalancedEngine?.p4SetOriginalReduction(0)
+        p4BalancedEngine = null
+    }
+
+    private fun p4ApplyOriginalBalance() {
+        val vlc = engine as? VlcEngine
+        if (p4BalancedEngine !== vlc) p4RestoreOriginalBalance()
+        if (vlc == null || p4LanScope == null || p4VoiceController == null ||
+            !::session.isInitialized || !session.firstFrame ||
+            p4VoiceMode !in setOf("VOICE", "BOTH")) {
+            p4RestoreOriginalBalance()
+            return
+        }
+        p4BalancedEngine = vlc
+        vlc.p4SetOriginalReduction(p4OriginalReduction())
+    }
+
+    private fun openP4OriginalBalance() {
+        val levels = P4OriginalAudioBalance.LEVELS
+        android.app.AlertDialog.Builder(this)
+            .setTitle("Giảm âm lượng phim gốc khi thuyết minh")
+            .setSingleChoiceItems(levels.map { if (it == 0) "Không giảm" else "Giảm $it%" }.toTypedArray(),
+                levels.indexOf(p4OriginalReduction())) { dialog, which ->
+                getSharedPreferences("p4_voice_settings", MODE_PRIVATE).edit()
+                    .putInt("original_reduction", levels[which]).apply()
+                p4ApplyOriginalBalance()
+                dialog.dismiss()
+            }
+            .setNegativeButton("Hủy", null)
+            .show()
+    }
     // Volatile intent from the existing paired F3 one-shot, consumed on first exact P4 bind.
     private var p4Flow3VoiceRequest: PlayRequest? = null
     // One presentation offset for the current PlayRequest/item only.
@@ -103,6 +144,7 @@ VOICE_FIELDS = """    private var p4VoiceController: P4VoiceoverController? = nu
 
     private fun stopP4Voice() {
         handler.removeCallbacks(p4VoiceTick)
+        p4RestoreOriginalBalance()
         p4VoiceController?.close()
         p4VoiceController = null
         p4ReadySession = null
@@ -113,7 +155,7 @@ VOICE_FIELDS = """    private var p4VoiceController: P4VoiceoverController? = nu
 
     private val p4VoiceTick = object : Runnable {
         override fun run() {
-            val scope = p4LanScope ?: return
+            val scope = p4LanScope ?: run { p4RestoreOriginalBalance(); return }
             val r = if (::session.isInitialized) session.request else null
             val media = if (r == null) null else P1ProductionSubtitles.mediaKey(r, index())
             if (closedSent || isFinishing || isDestroyed || r == null ||
@@ -122,6 +164,7 @@ VOICE_FIELDS = """    private var p4VoiceController: P4VoiceoverController? = nu
                 stopP4Voice()
                 return
             }
+            p4ApplyOriginalBalance()
             p4VoiceController?.setDelayMs(p4CurrentDelay())
             p4VoiceController?.tick(scope.sessionId, media,
                 engine.positionMs, engine.playWhenReady && session.firstFrame,
@@ -145,6 +188,7 @@ VOICE_FIELDS = """    private var p4VoiceController: P4VoiceoverController? = nu
         val controller = p4VoiceController ?: return
         p4VoiceMode = next
         if (voice == null) controller.setMode(next) else controller.setMode(next, voice)
+        p4ApplyOriginalBalance()
     }
 
     private fun cancelP3ViewerAndP4(current: PlayRequest?) {
@@ -174,6 +218,7 @@ MENU = """        if (p4LanScope != null || p4OverlayState != null) {
             add("Thuyết minh An Nhiên", "AD01.27") { setP4VoiceMode("VOICE", P4VoiceoverLanClient.HR01) }
             add("Thuyết minh Minh Châu", "AD01.28") { setP4VoiceMode("VOICE", P4VoiceoverLanClient.HR03) }
             add("Vietsub AI + thuyết minh", "AD01.22") { setP4VoiceMode("BOTH") }
+            add(p4OriginalBalanceLabel(), "AD01.29") { openP4OriginalBalance() }
             add("Chỉ âm gốc (tắt AI)", "AD01.23") { setP4VoiceMode("ORIGINAL") }
         }
 """
@@ -677,8 +722,38 @@ def patch_manual_activity(text: str) -> str:
     return text
 
 
+VLC_BALANCE = """    // Main-thread intent; actual volume state belongs to the existing VLC thread.
+    private var p4OriginalReductionRequested = 0
+    private val p4OriginalBalance = P4OriginalAudioBalance()
+
+    internal fun p4SetOriginalReduction(percent: Int) {
+        val next = P4OriginalAudioBalance.normalize(percent)
+        if (released || next == p4OriginalReductionRequested) return
+        p4OriginalReductionRequested = next
+        call { p4ApplyVolumeOnVlcThread(next) }
+    }
+
+    private fun p4ApplyVolumeOnVlcThread(percent: Int) {
+        // Do not touch Android system volume, AudioTrack narration or passthrough settings.
+        try {
+            if (!p4OriginalBalance.apply(percent, { mp.volume }, { mp.setVolume(it) == 0 })) {
+                android.util.Log.w("TorrentTV-Vietsub", "P4_ORIGINAL_VOLUME_UNSUPPORTED")
+            }
+        } catch (_: Exception) {
+            android.util.Log.w("TorrentTV-Vietsub", "P4_ORIGINAL_VOLUME_UNSUPPORTED")
+        }
+    }
+
+"""
+
 def patch_vlc(text: str) -> str:
-    # The upstream VLC engine remains untouched by narration.
+    text = once(text, "    private fun setAudio(es: Int) {",
+                VLC_BALANCE + "    private fun setAudio(es: Int) {")
+    # Restore before replacing media, even when the same engine is reused.
+    text = once(text, "    private fun start(m: EngineMedia, at: Long) {",
+                "    private fun start(m: EngineMedia, at: Long) {\n        p4SetOriginalReduction(0)")
+    text = once(text, "            p.stop()\n            p.release()",
+                "            p4ApplyVolumeOnVlcThread(0)\n            p.stop()\n            p.release()")
     return text
 
 def apply(root: Path) -> None:

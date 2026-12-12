@@ -180,3 +180,33 @@ internal object P4VoiceoverTimeline {
         return "PLAY"
     }
 }
+
+
+// Stable optional attenuation of original VLC audio only; one baseline per
+// engine. Changes between percentages never compound an already reduced level.
+internal class P4OriginalAudioBalance {
+    companion object {
+        val LEVELS = listOf(0, 10, 15, 20, 30)
+        fun normalize(percent: Int): Int = if (percent in LEVELS) percent else 15
+    }
+
+    private var baseline: Int? = null
+
+    // Called only on the existing VLC thread. False means unsupported/failed;
+    // do not substitute global volume or force PCM.
+    fun apply(percent: Int, read: () -> Int, write: (Int) -> Boolean): Boolean {
+        val reduction = normalize(percent)
+        if (reduction == 0) {
+            val old = baseline ?: return true
+            if (!write(old)) return false
+            baseline = null
+            return true
+        }
+        val original = baseline ?: read()
+        if (original < 0) return false
+        val target = ((original.toLong() * (100 - reduction) + 50L) / 100L).toInt()
+        if (!write(target)) return false
+        baseline = original
+        return true
+    }
+}
