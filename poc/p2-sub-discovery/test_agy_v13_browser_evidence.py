@@ -71,6 +71,9 @@ class V13EvidenceTests(unittest.TestCase):
         self.assertIn('Return ONLY compact JSON', RECIPE)
         self.assertIn('in that same action', RECIPE)
         self.assertIn('NO_PLAUSIBLE_CANDIDATE', RECIPE)
+        self.assertIn('Never build a search URL', RECIPE)
+        self.assertIn('If navigation returns an error, inspect the current tab once', RECIPE)
+        self.assertIn('non-HI/SDH', RECIPE)
         for guidance in ("explicitly pass the observed numeric pageId", "even after select_page",
                          "not limits or a mandatory tool sequence", "select_page only if needed",
                          "Coalesce independent reads", "do not reread confirmed data"):
