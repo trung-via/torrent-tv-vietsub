@@ -48,6 +48,13 @@ class VoiceoverAudioLane:
         self._entries: dict[tuple[str, str, str, int],
                             tuple[TranslationRevision, NarrationCue, AudioReceipt]] = {}
 
+    def invalidate_media(self, tv_media_key: str) -> None:
+        """Drop only delivery aliases, never shared WAVs or worker data."""
+        with self._lock:
+            for key in list(self._aliases):
+                if key[0] == tv_media_key:
+                    del self._aliases[key]
+
     def bind_verified_media(self, *, worker_media_key: str,
                             tv_media_key: str, source_sha256: str) -> None:
         """Bind an R2-verified P2 film to the native P4 media identity.

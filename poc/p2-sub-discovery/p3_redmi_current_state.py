@@ -233,14 +233,15 @@ class SignedRedmiStateCache:
         # live state still carries the source-specific choice.
         return "FRESH_" + state.subtitle_choice.removeprefix("EMBEDDED_").removeprefix("F3_"), remaining
 
-    def read_fresh(self, *, monotonic_s: float | None = None) -> RedmiNow:
+    def read_fresh(self, *, monotonic_s: float | None = None, reset_only: bool = False) -> RedmiNow:
         now = time.monotonic() if monotonic_s is None else monotonic_s
         state = self._current
         if state is None or now < state.received_monotonic or (
                 now - state.received_monotonic > self._ttl):
             raise RedmiStateRejected("P3_STATE_STALE_OR_MISSING")
-        if not state.active or state.subtitle_choice not in (
-                "ON", "REQUESTED", "EMBEDDED_ON", "EMBEDDED_REQUESTED", "F3_ON", "F3_REQUESTED"):
+        choices = ("OFF", "OTHER") if reset_only else (
+                "ON", "REQUESTED", "EMBEDDED_ON", "EMBEDDED_REQUESTED", "F3_ON", "F3_REQUESTED")
+        if not state.active or state.subtitle_choice not in choices:
             raise RedmiStateRejected("P3_STATE_TV_OFF_OR_INACTIVE")
         return state
 

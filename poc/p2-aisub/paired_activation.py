@@ -195,6 +195,18 @@ class PairedActivation:
         self.__seen: dict[str,float] = {}
         self.__lock = Lock()
 
+    def invalidate_media(self, media_key: str) -> None:
+        """Revoke only the reset film's existing signed P4 sessions."""
+        with self.__lock:
+            victims = {sid for sid, feed in self.__feeds.items() if feed.media_key == media_key}
+            for sid in victims:
+                self.__feeds.pop(sid, None)
+                self.__refreshers.pop(sid, None)
+                self.__voice_refreshers.pop(sid, None)
+                self.__last_used.pop(sid, None)
+            self.__voice_nonces = {k: v for k, v in self.__voice_nonces.items()
+                                  if k[0] not in victims}
+
     def activate(self, request: dict[str, object]) -> dict[str, object]:
         if not isinstance(request, dict):
             raise ValueError("P4_ACTIVATE_SCHEMA_INVALID")

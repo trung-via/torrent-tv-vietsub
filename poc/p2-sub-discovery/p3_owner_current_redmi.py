@@ -128,6 +128,27 @@ class OwnerCurrentRedmiReader:
             media_rights_approved=rights, local_vi_state=vi,
             source_mode=_source_mode(state.subtitle_choice))
 
+    def read_reset(self) -> CurrentPlaying:
+        """Read a fresh paired OFF snapshot, never admit acquisition."""
+        try:
+            first = self._cache.read_fresh(reset_only=True)
+            chosen = self._ts(self._ts.profile_id, first.torrent_hash, first.file_index)
+            name = _one_basename(chosen.path)
+            second = self._cache.read_fresh(reset_only=True)
+            if (first.tv_session_id, first.torrent_hash, first.file_index,
+                    first.native_p4_media_key, first.boot_id) != (
+                    second.tv_session_id, second.torrent_hash, second.file_index,
+                    second.native_p4_media_key, second.boot_id):
+                raise OwnerTvStateUnavailable("P3_TV_STATE_CHANGED")
+            return CurrentPlaying(kind=second.kind, attested=True, active=True,
+                server_id=self._ts.profile_id, tv_session_id=second.tv_session_id,
+                torrent_hash=second.torrent_hash, file_index=second.file_index,
+                video_name=name, owner_auto_enabled=False, viewer_choice=second.subtitle_choice,
+                media_rights_approved=False, local_vi_state="UNKNOWN",
+                native_p4_media_key=second.native_p4_media_key)
+        except Exception:
+            raise OwnerTvStateUnavailable("P3_RESET_TV_STATE_NOT_CURRENT") from None
+
     def read_v3(self) -> CurrentPlaying:
         state, name, allowed, rights, vi = self._current()
         return CurrentPlaying(

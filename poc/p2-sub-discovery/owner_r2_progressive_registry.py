@@ -79,6 +79,13 @@ class R2OwnerProgressiveRegistry(P3OwnerReadyRegistry):
             except Exception:
                 pass
 
+    def invalidate_media(self, media_key: str) -> None:
+        with self._lock:
+            self._ready.pop(media_key, None)
+            self._rolling.pop(media_key, None)
+        if self._voiceover_lane is not None:
+            self._voiceover_lane.invalidate_media(media_key)
+
     def bind_existing_flow(self, flow: object) -> None:
         """Bind the ONE already-running P2 worker for read-only checkpoint reuse.
 
