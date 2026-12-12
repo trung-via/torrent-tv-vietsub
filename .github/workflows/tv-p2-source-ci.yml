@@ -46,3 +46,17 @@ jobs:
           set -euo pipefail
           test "$(git -C _s05_upstream rev-parse HEAD)" = 92e3122880b9b7c0dd16224e001a03e837996393
           S05_UPSTREAM_ROOT="$PWD/_s05_upstream" python3 -m unittest discover -s poc/omp-direct-browser -p 'test_overlay.py' -v
+
+      - name: S05 offline UI intake regression
+        shell: bash
+        run: |
+          set -euo pipefail
+          PYTHONPATH=poc/omp-direct-browser python3 - <<'PY'
+          import apply
+          from pathlib import Path
+          for path, value in apply.plan(Path('_s05_upstream')).items():
+              path.write_text(value, encoding='utf-8')
+          PY
+          cd _s05_upstream
+          npm ci --no-audit --no-fund
+          npx --no-install vitest run tests/ui/directBrowserIntake.test.tsx
