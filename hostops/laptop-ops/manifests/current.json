@@ -1,9 +1,9 @@
 {
   "schema": "TTV-LAPTOP-HOSTOPS-OPERATION-V1",
-  "operation": "g1-owner-session-benchmark",
-  "category": "diagnostics",
+  "operation": "owner-native-retry-unlock",
+  "category": "owner-maintenance",
   "risk": "ROUTINE",
-  "script_path": "hostops/laptop-ops/operations/g1-current-request-readonly.ps1",
-  "script_sha256": "818f4e3c2c918e8fae3a51b76079fc0292fa1e85ac8117f75282e140c1e40ab2",
+  "script_path": "hostops/laptop-ops/operations/owner-native-retry-unlock.ps1",
+  "script_sha256": "6e8a1b8ba49e48a42cacd92618e444e84efa3db5b2d8c9aba4c8e1779f942183",
   "arguments": []
 }
