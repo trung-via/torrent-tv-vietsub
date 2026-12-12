@@ -34,8 +34,27 @@ class DirectBrowserOverlayTest(unittest.TestCase):
             self.assertEqual(changes[self.root / name], overlay.PLAN["files"][name])
         ui = changes[self.root / "src/screens/Add.tsx"]
         self.assertEqual(ui.count('focusKey="add-direct-browser"'), 1)
-        self.assertIn("client.value === c && value !== null", ui)
+        self.assertIn("await native.openDirectBrowser()", ui)
+        self.assertIn("onPress={askLink}", ui)
+        self.assertNotIn("result?.link", ui)
+        self.assertIn("if (alive.current && v !== null) add({ link: v });", ui)
         self.assertIn("const doAdd =", ui)
+
+    def test_external_activity_only_and_no_browser_capture(self):
+        changes = overlay.plan(self.root)
+        native = changes[self.root / "android/app/src/main/java/com/spacesarmat/omp/OmpDirectBrowser.kt"]
+        self.assertIn('DIRECT_BROWSER_PACKAGE = "com.phlox.tvwebbrowser.gecko"', native)
+        self.assertIn('DIRECT_HOME = "https://ext.to/"', native)
+        self.assertIn("Intent(Intent.ACTION_VIEW, Uri.parse(DIRECT_HOME))", native)
+        self.assertIn("setPackage(DIRECT_BROWSER_PACKAGE)", native)
+        self.assertEqual(native.count("host.startActivity(intent)"), 1)
+        self.assertIn("catch (_: ActivityNotFoundException)", native)
+        self.assertIn("catch (_: SecurityException)", native)
+        self.assertNotIn("WebView(", native)
+        self.assertNotIn("evaluateJavascript", native)
+        self.assertNotIn("CookieManager", native)
+        self.assertNotIn("picked", native)
+        self.assertNotIn("JSObject", native)
 
     def test_anchor_drift_rejects_without_writes(self):
         edit = overlay.PLAN["edits"][0]
