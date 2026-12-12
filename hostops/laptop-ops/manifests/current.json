@@ -1,9 +1,9 @@
 {
   "schema": "TTV-LAPTOP-HOSTOPS-OPERATION-V1",
-  "operation": "owner-avd19-prosody-transfer",
-  "category": "development",
+  "operation": "owner-g1-rca-install",
+  "category": "owner-maintenance",
   "risk": "ROUTINE",
-  "script_path": "hostops/laptop-ops/operations/owner-avd19-prosody-transfer.ps1",
-  "script_sha256": "40350d80371f608270d8f04ff670556982589ab760f3017d7d8fef7864ca94ed",
+  "script_path": "hostops/laptop-ops/operations/owner-g1-rca-install.ps1",
+  "script_sha256": "cb2d55d1e7d0933030e547de68c1ea090ccfe109410c7fd0c79f921099a7f281",
   "arguments": []
 }
