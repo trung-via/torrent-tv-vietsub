@@ -128,17 +128,17 @@ class VoiceCurrentOverlayTests(unittest.TestCase):
         self.assertIn('.getInt("original_reduction", 15)', out)
         self.assertIn('p4VoiceMode !in setOf("VOICE", "BOTH")', out)
         self.assertIn('p4BalancedEngine?.p4SetOriginalReduction(0)', out)
-        self.assertIn('p4RestoreOriginalBalance()\\n        p4VoiceController?.close()', out)
-        self.assertIn('p4ApplyOriginalBalance()\\n            p4VoiceController?.setDelayMs', out)
-        self.assertIn('controller.setMode(next, voice)\\n        p4ApplyOriginalBalance()', out)
-        vlc = "\\n".join(("    private fun start(m: EngineMedia, at: Long) {",
+        self.assertIn('p4RestoreOriginalBalance()\n        p4VoiceController?.close()', out)
+        self.assertIn('p4ApplyOriginalBalance()\n            p4VoiceController?.setDelayMs', out)
+        self.assertIn('controller.setMode(next, voice)\n        p4ApplyOriginalBalance()', out)
+        vlc = "\n".join(("    private fun start(m: EngineMedia, at: Long) {",
                          "    private fun setAudio(es: Int) {",
                          "            p.stop()", "            p.release()"))
         patched = patch_vlc(vlc)
         self.assertIn("call { p4ApplyVolumeOnVlcThread(next) }", patched)
         self.assertIn("mp.setVolume(it) == 0", patched)
         self.assertIn("p4SetOriginalReduction(0)", patched)
-        self.assertIn("p4ApplyVolumeOnVlcThread(0)\\n            p.stop()", patched)
+        self.assertIn("p4ApplyVolumeOnVlcThread(0)\n            p.stop()", patched)
         self.assertNotIn("AudioManager", patched)
         with self.assertRaises(ValueError):
             patch_activity(out)

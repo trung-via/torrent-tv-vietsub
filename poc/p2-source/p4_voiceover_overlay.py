@@ -751,9 +751,9 @@ def patch_vlc(text: str) -> str:
                 VLC_BALANCE + "    private fun setAudio(es: Int) {")
     # Restore before replacing media, even when the same engine is reused.
     text = once(text, "    private fun start(m: EngineMedia, at: Long) {",
-                "    private fun start(m: EngineMedia, at: Long) {\\n        p4SetOriginalReduction(0)")
-    text = once(text, "            p.stop()\\n            p.release()",
-                "            p4ApplyVolumeOnVlcThread(0)\\n            p.stop()\\n            p.release()")
+                "    private fun start(m: EngineMedia, at: Long) {\n        p4SetOriginalReduction(0)")
+    text = once(text, "            p.stop()\n            p.release()",
+                "            p4ApplyVolumeOnVlcThread(0)\n            p.stop()\n            p.release()")
     return text
 
 def apply(root: Path) -> None:
