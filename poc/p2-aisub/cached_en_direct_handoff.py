@@ -35,6 +35,7 @@ class CachedEnReceipt:
     source_sha256: str
     cue_count: int
     language: str = "en"
+    history_scope: str | None = None  # explicit Owner reset namespace, not TV identity
 
 
 class _Worker(Protocol):
@@ -47,6 +48,8 @@ def _read_cached_en(receipt: CachedEnReceipt, *, private_root: Path) -> bytes:
             or not valid_source_language(receipt.language)
             or not isinstance(receipt.source_sha256, str)
             or not _SHA.fullmatch(receipt.source_sha256)
+            or (receipt.history_scope is not None and
+                (not isinstance(receipt.history_scope, str) or not _SHA.fullmatch(receipt.history_scope)))
             or type(receipt.cue_count) is not int or receipt.cue_count < 1):
         raise ValueError("P2_CACHED_EN_RECEIPT_INVALID")
     file = receipt.cache_file
@@ -87,6 +90,8 @@ def prepare_local_translation_source(
     identity = _LOCAL_SCOPE + receipt.source_sha256.encode("ascii")
     if receipt.language != "en":
         identity += b"\x00" + receipt.language.encode("ascii")
+    if receipt.history_scope is not None:
+        identity += b"\\x00TTV-HISTORY-RESET-V1\\x00" + receipt.history_scope.encode("ascii")
     media = "media." + hashlib.sha256(identity).hexdigest()
     source = AssumedEnglishSubtitle.from_supplied(
         media_key=media, fmt="srt", source_bytes=contents,

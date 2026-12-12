@@ -24,7 +24,7 @@ for _sibling in ("p2-aisub", "p3-vietsub-trigger"):
 
 from automatic_vietsub_flow import AutoResult
 from dual_subtitle_catalog import DualSubtitleCatalog
-from owner_selected_file_resolver import CurrentPlaying, _fingerprint
+from owner_selected_file_resolver import CurrentPlaying, _fingerprint, history_key, history_scope
 from p3_p4_media_key import p4_key_from_verified_current
 from matcher import Media
 from verified_vietsub_ready import VerifiedVietsubReady
@@ -55,6 +55,7 @@ class _Receipt:
     total_cues: int
     finished_file: Path
     finished_sha256: str
+    history_scope: str | None = None
 
 
 class P3OwnerReadyRegistry:
@@ -145,7 +146,7 @@ class P3OwnerReadyRegistry:
             raw = cls._file(cache, receipt.file,
                             sha=receipt.sha256, cues=receipt.cues)
             return receipt.file, receipt.language, receipt.sha256, receipt.cues, raw
-        index = cache / (".auto-source-" + fingerprint + ".json")
+        index = cache / (".auto-source-" + history_key(cache, fingerprint) + ".json")
         try:
             if (index.is_symlink() or not index.is_file()
                     or not 0 < index.stat().st_size <= 512):
@@ -177,7 +178,8 @@ class P3OwnerReadyRegistry:
 
     @classmethod
     def _finished(cls, flow: object, *, source_file: Path, source_sha: str,
-                  source_cues: int, source: bytes, source_language: str = "en") -> tuple[Path, str]:
+                  source_cues: int, source: bytes, source_language: str = "en",
+                  history_generation: str | None = None) -> tuple[Path, str]:
         worker = getattr(flow, "worker", None)
         if not isinstance(worker, AutomaticLean120Worker):
             raise P3ReadyRejected("P3_READY_EXISTING_LEAN120_WORKER_REQUIRED")
@@ -185,7 +187,8 @@ class P3OwnerReadyRegistry:
         state = cls._root(worker.state_root)
         try:
             handoff = prepare_local_translation_source(
-                CachedEnReceipt(source_file, source_sha, source_cues, language=source_language),
+                CachedEnReceipt(source_file, source_sha, source_cues, language=source_language,
+                                history_scope=history_generation),
                 private_root=cache)
             if handoff.source_bytes != source:
                 raise P3ReadyRejected("P3_READY_EN_CHANGED")
@@ -231,6 +234,7 @@ class P3OwnerReadyRegistry:
             raise P3ReadyRejected("P3_READY_V3_MEDIA_ID_REQUIRED")
         current = self._current(media, tv_session_id, source_fingerprint)
         media_key = p4_key_from_verified_current(media, current)
+        generation = history_scope(self._root(getattr(flow, "cache_root", None)), source_fingerprint)
         source_file, origin, source_sha, cues, source = self._source(
             flow=flow, fingerprint=source_fingerprint,
             media=media, result=result, source_mode=current.source_mode)
@@ -239,7 +243,8 @@ class P3OwnerReadyRegistry:
         else:
             finished, sha = self._finished(
                 flow, source_file=source_file, source_sha=source_sha,
-                source_cues=cues, source=source, source_language=origin)
+                source_cues=cues, source=source, source_language=origin,
+                history_generation=generation)
         # Re-evaluate TV after potentially long private I/O. A→B after the
         # original AI call must NOT register a ready artifact for old A.
         latest = self._current(media, tv_session_id, source_fingerprint)
@@ -255,7 +260,7 @@ class P3OwnerReadyRegistry:
                 else getattr(flow, "cache_root", None)),
             source_file=source_file,
             source_sha256=source_sha, total_cues=cues,
-            finished_file=finished, finished_sha256=sha)
+            finished_file=finished, finished_sha256=sha, history_scope=generation)
         with self._lock:
             if media_key not in self._ready and len(self._ready) >= 16:
                 raise P3ReadyRejected("P3_READY_REGISTRY_FULL")
@@ -272,6 +277,8 @@ class P3OwnerReadyRegistry:
             receipt = self._ready.get(media_key)
         if receipt is None or receipt.media_key != media_key:
             raise P3ReadyRejected("P3_READY_NO_CURRENT_ACCEPTED_SOURCE")
+        if history_scope(receipt.cache_root, receipt.fingerprint) != receipt.history_scope:
+            raise P3ReadyRejected("P3_READY_HISTORY_RESET")
         current = self._current(receipt.media, receipt.tv_session, receipt.fingerprint)
         if p4_key_from_verified_current(receipt.media, current) != media_key:
             raise P3ReadyRejected("P3_READY_NATIVE_MEDIA_KEY_CHANGED")

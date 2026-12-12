@@ -359,8 +359,12 @@ def write_private_cache(directory: Path, media: Media, asset: Asset) -> Path:
         raise SubtitleApiError("BAD_CONTENT_DIGEST")
     if asset.cues != validate_timed_text(asset.contents, asset.fmt):
         raise SubtitleApiError("BAD_CUE_COUNT")
-    key_data = json.dumps([*media.key, asset.file_id, asset.language, asset.sha256],
-                          separators=(",", ":"), ensure_ascii=True).encode()
+    from owner_selected_file_resolver import _fingerprint, history_scope
+    scope = history_scope(Path(directory), _fingerprint(*media.key)) if Path(directory).is_absolute() else None
+    key = [*media.key, asset.file_id, asset.language, asset.sha256]
+    if scope is not None:
+        key.append(scope)
+    key_data = json.dumps(key, separators=(",", ":"), ensure_ascii=True).encode()
     filename = hashlib.sha256(key_data).hexdigest() + "." + asset.fmt
     root = Path(directory)
     if root.is_symlink():

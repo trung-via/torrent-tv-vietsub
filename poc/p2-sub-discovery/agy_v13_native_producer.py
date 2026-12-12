@@ -79,7 +79,8 @@ def _job(root, media):
     key = hashlib.sha256("\0".join((
         media.server_profile_id, media.torrent_hash.lower(),
         str(media.file_index))).encode()).hexdigest()
-    return root / ".native-v13" / key
+    from owner_selected_file_resolver import history_key
+    return root / ".native-v13" / history_key(root, key)
 
 
 def retained_native_no_source(cache_root, media, *, multilingual=False):

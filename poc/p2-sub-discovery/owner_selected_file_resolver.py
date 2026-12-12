@@ -14,6 +14,9 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 import hashlib
+import os
+import secrets
+from threading import Lock
 from pathlib import Path
 import re
 from typing import Callable, TYPE_CHECKING
@@ -84,6 +87,69 @@ def _fingerprint(server_id: str, infohash: str, file_index: int) -> str:
     return hashlib.sha256(
         "\x00".join((server_id, infohash.lower(), str(file_index))).encode("utf-8")
     ).hexdigest()
+
+
+# Owner-private history namespace; this is NOT the P3/P4 media identity.
+# Only the reset command may advance it, after reconciling the old effect
+# and serializing against the existing same-media enqueue/worker lifecycle.
+_HISTORY_LOCK = Lock()
+
+
+def _history_marker(root: Path, fingerprint: str) -> Path:
+    if (not isinstance(root, Path) or not root.is_absolute() or root.is_symlink()
+            or not isinstance(fingerprint, str) or not _FP.fullmatch(fingerprint)):
+        raise SelectedFileResolveError("RESET_HISTORY_IDENTITY_INVALID")
+    return root / (".history-generation-" + fingerprint)
+
+
+def history_scope(root: Path, fingerprint: str) -> str | None:
+    """None preserves legacy source paths and translation identity byte-for-byte."""
+    marker = _history_marker(root, fingerprint)
+    if not marker.exists() and not marker.is_symlink():
+        return None
+    try:
+        if marker.is_symlink() or not marker.is_file() or marker.stat().st_size != 64:
+            raise ValueError("invalid generation")
+        generation = marker.read_text("ascii")
+        if not _FP.fullmatch(generation):
+            raise ValueError("invalid generation")
+    except (OSError, ValueError, UnicodeError):
+        raise SelectedFileResolveError("RESET_HISTORY_GENERATION_INVALID") from None
+    return hashlib.sha256(
+        ("TTV-HISTORY-RESET-V1\\0" + fingerprint + "\\0" + generation).encode("ascii")
+    ).hexdigest()
+
+
+def history_key(root: Path, fingerprint: str) -> str:
+    """Effective source/cache key; never send it as the physical media key."""
+    return history_scope(root, fingerprint) or fingerprint
+
+
+def advance_history_after_idle(root: Path, fingerprint: str, *,
+                               expected_scope: str | None) -> str:
+    """Commit one fresh namespace; caller MUST hold existing media custody.
+
+    This primitive is not an admission, provider retry or TV reset endpoint.
+    Old bytes remain intact and shared physical files are never deleted.
+    """
+    marker = _history_marker(root, fingerprint)
+    with _HISTORY_LOCK:
+        if history_scope(root, fingerprint) != expected_scope:
+            raise SelectedFileResolveError("RESET_HISTORY_GENERATION_CHANGED")
+        root.mkdir(parents=True, exist_ok=True, mode=0o700)
+        temp = marker.with_name(marker.name + "." + secrets.token_hex(16) + ".tmp")
+        try:
+            with temp.open("xb") as out:
+                out.write(secrets.token_hex(32).encode("ascii"))
+                out.flush()
+                os.fsync(out.fileno())
+            os.replace(temp, marker)
+        finally:
+            temp.unlink(missing_ok=True)
+        scope = history_scope(root, fingerprint)
+        if scope is None:
+            raise SelectedFileResolveError("RESET_HISTORY_GENERATION_MISSING")
+        return scope
 
 
 def _one_basename(path: str) -> str:

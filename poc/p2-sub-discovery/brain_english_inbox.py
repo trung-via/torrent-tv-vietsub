@@ -80,7 +80,8 @@ def stage_brain_english(*, cache_root: Path, source_fingerprint: str,
     metadata, not invent one from the human-visible film title.
     """
     inbox = _private_inbox(cache_root)
-    fp = _fp(source_fingerprint)
+    from owner_selected_file_resolver import history_key
+    fp = history_key(cache_root, _fp(source_fingerprint))
     video_name = _name(video_name)
     if (not isinstance(release_name, str) or not release_name.strip()
             or len(release_name) > 512 or
@@ -138,7 +139,8 @@ def acquire_brain_english(media: Media, cache_root: Path) -> Asset:
     if not isinstance(media, Media):
         raise BrainEnglishUnavailable("BRAIN_EN_VERIFIED_MEDIA_REQUIRED")
     inbox = _private_inbox(cache_root)
-    fp = _fingerprint(*media.key)
+    from owner_selected_file_resolver import history_key
+    fp = history_key(cache_root, _fingerprint(*media.key))
     dest = inbox / fp
     if not dest.exists():
         raise BrainEnglishUnavailable("BRAIN_EN_NOT_STAGED")

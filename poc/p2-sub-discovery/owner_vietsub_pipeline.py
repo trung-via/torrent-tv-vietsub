@@ -41,11 +41,12 @@ class PipelineReceipt:
     translated_cues: int
 
 
-def _receipt(path: Path, asset: Asset) -> CachedEnReceipt:
+def _receipt(path: Path, asset: Asset, *, history_scope: str | None = None) -> CachedEnReceipt:
     if (not isinstance(asset, Asset) or not valid_source_language(asset.language)
             or asset.fmt != "srt"):
         raise ValueError("OWNER_PIPELINE_EN_ASSET_REQUIRED")
-    return CachedEnReceipt(path, asset.sha256, asset.cues, language=asset.language)
+    return CachedEnReceipt(path, asset.sha256, asset.cues, language=asset.language,
+                           history_scope=history_scope)
 
 
 def validate_existing_en(receipt: CachedEnReceipt, *, cache_root: Path

@@ -63,7 +63,8 @@ class DualSubtitleCatalog:
 
     def _index(self, fingerprint: str, kind: str) -> Path:
         prefix = ".dual-source-native-v13-" if self.native and kind == "ai_en" else ".dual-source-"
-        return self.root / (prefix + fingerprint + "-" + kind + ".json")
+        from owner_selected_file_resolver import history_key
+        return self.root / (prefix + history_key(self.root, fingerprint) + "-" + kind + ".json")
 
     def _file(self, row: dict, kind: str) -> SourceReceipt:
         if (not isinstance(row, dict)
@@ -199,7 +200,8 @@ class DualSubtitleCatalog:
         self._verify_embedded_selection(media, fingerprint, selected,
                                         manual_embedded=manual_embedded, flow3=flow3)
         # All embedded modes reuse the same durable capture; admission stays mode-specific.
-        return load_manual_capture(self.root, fingerprint, selected.length, allow_pgs=manual_embedded)
+        from owner_selected_file_resolver import history_key
+        return load_manual_capture(self.root, history_key(self.root, fingerprint), selected.length, allow_pgs=manual_embedded)
 
     def capture_embedded(self, media, fingerprint, selected, reader, *, manual_embedded=False, flow3=False,
                          capture_limit=None, playback_position=None, stop_capture=None):
@@ -228,7 +230,8 @@ class DualSubtitleCatalog:
                       only_en: bool = False) -> SourceReceipt | None:
         """Non-destructive import of one verified legacy VI/EN source index."""
         self._verify_binding(media, fingerprint)
-        old = self.root / (".auto-source-" + fingerprint + ".json")
+        from owner_selected_file_resolver import history_key
+        old = self.root / (".auto-source-" + history_key(self.root, fingerprint) + ".json")
         if not old.exists() and not old.is_symlink():
             return None
         if old.is_symlink() or not old.is_file() or not 0 < old.stat().st_size <= 512:
