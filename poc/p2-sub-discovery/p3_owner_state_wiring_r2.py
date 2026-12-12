@@ -30,7 +30,8 @@ class R2OwnerP3StatusComposition(OwnerP3StatusComposition):
     voiceover_consumer: object | None = None
     voiceover_lane: VoiceoverAudioLane | None = None
 
-    def _bind_reset(self, cache_root):
+    def _bind_reset(self, flow):
+        cache_root = flow.cache_root
         from matcher import Media
         from owner_selected_file_resolver import _fingerprint
         from p3_p4_media_key import p4_key_from_verified_current
@@ -59,7 +60,8 @@ class R2OwnerP3StatusComposition(OwnerP3StatusComposition):
                 self.ready_registry.invalidate_media(key)
             reset_idle_history(owner_root=self.owner_root, cache_root=cache_root,
                 fingerprint=_fingerprint(*media.key), verify_current=verify,
-                invalidate=invalidate)
+                invalidate=invalidate,
+                reconcile_pending=getattr(flow.source_acquirer, "reconcile_reset_pending", None))
         self.signal.bind_reset(reset)
 
     def trusted_v3_factory(self, existing_flow: object):
@@ -79,7 +81,7 @@ class R2OwnerP3StatusComposition(OwnerP3StatusComposition):
         # Source-only processor fixtures may intentionally have no P3 transport.
         from p3_signed_signal_to_owner import SignedP3ToOwner
         if isinstance(self.signal, SignedP3ToOwner):
-            self._bind_reset(existing_flow.cache_root)
+            self._bind_reset(existing_flow)
         embedded_consumer = None
         if (isinstance(existing_flow, AutomaticVietsubFlow)
                 and existing_flow.dual_mode

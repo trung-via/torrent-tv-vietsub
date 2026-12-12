@@ -742,6 +742,28 @@ class NativeBrowserProducer:
             with self._priority_lock:
                 self._g1_waiting -= 1
 
+    def reconcile_reset_pending(self, job):
+        """Reuse the existing completed-download-failure idle proof only.
+        Never remove another film's browser custody or interrupt a process.
+        """
+        if self.execute is not run_windows or not self._browser_lock.acquire(blocking=False):
+            return False
+        try:
+            pending = job.parent / "browser.pending"
+            if (job.is_symlink() or job.parent.is_symlink() or not job.is_dir()
+                    or pending.is_symlink() or not pending.is_file()
+                    or pending.stat().st_size > 256
+                    or pending.read_text("utf-8").strip() != job.name):
+                return False
+            if not _completed_download_failure_idle(self.profile, job):
+                return False
+            # Retain the old job and all audit bytes. A reset switches its
+            # namespace; if that fails, old acquisition still fails closed.
+            pending.unlink()
+            return True
+        finally:
+            self._browser_lock.release()
+
     def _g1_pending(self):
         with self._priority_lock:
             return self._g1_waiting > 0

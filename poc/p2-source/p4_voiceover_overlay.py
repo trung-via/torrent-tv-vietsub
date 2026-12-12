@@ -707,11 +707,35 @@ def patch_manual_cache(text: str) -> str:
                 '''    @Synchronized internal fun resetSavedHistory(ctx: Context, r: PlayRequest?, i: Int): Boolean {
         val k = mediaKey(r, i) ?: return false
         val p = prefs(ctx)
-        // Remove only this film's saved pointer/metadata. Native torrent
-        // subtitle streams and shared physical media remain untouched.
-        return p.edit().remove("sha.$k").remove("ext.$k").remove("ai.$k")
+        val old = p.getString("sha.$k", null)
+        val ext = p.getString("ext.$k", null)
+        // Remove only the exact per-media saved pointer and file; original
+        // native torrent tracks and shared Owner media remain untouched.
+        if (!p.edit().remove("sha.$k").remove("ext.$k").remove("ai.$k")
             .remove("embedded.$k").remove("savedMode.$k").remove("sourceMode.$k")
-            .putString("selection.$k", "off").commit()
+            .putString("selection.$k", "off").commit()) return false
+        if (old != null && digestRx.matches(old) && ext in listOf("srt", "vtt"))
+            file(ctx, k, Validated(ext!!, old)).delete()
+        return true
+    }
+
+    internal fun savedHistoryUris(ctx: Context, r: PlayRequest?, i: Int): Set<String> {
+        val k = mediaKey(r, i) ?: return emptySet()
+        val prefix = k.removePrefix("media.") + "."
+        // A reset also hides a stale external ES already opened by VLC.
+        // Bind to the exact app-private file URI and media-key prefix.
+        return r?.queue?.getOrNull(i)?.subtitles.orEmpty().mapNotNull { sub ->
+            if (sub.label != LABEL || !sub.url.startsWith("file://")) null
+            else {
+                val path = Uri.parse(sub.url).path
+                val local = path?.let { File(it) }
+                val leaf = local?.name.orEmpty()
+                if (local?.parentFile == folder(ctx) &&
+                    leaf.startsWith(prefix) &&
+                    Regex("[0-9a-f]{64}\\\\.(srt|vtt)").matches(leaf.removePrefix(prefix)))
+                    sub.url else null
+            }
+        }.toSet()
     }
 
     internal fun automaticSourceMode(ctx: Context, r: PlayRequest?, i: Int): String {''')
@@ -768,6 +792,7 @@ def patch_manual_activity(text: str) -> str:
             !::session.isInitialized || engine !is VlcEngine) return
         val current = session.request ?: return
         val idx = index()
+        val oldSavedUris = P1ProductionSubtitles.savedHistoryUris(applicationContext, current, idx)
         cancelP3ViewerAndP4(current)
         P1ProductionSubtitles.setAutomaticOptIn(applicationContext, current, idx, false)
         clearP4Overlay()
@@ -786,7 +811,9 @@ def patch_manual_activity(text: str) -> str:
                 val cleared = acknowledged &&
                     P1ProductionSubtitles.resetSavedHistory(applicationContext, current, idx)
                 if (closedSent || isFinishing || isDestroyed || !::session.isInitialized ||
-                    session.request !== current || index() != idx) return@post
+                    session.request !== current) return@post
+                if (cleared) session.hideResetSavedTracks(idx, oldSavedUris)
+                if (index() != idx) return@post
                 showMessage(if (cleared) "Đã reset Vietsub AI. Chọn tìm hoặc dịch lại."
                     else "Chưa xác nhận reset Vietsub AI. Hãy thử lại.", !cleared)
             }
@@ -838,6 +865,31 @@ VLC_BALANCE = """    // Main-thread intent; actual volume state belongs to the e
 
 """
 
+def patch_reset_session(text: str) -> str:
+    text = once(text, '    fun subOptions(): List<SubOption> = TrackOptions.subs(engine.subtitleTracks(), item()?.subtitles ?: emptyList())',
+                '''    private val resetSavedTracks = mutableSetOf<Pair<Int, String>>()
+
+    internal fun hideResetSavedTracks(itemIndex: Int, uris: Set<String>) {
+        for (uri in uris) resetSavedTracks.add(itemIndex to uri)
+        if (index == itemIndex) {
+            engine.selectSubtitle(null)
+            pendingSub = null
+            wantSub = false
+        }
+        ui.changed()
+    }
+
+    fun subOptions(): List<SubOption> {
+        val files = item()?.subtitles ?: emptyList()
+        return TrackOptions.subs(engine.subtitleTracks(), files).filter { option ->
+            val uri = option.track?.external?.let { files.getOrNull(it)?.url }
+            uri == null || (index to uri) !in resetSavedTracks
+        }
+    }''')
+    return once(text, '        request = r\\n        resume = LongArray',
+                '        resetSavedTracks.clear()\\n        request = r\\n        resume = LongArray')
+
+
 def patch_vlc(text: str) -> str:
     text = once(text, "    private fun setAudio(es: Int) {",
                 VLC_BALANCE + "    private fun setAudio(es: Int) {")
@@ -854,10 +906,12 @@ def apply(root: Path) -> None:
     # Prepare all changes before writing any composed source.
     g1 = package / "P1ProductionSubtitles.kt"
     publisher = package / "P3SelectedMediaPublisher.kt"
+    player_session = package / "PlayerSession.kt"
     patched = [(activity, patch_playback_activity(patch_manual_activity(patch_embedded_activity(patch_activity(activity.read_text(encoding="utf-8")))))),
                (g1, patch_manual_cache(patch_embedded_cache(g1.read_text(encoding="utf-8")))),
                (publisher, patch_playback_publisher(patch_manual_publisher(publisher.read_text(encoding="utf-8")))),
-               (vlc, patch_vlc(vlc.read_text(encoding="utf-8")))]
+               (vlc, patch_vlc(vlc.read_text(encoding="utf-8"))),
+               (player_session, patch_reset_session(player_session.read_text(encoding="utf-8")))]
     native = Path(__file__).resolve().parents[1] / "p4-auto-sub"
     for name in NATIVE:
         target = package / name

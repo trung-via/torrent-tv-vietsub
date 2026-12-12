@@ -545,4 +545,7 @@ def make_v13_acquirer(runner: NativeRunner) -> Callable[[Media, Path], Asset]:
         return verify_evidence(request, runner(request, cache_root))
 
     acquire.native_v13 = True
+    reconcile = getattr(runner, "reconcile_reset_pending", None)
+    if callable(reconcile):
+        acquire.reconcile_reset_pending = reconcile
     return acquire

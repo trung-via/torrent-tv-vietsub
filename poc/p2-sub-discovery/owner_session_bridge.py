@@ -453,7 +453,8 @@ def _parse_event(path: Path) -> LocalEvent:
 
 
 def reset_idle_history(*, owner_root: Path, cache_root: Path, fingerprint: str,
-                       verify_current: Callable[[], object], invalidate: Callable[[], object]) -> str:
+                       verify_current: Callable[[], object], invalidate: Callable[[], object],
+                       reconcile_pending: Callable[[Path], bool] | None = None) -> str:
     """Exact-media reset; archive pending idle events and keep all old evidence.
 
     Serialize with claim admission. Never erase a live/unknown claim or a
@@ -467,11 +468,11 @@ def reset_idle_history(*, owner_root: Path, cache_root: Path, fingerprint: str,
         pending = job.parent / "browser.pending"
         if pending.is_symlink() or job.is_symlink() or job.parent.is_symlink():
             raise ValueError("RESET_HISTORY_NATIVE_UNTRUSTED")
+        matching_pending = False
         if pending.exists():
             if not pending.is_file() or pending.stat().st_size > 256:
                 raise ValueError("RESET_HISTORY_NATIVE_UNTRUSTED")
-            if pending.read_text("utf-8").strip() == job.name:
-                raise ValueError("RESET_HISTORY_BUSY_OR_UNKNOWN")
+            matching_pending = pending.read_text("utf-8").strip() == job.name
         terminal = job / "terminal.json"
         if terminal.exists() or terminal.is_symlink():
             if terminal.is_symlink() or not terminal.is_file() or terminal.stat().st_size > 4096:
@@ -488,6 +489,15 @@ def reset_idle_history(*, owner_root: Path, cache_root: Path, fingerprint: str,
                 raise ValueError("RESET_HISTORY_BUSY_OR_UNKNOWN")
             idle.append((path, event.event_id))
         verify_current()
+        if matching_pending:
+            if reconcile_pending is None or not reconcile_pending(job):
+                raise ValueError("RESET_HISTORY_BUSY_OR_UNKNOWN")
+            # The exact pending claim must really have been released.
+            if pending.is_symlink() or (pending.exists() and (
+                    not pending.is_file() or pending.stat().st_size > 256
+                    or pending.read_text("utf-8").strip() == job.name)):
+                raise ValueError("RESET_HISTORY_BUSY_OR_UNKNOWN")
+            verify_current()
         # Rename the active event first: even an interrupted reset must
         # not requeue an old request under the fresh namespace.
         for path, event_id in idle:
