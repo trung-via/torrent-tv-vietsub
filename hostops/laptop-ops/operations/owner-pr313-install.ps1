@@ -148,15 +148,31 @@ function Blob([string]$path){
  if($LASTEXITCODE -ne 0 -or $o.Count -ne 1 -or $o[0] -cnotmatch '^[a-f0-9]{40}$'){throw 'BLOB_INVALID'}
  return [string]$o[0]
 }
+
+# Claims from a previous verified Owner process are retained unknown-effect
+# records, not live tasks of the new process. Never remove or replay them.
+$oldClaims=@{}
+function ClaimFingerprint($item){
+ if($item.PSIsContainer -or ($item.Attributes -band [IO.FileAttributes]::ReparsePoint)){throw 'CLAIM_INVALID'}
+ return ([string]$item.CreationTimeUtc.Ticks+':'+[string]$item.LastWriteTimeUtc.Ticks+':'+(Get-FileHash -LiteralPath $item.FullName -Algorithm SHA256).Hash)
+}
+function PendingClaims {
+ foreach($ev in @(Get-ChildItem -LiteralPath $inbox -File -Filter 'event-*.json')){
+   $path=Join-Path $inbox ('claim-'+$ev.BaseName.Substring(6))
+   if(Test-Path -LiteralPath $path){Get-Item -LiteralPath $path -Force}
+ }
+}
+function AssertClaimSet {
+ foreach($item in @(PendingClaims)){
+   if(-not $oldClaims.ContainsKey($item.Name) -or (ClaimFingerprint $item) -cne $oldClaims[$item.Name]){throw 'CURRENT_OR_CHANGED_EVENT_CLAIM'}
+ }
+}
 function NoActiveWork {
  AssertIdle
  $snap=Get-Content -LiteralPath (Join-Path $env:ProgramData 'TorrentTVVietsub\OwnerBridge\Diagnostics\owner-snapshot.json') -Raw|ConvertFrom-Json
  $age=[DateTimeOffset]::UtcNow.ToUnixTimeSeconds()-[long]$snap.snapshot_utc_epoch
  if($snap.schema -cne 'TTV-HOSTOPS-OWNER-SNAPSHOT-V4' -or $snap.status -cne 'READY_FRESH' -or $age -lt 0 -or $age -gt 30 -or $snap.p2.inflight_count -ne 0 -or $snap.p2.pending_events -ne $snap.p2.deferred_events){throw 'ACTIVE_WORK'}
- foreach($event in @(Get-ChildItem -LiteralPath $inbox -File -Filter 'event-*.json')){
-   $id=$event.BaseName.Substring(6)
-   if(Test-Path -LiteralPath (Join-Path $inbox ('claim-'+$id))){throw 'ACTIVE_EVENT_CLAIM'}
- }
+ AssertClaimSet
  if(@(Get-ChildItem -LiteralPath $p2 -File -Recurse -Filter 'active.lock').Count -ne 0){throw 'ACTIVE_TRANSLATION_LOCK'}
 }
 $phase='STAGE';$status='NOT_RUN';$disabled=$false;$startIssued=$false;$changed=@();$installed=0
@@ -174,6 +190,15 @@ try{
    if((Blob $f.backup) -cne $f.actual){throw 'BACKUP_HASH'}
  }
  $phase='QUIESCENCE'
+ $live=Get-CimInstance Win32_Process -Filter ('ProcessId='+$oldPid)
+ if($null -eq $live -or [string]$live.CommandLine -notmatch 'owner_p3_p4_entrypoint\.py'){throw 'OWNER_PID_UNVERIFIED'}
+ $who=Invoke-CimMethod -InputObject $live -MethodName GetOwnerSid
+ if($who.ReturnValue -ne 0 -or $who.Sid -cne $sid){throw 'OWNER_PID_UNVERIFIED'}
+ $born=([DateTime]$live.CreationDate).ToUniversalTime()
+ foreach($item in @(PendingClaims)){
+   if($item.LastWriteTimeUtc -ge $born.AddSeconds(-2) -or $item.CreationTimeUtc -ge $born.AddSeconds(-2)){throw 'CURRENT_EVENT_CLAIM'}
+   $oldClaims[$item.Name]=ClaimFingerprint $item
+ }
  NoActiveWork
  Disable-ScheduledTask -TaskName $taskName -TaskPath '\'|Out-Null
  $disabled=$true
@@ -181,9 +206,7 @@ try{
  Stop-ScheduledTask -TaskName $taskName -TaskPath '\' -ErrorAction SilentlyContinue
  StopVerifiedWorkers
  AssertIdle
- foreach($event in @(Get-ChildItem -LiteralPath $inbox -File -Filter 'event-*.json')){
-   if(Test-Path -LiteralPath (Join-Path $inbox ('claim-'+$event.BaseName.Substring(6)))){throw 'NEW_EVENT_CLAIM'}
- }
+ AssertClaimSet
  if(@(Get-ChildItem -LiteralPath $p2 -File -Recurse -Filter 'active.lock').Count -ne 0){throw 'ACTIVE_TRANSLATION_LOCK'}
  $phase='REPLACE'
  foreach($f in $files){
@@ -207,6 +230,7 @@ try{
  $disabled=$false
  foreach($f in $files){if((Blob $f.dst) -cne $f.new){throw 'POST_START_HASH'}}
  $status='PASS_FOUR_MODULES_FRESH_OWNER'
+ if($oldClaims.Count -gt 0){$status+='_PRIOR_CLAIMS_PRESERVED'}
 }catch{
  $status='HOLD_'+$phase
  if($_.Exception.Message -cmatch '^[A-Z_]{3,64}$'){$status+='_'+$_.Exception.Message}
