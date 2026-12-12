@@ -85,7 +85,7 @@ class ResetHistoryScopeTests(unittest.TestCase):
         from assumed_source_handoff import AssumedEnglishSubtitle
         key = b"x"*32
         media_key, other_key = "media." + "c"*64, "media." + "d"*64
-        raw = b"1\\n00:00:00,000 --> 00:00:01,000\\nSynthetic\\n\\n"
+        raw = b"1\n00:00:00,000 --> 00:00:01,000\nSynthetic\n"
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp).resolve()
             cache = root / "cache"
