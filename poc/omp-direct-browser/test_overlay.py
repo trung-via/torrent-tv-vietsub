@@ -37,7 +37,13 @@ class DirectBrowserOverlayTest(unittest.TestCase):
         self.assertIn("await native.openDirectBrowser()", ui)
         self.assertIn("onPress={askLink}", ui)
         self.assertNotIn("result?.link", ui)
-        self.assertIn("if (alive.current && v !== null) add({ link: v });", ui)
+        self.assertIn("if (alive.current && client.value === c && v !== null) add({ link: v });", ui)
+        self.assertIn("const askLink = () => promptLink('');", ui)
+        self.assertIn("await native.takePendingMagnet!()", ui)
+        self.assertIn("native.addListener('magnetReceived'", ui)
+        self.assertIn("promptLink(incomingLink)", ui)
+        self.assertIn("if (!incomingLink || busy || otherDialog", ui)
+        self.assertIn("disposed = true; remove?.();", ui)
         self.assertIn("const doAdd =", ui)
 
     def test_external_activity_only_and_no_browser_capture(self):
