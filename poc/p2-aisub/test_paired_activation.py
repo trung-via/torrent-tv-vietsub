@@ -95,6 +95,19 @@ class PCActivationTests(unittest.TestCase):
         self.assertIsInstance(feed,SessionRevisionFeed)
         self.assertNotEqual(session_key,MASTER)
 
+    def test_reset_revokes_only_matching_media_sessions(self):
+        other = AssumedEnglishSubtitle.from_supplied(
+            media_key=OTHER, fmt="srt", source_bytes=src())
+        gateway = PairedActivation(device_secret=MASTER,
+            supplied={MEDIA:self.handoff, OTHER:other})
+        a = gateway.activate(self.request())
+        b = gateway.activate(self.request(media=OTHER, nonce="2"*32))
+        gateway.invalidate_media(MEDIA)
+        self.assertIsNone(gateway.feed_for(a["session_id"]))
+        self.assertIsNotNone(gateway.feed_for(b["session_id"]))
+        with self.assertRaisesRegex(ValueError, "REPLAY"):
+            gateway.activate(self.request())
+
     def test_wrong_film_or_replay_or_tamper_rejected(self):
         bad=self.request()
         bad["auth"]="0"*64

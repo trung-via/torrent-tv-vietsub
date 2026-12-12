@@ -15,6 +15,65 @@ from agy_v13_native_producer import _job
 
 
 class ResetHistoryScopeTests(unittest.TestCase):
+    def test_reset_custody_no_provider_preserves_other_events_and_claims(self):
+        from owner_session_bridge import enqueue_selected_media, reset_idle_history, poll_private_events
+        from types import SimpleNamespace
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            inbox_root, cache = root / "owner", root / "cache"
+            cache.mkdir()
+            fa, fb = _fingerprint("server", "a"*40, 1), _fingerprint("server", "b"*40, 1)
+            a = enqueue_selected_media("A.mkv", owner_root=inbox_root, source_fingerprint=fa)
+            b = enqueue_selected_media("B.mkv", owner_root=inbox_root, source_fingerprint=fb)
+            inbox = inbox_root / "inbox"
+            claim = inbox / ("claim-" + a)
+            claim.write_bytes(b"CLAIMED_DO_NOT_AUTO_REPLAY\\n")
+            invalidated = []
+            def reset():
+                return reset_idle_history(owner_root=inbox_root, cache_root=cache,
+                    fingerprint=fa, verify_current=lambda: None,
+                    invalidate=lambda: invalidated.append(fa))
+            with self.assertRaisesRegex(ValueError, "BUSY_OR_UNKNOWN"):
+                reset()
+            self.assertIsNone(history_scope(cache, fa))
+            self.assertEqual(invalidated, [])
+            claim.unlink()  # synthetic proof of idle; not a production reconciliation
+            pending = cache / ".native-v13" / "browser.pending"
+            pending.parent.mkdir()
+            pending.write_text(fa)
+            with self.assertRaisesRegex(ValueError, "BUSY_OR_UNKNOWN"):
+                reset()
+            pending.write_text(fb)
+            reset()
+            self.assertEqual(pending.read_text(), fb)
+            self.assertEqual(invalidated, [fa])
+            self.assertTrue((inbox / ("event-" + a + ".reset")).exists())
+            self.assertTrue((inbox / ("event-" + b + ".json")).exists())
+            self.assertIsNone(history_scope(cache, fb))
+            calls = []
+            processor = SimpleNamespace(selected_media=lambda name, **kw: (
+                calls.append(name) or SimpleNamespace(status="VI_READY")))
+            poll_private_events(owner_root=inbox_root, processor=processor)
+            self.assertEqual(calls, ["B.mkv"])
+
+    def test_signed_reset_is_not_viewer_request_and_replay_is_rejected(self):
+        from p3_signed_playback_signal import SignedPlaybackVerifier, sign_synthetic_event
+        from p3_signed_signal_to_owner import SignedP3ToOwner
+        key = b"x"*32
+        calls = []
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            adapter = SignedP3ToOwner(verifier=SignedPlaybackVerifier(key),
+                owner_root=root, read_verified_current_selection=lambda: self.fail("acquisition read"))
+            adapter.bind_reset(lambda signal: calls.append(signal.file_index))
+            wire = sign_synthetic_event(key, kind="VIEWER_RESET_REQUESTED",
+                tv_session_id="a"*32, torrent_hash="b"*40, file_index=1,
+                sent_at_ms=10000, nonce="c"*32)
+            self.assertEqual(adapter.on_wire(wire, now_ms=10000).reason, "RESET_HISTORY_COMMITTED")
+            self.assertEqual(adapter.on_wire(wire, now_ms=10000).status, "HOLD")
+            self.assertEqual(calls, [1])
+            self.assertFalse((root / "inbox").exists())
+
     def test_source_history_isolated_for_exact_media_not_shared_bytes(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp).resolve()

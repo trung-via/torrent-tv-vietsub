@@ -76,7 +76,10 @@ class R2OwnerP3StatusComposition(OwnerP3StatusComposition):
         # committed checkpoint even after a lost delivery callback/restart.
         # This binding is read-only and never starts another model operation.
         registry.bind_existing_flow(existing_flow)
-        self._bind_reset(existing_flow.cache_root)
+        # Source-only processor fixtures may intentionally have no P3 transport.
+        from p3_signed_signal_to_owner import SignedP3ToOwner
+        if isinstance(self.signal, SignedP3ToOwner):
+            self._bind_reset(existing_flow.cache_root)
         embedded_consumer = None
         if (isinstance(existing_flow, AutomaticVietsubFlow)
                 and existing_flow.dual_mode

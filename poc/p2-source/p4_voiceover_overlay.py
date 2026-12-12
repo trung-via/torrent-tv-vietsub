@@ -586,7 +586,10 @@ def patch_manual_publisher(text: str) -> str:
         active = selected
         val gen = generation.incrementAndGet()
         queue.execute {
-            if (generation.get() != gen || active !== selected || !enabled(ctx)) return@execute
+            if (generation.get() != gen || active !== selected || !enabled(ctx)) {
+                onDelivery(false)
+                return@execute
+            }
             var delivered = false
             val paired = P4PairingStore(ctx).load()
             if (paired != null) {
@@ -598,7 +601,8 @@ def patch_manual_publisher(text: str) -> str:
                     // The Owner ACK, not dispatch, determines success.
                 } finally { paired.deviceSecret.fill(0) }
             }
-            if (generation.get() == gen && active === selected) onDelivery(delivered)
+            // ACK belongs to the captured film, even if playback switched.
+            onDelivery(delivered)
         }
         return true
     }
@@ -765,6 +769,7 @@ def patch_manual_activity(text: str) -> str:
         val current = session.request ?: return
         val idx = index()
         cancelP3ViewerAndP4(current)
+        P1ProductionSubtitles.setAutomaticOptIn(applicationContext, current, idx, false)
         clearP4Overlay()
         engine.selectSubtitle(null)
         P4OwnerBootstrap.consume(applicationContext)
@@ -778,10 +783,10 @@ def patch_manual_activity(text: str) -> str:
         ) { acknowledged ->
             handler.post {
                 p4ResetPending = false
-                if (closedSent || isFinishing || isDestroyed || !::session.isInitialized ||
-                    session.request !== current || index() != idx) return@post
                 val cleared = acknowledged &&
                     P1ProductionSubtitles.resetSavedHistory(applicationContext, current, idx)
+                if (closedSent || isFinishing || isDestroyed || !::session.isInitialized ||
+                    session.request !== current || index() != idx) return@post
                 showMessage(if (cleared) "Đã reset Vietsub AI. Chọn tìm hoặc dịch lại."
                     else "Chưa xác nhận reset Vietsub AI. Hãy thử lại.", !cleared)
             }
@@ -794,7 +799,7 @@ def patch_manual_activity(text: str) -> str:
 
     private fun requestVietsubForCurrent(''')
     text = once(text, '        add(if (embeddedActive) "Tắt dịch phụ đề có sẵn"',
-                '''        add("Reset Vietsub AI · Làm lại phim này", "AD01.27") {
+                '''        add("Reset Vietsub AI · Làm lại phim này", "AD01.30") {
             resetVietsubHistory()
         }
         add(if (embeddedActive) "Tắt dịch phụ đề có sẵn"''')
