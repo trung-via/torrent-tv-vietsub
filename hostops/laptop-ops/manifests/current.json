@@ -1,9 +1,9 @@
 {
   "schema": "TTV-LAPTOP-HOSTOPS-OPERATION-V1",
-  "operation": "g1-owner-session-benchmark",
-  "category": "diagnostics",
+  "operation": "owner-pr313-install",
+  "category": "owner-maintenance",
   "risk": "ROUTINE",
-  "script_path": "hostops/laptop-ops/operations/g1-last-three-audit.ps1",
-  "script_sha256": "43437565ad6164c3571ed1d38ec12f6b6cde75addc6c61965a7736d6643df837",
+  "script_path": "hostops/laptop-ops/operations/owner-pr313-install.ps1",
+  "script_sha256": "f9323dcf213ea3c085c7ac5bae5a2c871f52154be691990ed9dc890a4d5e2c6c",
   "arguments": []
 }
