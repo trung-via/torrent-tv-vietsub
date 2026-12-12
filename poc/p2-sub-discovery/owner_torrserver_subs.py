@@ -112,6 +112,7 @@ class OwnerTorrServerSubtitleReader:
             raise TorrServerSubsUnavailable("TS_SUBS_LIST_INVALID")
         chosen: dict[str, list[SidecarTrack]] = {"vi": [], "en": []}
         unknown_en = False
+        regular_en: list[SidecarTrack] = []
         for row in rows:
             if not isinstance(row, dict) or type(row.get("index")) is not int:
                 raise TorrServerSubsUnavailable("TS_SUBS_LIST_INVALID")
@@ -119,10 +120,17 @@ class OwnerTorrServerSubtitleReader:
                 raise TorrServerSubsUnavailable("TS_SUBS_LIST_INVALID")
             language = self._language(row)
             if language in chosen:
-                chosen[language].append(SidecarTrack(row["index"], language))
+                track = SidecarTrack(row["index"], language)
+                chosen[language].append(track)
+                if language == "en" and not re.search(
+                        r"(?<![a-z0-9])(?:sdh|hi|cc|hearing[\s_.-]+impaired|closed[\s_.-]+captions?)(?![a-z0-9])",
+                        row["name"], re.I):
+                    regular_en.append(track)
             else:
                 # Unlabelled/unsupported companion files are not proof of no EN.
                 unknown_en = True
+        # Preserve ambiguity within the preferred class and allow SDH-only.
+        chosen["en"] = regular_en or chosen["en"]
         return SidecarInventory(
             media=media,
             vi=chosen["vi"][0] if len(chosen["vi"]) == 1 else None,
