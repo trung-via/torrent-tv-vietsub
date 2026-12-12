@@ -46,7 +46,7 @@ def _english_text_track(raw: bytes) -> int:
     if not isinstance(streams, list) or not 0 < len(streams) <= 128:
         raise EmbeddedEnglishUnavailable("EMBEDDED_EN_PROBE_INVALID")
     seen = set()
-    choices: list[tuple[int, bool]] = []
+    choices: list[tuple[int, bool, bool]] = []
     for entry in streams:
         if not isinstance(entry, dict) or type(entry.get("index")) is not int:
             raise EmbeddedEnglishUnavailable("EMBEDDED_EN_PROBE_INVALID")
@@ -67,12 +67,21 @@ def _english_text_track(raw: bytes) -> int:
         disposition = entry.get("disposition")
         default = (isinstance(disposition, dict)
                    and disposition.get("default") == 1)
-        choices.append((index, default))
+        title = tags.get("title", "")
+        sdh = (isinstance(disposition, dict)
+               and disposition.get("hearing_impaired") == 1) or (
+                   isinstance(title, str) and re.search(
+                       r"(?<![a-z0-9])(?:sdh|hi|cc|hearing[\s_.-]+impaired|closed[\s_.-]+captions?)(?![a-z0-9])",
+                       title, re.I) is not None)
+        choices.append((index, default, sdh))
     if not choices:
         raise EmbeddedEnglishUnavailable("EMBEDDED_EN_TEXT_TRACK_NOT_FOUND")
+    # Accessibility metadata outranks container default; retain SDH-only fallback.
+    regular = [row for row in choices if not row[2]]
+    choices = regular or choices
     if len(choices) == 1:
         return choices[0][0]
-    preferred = [index for index, default in choices if default]
+    preferred = [index for index, default, _ in choices if default]
     if len(preferred) != 1:
         raise EmbeddedEnglishUnavailable("EMBEDDED_EN_TRACK_AMBIGUOUS")
     return preferred[0]
