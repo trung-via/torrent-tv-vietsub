@@ -1235,20 +1235,75 @@ _SDH_EN = re.compile(
     r"breath(?:ing|es)|sniff(?:s|ing)?|sob(?:s|bing)?)))", re.I)
 
 
-def _sound_note(match):
-    return _SDH_EN.fullmatch((match.group(1) or match.group(2)).strip().rstrip(".!")) is not None
-
-_SDH_VI = re.compile(
-    r"(?:^|\s)(?:tiếng|âm thanh|nhạc|động cơ|rồ ga|thở dốc|thở dài|"
-    r"cười|ho|khóc|rên|hét|vỗ tay|chuông|còi|không nghe rõ)(?:\s|$)", re.I)
+# In the embedded English caption convention, square-bracketed stage
+# notes are metadata, not dialogue. Mutiny's residual audit found 269
+# such notes and no parenthetical notes. Do not classify arbitrary
+# parenthetical text or remove obvious bracketed speech/on-screen text.
+_SDH_EN_PROTECTED = re.compile(
+    r"(?:\b(?:i|you|we|he|she|they|it|me|us|him|her|them|my|your|"
+    r"our|their|mine|yours|ours|theirs|not|never|don't|can't|won't|"
+    r"isn't|wasn't|what|why|where|when|who|how)\b|"
+    r"^(?:please|yes|no|hello|hi|hey|okay|ok|wait|stop|go|come|"
+    r"look|listen|play|turn|put|take|give|tell|keep|let|welcome|"
+    r"help|run|leave|open|close|get|do|say|read|exit|entrance|danger|"
+    r"chapter|title|sign|text|on[- ]screen|translation|written|"
+    r"subtitles?|caption|copyright|the end)\b|"
+    r"[:?\"“”♪♫]|\d)", re.I)
+_SDH_VI_PROTECTED = re.compile(
+    r"(?:\b(?:tôi|chúng tôi|chúng ta|chúng mình|mình|bạn|"
+    r"của tôi|của anh|của em|của bạn|đừng|hãy|tại sao|"
+    r"làm gì|bao giờ|ở đâu|là gì|đúng không)\b|"
+    r"^(?:xin chào|chào|vâng|dạ|không|có|được|đi|đến|đợi|"
+    r"dừng|mở|đóng|nghe|nhìn|chơi|cứu|chú ý|lối ra|lối vào|"
+    r"cấm|chương|tiêu đề|biển báo|dòng chữ|văn bản|trên màn hình|"
+    r"bản dịch|hết phim)\b|[:?\"“”♪♫]|\d)", re.I)
 _ANNOTATION = re.compile(r"\[([^\[\]\n]+)\]|\(([^()\n]+)\)")
 _STYLE = re.compile(r"</?(?:i|b|u)\s*>", re.I)
+# Do not infer a stage note from punctuation alone: only the explicit
+# square-bracket convention plus a bounded non-sentence note shape.
+_SDH_SQUARE_NOTE = re.compile(r"[\w][\w\s'’&,./-]{0,159}\Z")
 
+
+def _square_stage_note(match, protected):
+    if match.group(1) is None:
+        return False
+    raw = " ".join(_STYLE.sub("", match.group(1)).split())
+    if not raw or protected.search(raw) or "!" in raw:
+        return False
+    return _SDH_SQUARE_NOTE.fullmatch(raw.rstrip("., ")) is not None
+
+
+def _sound_note(match):
+    note = " ".join((match.group(1) or match.group(2)).split()).rstrip(".!,")
+    if _SDH_EN.fullmatch(note) is not None:
+        return True
+    return _square_stage_note(match, _SDH_EN_PROTECTED)
+
+
+_SDH_VI = re.compile(
+    r"^(?:tiếng(?:\s+.+)?|âm thanh(?:\s+.+)?|nhạc(?:\s+.+)?|"
+    r"(?:nhạc nền|bản nhạc|động cơ|máy móc|kim loại|còi|chuông)"
+    r"(?:\s+.+)?|(?:cả hai|mọi người|người đàn ông|người phụ nữ|"
+    r"ai đó|đám đông)\s+(?:rên|thở|cười|ho|khóc|hét|nói không rõ|"
+    r"nói lí nhí|lẩm bẩm)(?:\s+.+)?|"
+    r"(?:rồ ga|thở dốc|thở dài|thở hổn hển|cười khúc khích|"
+    r"cười lớn|cười|ho|khóc|rên|hét|vỗ tay|không nghe rõ|"
+    r"nói không rõ|nói lí nhí|lẩm bẩm|lạch cạch|leng keng|"
+    r"rầm rầm|ầm ầm|rì rầm|xì xào|rít lên|gầm rú)"
+    r"(?:\s+(?:lớn|nhẹ|khẽ|to|liên tục|từ xa|ở xa|không rõ))?)$",
+    re.I)
+
+
+def _vi_sound_note(match):
+    note = " ".join(_STYLE.sub("", match.group(1) or match.group(2)).split())
+    if _SDH_VI_PROTECTED.search(note):
+        return False
+    if _SDH_VI.fullmatch(note.rstrip(".!,")) is not None:
+        return True
+    return _square_stage_note(match, _SDH_VI_PROTECTED)
 
 def _sdh_projection_text(source, translated):
-    """Suppress only source-supported non-dialogue; keep ambiguous speech.
-    Music lyrics, names, parenthetical dialogue and all other text survive.
-    """
+    """Project paired EN/VI cues; never rewrite the stored translation."""
     source = _STYLE.sub("", source)
     annotations = list(_ANNOTATION.finditer(source))
     notes = [m for m in annotations if _sound_note(m)]
@@ -1258,17 +1313,23 @@ def _sdh_projection_text(source, translated):
         return "" if _sound_note(m) else m.group()
     if not _ANNOTATION.sub(en_note, source).strip():
         return None
-    # Mixed cue: remove only corresponding recognizable VI sound annotations.
-    # If the model changed bracket structure, leave ambiguous dialogue intact.
     targets = list(_ANNOTATION.finditer(translated))
-    if len(targets) != len(annotations):
+    remove = set()
+    if len(targets) == len(annotations):
+        remove.update(t.start() for a, t in zip(annotations, targets)
+                      if _sound_note(a) and _vi_sound_note(t))
+    elif len(notes) == len(annotations):
+        # Translation may split one sound annotation into several, or omit
+        # some of them. All EN annotations are known SDH; remove only
+        # independently recognizable VI sound descriptions.
+        remove.update(t.start() for t in targets if _vi_sound_note(t))
+    if not remove:
         return translated
-    remove = {t.start() for a, t in zip(annotations, targets)
-              if _sound_note(a) and _SDH_VI.search(t.group(1) or t.group(2))}
     clean = _ANNOTATION.sub(lambda m: "" if m.start() in remove else m.group(), translated)
-    clean = "\n".join(line.strip() for line in clean.splitlines() if line.strip())
-    return clean or translated
-
+    clean = "\n".join(line.strip() for line in clean.splitlines()
+                      if _STYLE.sub("", line).strip())
+    # Never erase a mixed cue if the translation did not retain dialogue.
+    return clean if _STYLE.sub("", clean).strip() else translated
 
 def clean_embedded_display(saved, aggregate):
     """Project already verified EN/VI pairs for P4 and narration only.

@@ -95,6 +95,12 @@ jobs:
           bridge = bridge.replace(voice.START.splitlines()[0], voice.START).replace('                                android.util.Log.i("TorrentTV-Vietsub", "P4_TV_OVERLAY_INSTALLED")', '                                if (firstReady) showMessage(\n                                    "Vietsub AI đã sẵn sàng", false)\n                                android.util.Log.i("TorrentTV-Vietsub", "P4_TV_OVERLAY_INSTALLED")')
           composed = voice.patch_embedded_activity(bridge + retry + menu + voice.VOICE_FIELDS)
           assert "beginP4Activation(expectedEmbeddedSource = restored)" in composed and "result.sourceSha256 == expectedEmbeddedSource" in composed
+          # R2 permits only the still-restored exact embedded selection to migrate.
+          assert "restoredEmbeddedSource() == expectedEmbeddedSource" in composed
+          assert 'automaticSourceMode(applicationContext, r, idx) == "embedded"' in composed
+          assert 'old.sourceSha256 == offer.sourceSha256 || offer.coverage == "embedded_index"' in composed
+          assert 'old.appliedSessionId != null || old.coverage != "embedded_index"' in composed
+          assert "val started = same && sourceStillMatches && startP4LanSession(" in composed
           manual_cache = voice.patch_manual_cache(cache)
           assert 'savedMode.$k' in manual_cache and 'sourceMode.$k' in manual_cache
           publisher = voice.patch_manual_publisher((p4 / "P3SelectedMediaPublisher.kt").read_text())

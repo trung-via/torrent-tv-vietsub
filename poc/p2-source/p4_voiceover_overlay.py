@@ -424,11 +424,11 @@ _EMBEDDED_ACTIVITY_RULES = [
   ],
   [
     "                val started = same && startP4LanSession(",
-    "                val sourceStillMatches = expectedEmbeddedSource == null ||\n                    (result.sourceSha256 == expectedEmbeddedSource &&\n                     P1ProductionSubtitles.automaticChoice(applicationContext, r, idx) == \"ON\")\n                val started = same && sourceStillMatches && startP4LanSession("
+    "                val sourceStillMatches = expectedEmbeddedSource == null ||\n                    (restoredEmbeddedSource() == expectedEmbeddedSource &&\n                     P1ProductionSubtitles.automaticChoice(applicationContext, r, idx) == \"ON\" &&\n                     (result.sourceSha256 == expectedEmbeddedSource ||\n                      P1ProductionSubtitles.automaticSourceMode(applicationContext, r, idx) == \"embedded\"))\n                val started = same && sourceStillMatches && startP4LanSession("
   ],
   [
     "                            before != null && P1ProductionSubtitles.importAutomaticBytes(\n                                applicationContext, bytes, r, idx, nowKey)",
-    "                            before != null && P1ProductionSubtitles.importAutomaticBytes(\n                                applicationContext, bytes, r, idx, nowKey,\n                                if (offer.coverage == \"embedded_index\") offer.sourceSha256 else null)"
+    "                            before != null &&\n                            (old == null || old.request !== r || old.itemIndex != idx ||\n                             old.appliedSessionId != null || old.coverage != \"embedded_index\" ||\n                             old.sourceSha256 == offer.sourceSha256 || offer.coverage == \"embedded_index\") &&\n                            P1ProductionSubtitles.importAutomaticBytes(\n                                applicationContext, bytes, r, idx, nowKey,\n                                if (offer.coverage == \"embedded_index\") offer.sourceSha256 else null)"
   ],
   [
     "                                        applicationContext, before, bytes)",

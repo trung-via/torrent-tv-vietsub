@@ -623,7 +623,7 @@ class R2OwnerProgressiveRegistry(P3OwnerReadyRegistry):
             idx = capture.index
             # Separate the cleaned presentation/voice identity from raw
             # legacy audio and feed receipts; no LEAN120 identity changes.
-            doc = json.dumps({"schema": ("TTV-P4-EMBEDDED-INDEX-SDH-CLEAN-V1"
+            doc = json.dumps({"schema": ("TTV-P4-EMBEDDED-INDEX-SDH-CLEAN-V2"
                                          if idx.source_language == "en" else
                                          "TTV-P4-EMBEDDED-INDEX-V1"),
                               "fingerprint": idx.source_fingerprint,

@@ -56,6 +56,56 @@ class EmbeddedSdhCleanTests(unittest.TestCase):
         self.assertEqual(clean("[engine revving] Go!", "Đi!"), "Đi!")
         self.assertEqual(clean("[engine revving] Go!", "[tiếng động cơ]"), "[tiếng động cơ]")
 
+    def test_r2_extended_sdh_and_changed_annotation_shape(self):
+        from owner_embedded_smart_seek import _sdh_projection_text as clean
+        for source in ("[Suspenseful music intensifies]", "[Metal clanging]",
+                       "[Both grunting]", "[Man speaking indistinctly]",
+                       "[Distant voices]", "[Door rattling]"):
+            with self.subTest(source=source):
+                self.assertIsNone(clean(source, "[chú thích âm thanh]"))
+        self.assertEqual(clean("[Metal clanging] Go now.",
+            "[tiếng kim loại]\\n[âm thanh va chạm]\\nĐi ngay.".replace("\\n", "\n")),
+            "Đi ngay.")
+        self.assertEqual(clean("[Both grunting] (I mean it.) Go!",
+            "[cả hai rên]\\n(Tôi nói thật.)\\nĐi!".replace("\\n", "\n")),
+            "(Tôi nói thật.)\nĐi!")
+        self.assertEqual(clean("[I hear music]", "[Tôi nghe thấy nhạc]"),
+                         "[Tôi nghe thấy nhạc]")
+        self.assertEqual(clean("[Don't stop breathing]", "[Đừng ngừng thở]"),
+                         "[Đừng ngừng thở]")
+        self.assertEqual(clean("(We are laughing.)", "(Chúng ta đang cười.)"),
+                         "(Chúng ta đang cười.)")
+        self.assertEqual(clean("[Metal clanging] Go!", "[tiếng kim loại]"),
+                         "[tiếng kim loại]")
+        self.assertEqual(clean("[Metal clanging] Go!", "<i>[tiếng kim loại]</i>\nĐi!"),
+                         "Đi!")
+
+    def test_r2_square_caption_convention_and_dialogue_protection(self):
+        from owner_embedded_smart_seek import _sdh_projection_text as clean
+        # Source-backed SDH stage notes need not use a known sound word.
+        self.assertIsNone(clean("[MAN]", "[NGƯỜI ĐÀN ÔNG]"))
+        self.assertIsNone(clean("[SPEAKS SPANISH]", "[NÓI TIẾNG TÂY BAN NHA]"))
+        self.assertIsNone(clean("[FIGHT CONTINUES]", "[CUỘC ẨU ĐẢ TIẾP DIỄN]"))
+        self.assertEqual(clean("[MAN] Keep moving.",
+            "[NGƯỜI ĐÀN ÔNG]\nTiếp tục đi."), "Tiếp tục đi.")
+        for en, vi in (
+            ("[Play the song]", "[Phát bài hát đi]"),
+            ("[What happened?]", "[Chuyện gì xảy ra?]"),
+            ("[ON SCREEN: 2026]", "[TRÊN MÀN HÌNH: 2026]"),
+            ("[Welcome to London]", "[Chào mừng đến London]"),
+            ("[NO ENTRY]", "[CẤM VÀO]"),
+            ("(Unknown words)", "(Từ không rõ)"),
+        ):
+            with self.subTest(source=en):
+                self.assertEqual(clean(en, vi), vi)
+        self.assertEqual(clean("[MAN] (I know.) Go!",
+            "[NGƯỜI ĐÀN ÔNG]\n(Tôi biết.)\nĐi!"), "(Tôi biết.)\nĐi!")
+        self.assertEqual(clean("[MAN] Go!", "[NGƯỜI ĐÀN ÔNG]"),
+                         "[NGƯỜI ĐÀN ÔNG]")
+        self.assertEqual(clean("[MAN] Wait here.",
+            "[NGƯỜI ĐÀN ÔNG]\n[Tôi biết.]\nChờ ở đây."),
+            "[Tôi biết.]\nChờ ở đây.")
+
     def test_projection_retains_raw_counts_and_exact_timestamps(self):
         from types import SimpleNamespace
         from unittest.mock import patch
