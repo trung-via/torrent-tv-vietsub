@@ -130,11 +130,12 @@ def main():
         emit("EXACT_SESSION_TRACE_EVENTS",len(rows))
         emit("LAST_CAPTURE_REASON",reasons[-1] if reasons else "NOT_OBSERVED")
         emit("SESSION_RETRY_PROGRESS",sum("'progress_retry': True" in line for line in rows))
-    # Preserve historical generations; compare only matching file length and index digest.
-    previous=[]
+    # Inspect the complete, previously committed generation without selecting it.
     from owner_embedded_smart_seek import load_capture
+    from collections import Counter
+    previous=[]
     for folder in (cache/".embedded-en").iterdir():
-        if folder.name==scope or not folder.is_dir() or folder.is_symlink() or not re.fullmatch("[a-f0-9]{64}",folder.name): continue
+        if not folder.is_dir() or folder.is_symlink() or not re.fullmatch("[a-f0-9]{64}",folder.name): continue
         paths=[p for p in folder.glob("capture-*.json") if re.fullmatch(r"capture-\d{5}\.json",p.name) and not p.is_symlink()]
         if not paths: continue
         p=max(paths,key=lambda x:x.name)
@@ -144,10 +145,58 @@ def main():
             if d["file_size"]!=saved.index.file_size or d["sha256"]!=saved.index.sha256 or d["track"]!=saved.index.track: continue
             prior=load_capture(cache,folder.name,selected.length)
             if prior is not None:
-                previous.append(len(prior.cues))
+                ag=aggregate_segments(cache,prior,worker)
+                if ag is not None: previous.append((len(ag.ordinals),prior,ag))
         except (ValueError,KeyError,OSError,TypeError): continue
-    emit("OTHER_MATCHING_INDEX_GENERATIONS",len(previous))
-    emit("OTHER_MATCHING_MAX_CAPTURE",max(previous,default=0))
+    if not previous: raise ValueError("NO_MATCHING_COMMITTED_GENERATION")
+    n,prior,ag=max(previous,key=lambda x:x[0])
+    emit("FULL_AUDIT_COMMITTED",n)
+    emit("FULL_AUDIT_INDEX",len(prior.index.points))
+    ps=read_segments(cache,prior,worker)
+    hashes={p:hashlib.sha256(p.read_bytes()).hexdigest() for seg in ps for p in (state/seg.job).glob("batch-*.json")}
+    projected=clean_embedded_display(prior,ag)
+    if projected is None: raise ValueError("FULL_AUDIT_EMPTY")
+    src={o:t for o,_,_,t in prior.cues}
+    rawby=dict(zip(ag.ordinals,parse_cues(ag.payload,"srt")))
+    shown=dict(zip(projected.ordinals,parse_cues(projected.payload,"srt")))
+    counts=Counter()
+    for o,c in shown.items():
+        if not sdh_module._ANNOTATION.search(c.text): continue
+        counts["CUE"]+=1
+        en=sdh_module._STYLE.sub("",src[o])
+        em=list(sdh_module._ANNOTATION.finditer(en))
+        vm=list(sdh_module._ANNOTATION.finditer(c.text))
+        counts["SOURCE_NO_ANNOTATION"]+=not em
+        counts["SOURCE_ONLY_ANNOTATION"]+=not sdh_module._ANNOTATION.sub("",en).strip()
+        counts["SOURCE_TARGET_COUNT_DIFF"]+=len(em)!=len(vm)
+        for x in em:
+            note=x.group(1) or x.group(2)
+            if sdh_module._sound_note(x):
+                counts["EN_KNOWN_SDH"]+=1
+                continue
+            counts["EN_PROTECTED_OR_UNMATCHED"]+=1
+            counts["EN_SQUARE"]+=x.group(1) is not None
+            counts["EN_PAREN"]+=x.group(2) is not None
+            counts["EN_COLON"]+=":" in note
+            counts["EN_QUESTION"]+="?" in note
+            counts["EN_EXCLAMATION"]+="!" in note
+            counts["EN_DIGIT"]+=bool(re.search(r"\d",note))
+            counts["EN_SPEECH_SUBJECT"]+=bool(re.search(r"\b(?:i|you|we|he|she|they|it|my|your|our|their|him|her|them)\b",note,re.I))
+            counts["EN_SOUND_ACTION"]+=bool(re.search(r"\b(?:breath\w*|grunt\w*|groan\w*|laugh\w*|sigh\w*|gasp\w*|pant\w*|cough\w*|cry\w*|sob\w*|chuckl\w*|sniff\w*|whisper\w*|scream\w*|shout\w*|yell\w*|mutter\w*|murmur\w*|speak\w*|talk\w*|chatter\w*|music|sing\w*|humm\w*|ring\w*|buzz\w*|rattl\w*|rumbl\w*|bang\w*|clang\w*|clank\w*|clatter\w*|knock\w*|crash\w*|explos\w*|shot\w*|slam\w*|creak\w*|squeak\w*|squeal\w*|roar\w*|revv\w*|beep\w*|bark\w*|howl\w*|growl\w*|whistl\w*|footsteps?|thud\w*|thunder|applause)\b",note,re.I))
+            counts["EN_LANGUAGE_TAG"]+=bool(re.search(r"\b(?:in|speaks?|speaking|talking|subtitled)\s+(?:english|spanish|french|russian|arabic|german|hindi|urdu|mandarin|chinese|cantonese|japanese|korean|italian|portuguese|polish|foreign)\b",note,re.I))
+            counts["EN_SOUND_CONTEXT"]+=bool(re.search(r"\b(?:radio|phone|speaker|intercom|background|distance|offscreen|off-screen|inaudible|indistinct|unintelligible|muffled|overlapping|music|sound|noise|voice|voices)\b",note,re.I))
+        for x in vm:
+            note=x.group(1) or x.group(2)
+            counts["VI_KNOWN_SDH"]+=sdh_module._vi_sound_note(x)
+            counts["VI_PROTECTED"]+=bool(sdh_module._SDH_VI_PROTECTED.search(note))
+            counts["VI_COLON"]+=":" in note
+            counts["VI_QUESTION"]+="?" in note
+            counts["VI_EXCLAMATION"]+="!" in note
+            counts["VI_DIGIT"]+=bool(re.search(r"\d",note))
+    for k,v in counts.items(): emit("RESIDUAL_"+k,v)
+    emit("FULL_R2_VISIBLE",len(shown))
+    emit("FULL_R2_REMOVED",n-len(shown))
+    emit("FULL_CHECKPOINT_HASHES_UNCHANGED",hashes=={p:hashlib.sha256(p.read_bytes()).hexdigest() for p in hashes})
     adb=pathlib.Path(r"C:\TOOL\Android-SDK\platform-tools\adb.exe")
     def call(*args):
         p=subprocess.run([str(adb),*args],capture_output=True,timeout=8)
