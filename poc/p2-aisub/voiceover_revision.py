@@ -46,8 +46,24 @@ CINEMATIC_MASTERING_PROFILES = {
     MA_V1_VOICE_ID: "ma_cinematic_v1",
     HM_V1_VOICE_ID: "hm_cinematic_v1",
     HR01_VOICE_ID: "reference_cinematic_v1",
-    HR03_VOICE_ID: "reference_cinematic_v1",
+    HR03_VOICE_ID: "mc_avd19_r3_e",
 }
+
+
+# Stable wire IDs; only changed synthesis recipes gain an internal key component.
+SYNTHESIS_RECIPE_IDS = {
+    HM_V1_VOICE_ID: "avd19_r3_hm_t065_k25_p095",
+    HR01_VOICE_ID: "avd19_r3_an_hr03_d33679e6_t080_k25_p095",
+}
+
+
+def _bind_audio_recipe(canonical: dict, voice_id: str) -> None:
+    mastering = CINEMATIC_MASTERING_PROFILES.get(voice_id)
+    if mastering is not None:
+        canonical["mastering_profile"] = mastering
+    recipe = SYNTHESIS_RECIPE_IDS.get(voice_id)
+    if recipe is not None:
+        canonical["synthesis_recipe"] = recipe
 
 
 @dataclass(frozen=True)
@@ -94,9 +110,7 @@ def _audio_key(revision: TranslationRevision, cue: object, voice_id: str) -> str
         "end_ms": cue.end_ms,
         "text": cue.text,
     }
-    mastering = CINEMATIC_MASTERING_PROFILES.get(voice_id)
-    if mastering is not None:
-        canonical["mastering_profile"] = mastering
+    _bind_audio_recipe(canonical, voice_id)
     body = json.dumps(canonical, ensure_ascii=False, sort_keys=True,
                       separators=(",", ":")).encode("utf-8")
     return hashlib.sha256(body).hexdigest()
@@ -147,9 +161,7 @@ def _narration_units(revision: TranslationRevision, cues: tuple[Cue, ...],
                          "voice_id": voice_id,
                          "cues": [(c.number, c.start_ms, c.end_ms, c.text)
                                   for c in group]}
-            mastering = CINEMATIC_MASTERING_PROFILES.get(voice_id)
-            if mastering is not None:
-                canonical["mastering_profile"] = mastering
+            _bind_audio_recipe(canonical, voice_id)
             key = hashlib.sha256(json.dumps(canonical, ensure_ascii=False,
                 sort_keys=True, separators=(",", ":")).encode("utf-8")).hexdigest()
         result.append(NarrationCue(first.number, first.start_ms,
