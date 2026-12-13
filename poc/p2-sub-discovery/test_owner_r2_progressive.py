@@ -44,6 +44,47 @@ FP = _fingerprint(MEDIA.server_profile_id, MEDIA.torrent_hash, MEDIA.file_index)
 MEDIA_KEY = p4_media_key(MEDIA, vlc_selected=True)
 
 
+class EmbeddedSdhCleanTests(unittest.TestCase):
+    def test_source_backed_sound_and_mixed_dialogue(self):
+        from owner_embedded_smart_seek import _sdh_projection_text
+        clean = _sdh_projection_text
+        self.assertIsNone(clean("[Engine revving]", "[tiếng động cơ rồ ga]"))
+        self.assertEqual(clean("[door closes]\nGo now.", "[tiếng cửa đóng]\nĐi ngay."), "Đi ngay.")
+        self.assertEqual(clean("(I mean it.)", "(Tôi nói thật.)"), "(Tôi nói thật.)")
+        self.assertEqual(clean("I hear music.", "Tôi nghe thấy nhạc."), "Tôi nghe thấy nhạc.")
+        self.assertEqual(clean("♪ I love you ♪", "♪ Anh yêu em ♪"), "♪ Anh yêu em ♪")
+        self.assertEqual(clean("[engine revving] Go!", "Đi!"), "Đi!")
+        self.assertEqual(clean("[engine revving] Go!", "[tiếng động cơ]"), "[tiếng động cơ]")
+
+    def test_projection_retains_raw_counts_and_exact_timestamps(self):
+        from types import SimpleNamespace
+        from unittest.mock import patch
+        from cue_pipeline import Cue, render, parse_cues
+        from owner_embedded_smart_seek import EmbeddedAggregate, clean_embedded_display
+        raw = render((Cue(1, 0, 1000, "[tiếng động cơ]"),
+                      Cue(2, 2000, 3000, "Đi!"),
+                      Cue(3, 4000, 5000, "[tiếng cửa đóng]\nChờ tôi.")), "srt")
+        aggregate = EmbeddedAggregate("a"*64, "b"*64, 6, (0,1,2), 3,
+                                      hashlib.sha256(raw).hexdigest(), raw, ((0,1,2),))
+        saved = SimpleNamespace(index=SimpleNamespace(source_language="en",
+            source_fingerprint="a"*64, file_size=100))
+        found={0:(0,1000,"[engine revving]"),1:(2000,3000,"Go!"),
+               2:(4000,5000,"[door closes]\nWait for me.")}
+        with patch("owner_embedded_smart_seek._validate_capture", return_value=found):
+            clean=clean_embedded_display(saved, aggregate)
+            self.assertEqual(clean.ordinals,(1,2))
+            self.assertEqual(clean.voice_runs,((1,2),))
+            self.assertTrue(clean.index_complete)
+            self.assertEqual(clean.cleared_count,1)
+            self.assertEqual([(c.start_ms,c.end_ms,c.text) for c in parse_cues(clean.payload,"srt")],
+                             [(2000,3000,"Đi!"),(4000,5000,"Chờ tôi.")])
+            self.assertEqual(aggregate.payload,raw)
+            self.assertEqual(aggregate.ordinals,(0,1,2))
+            only=replace(aggregate, ordinals=(0,), voice_runs=((0,),),
+                         payload=render((Cue(1,0,1000,"[tiếng động cơ]"),),"srt"))
+            self.assertIsNone(clean_embedded_display(saved, only))
+
+
 class R2RollingTests(unittest.TestCase):
     def test_composed_r2_recycles_authenticated_sessions_without_voice(self):
         from types import SimpleNamespace

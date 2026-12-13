@@ -1218,6 +1218,89 @@ def aggregate_segments(root, saved, worker):
                              tuple(sorted(voice_runs)), len(saved.cleared))
 
 
+# Conservative presentation-only SDH projection. Keep source and LEAN120
+# checkpoints byte-identical; do not infer SDH from parentheses alone.
+_SDH_EN = re.compile(
+    r"\b(?:engine|motor|vehicle|car|truck|door|phone|bell|alarm|gunfire|gunshots?|"
+    r"explosion|footsteps?|thunder|wind|rain|siren|music|sound|noise|"
+    r"laugh(?:s|ing|ter)?|chuckl(?:es|ing)|sigh(?:s|ing)?|gasp(?:s|ing)?|"
+    r"grunt(?:s|ing)?|groan(?:s|ing)?|cough(?:s|ing)?|pant(?:s|ing)?|"
+    r"breath(?:ing|es)|sniff(?:s|ing)?|sob(?:s|bing)?|"
+    r"applause|cheering|clapping|screaming|whispering|inaudible)\b", re.I)
+_SDH_VI = re.compile(
+    r"(?:^|\s)(?:tiếng|âm thanh|nhạc|động cơ|rồ ga|thở dốc|thở dài|"
+    r"cười|ho|khóc|rên|hét|vỗ tay|chuông|còi|không nghe rõ)(?:\s|$)", re.I)
+_ANNOTATION = re.compile(r"\[([^\[\]\n]+)\]|\(([^()\n]+)\)")
+_STYLE = re.compile(r"</?(?:i|b|u)\s*>", re.I)
+
+
+def _sdh_projection_text(source, translated):
+    """Suppress only source-supported non-dialogue; keep ambiguous speech.
+    Music lyrics, names, parenthetical dialogue and all other text survive.
+    """
+    source = _STYLE.sub("", source)
+    notes = [m for m in _ANNOTATION.finditer(source)
+             if _SDH_EN.search(m.group(1) or m.group(2))]
+    if not notes:
+        return translated
+    def en_note(m):
+        return "" if _SDH_EN.search(m.group(1) or m.group(2)) else m.group()
+    if not _ANNOTATION.sub(en_note, source).strip():
+        return None
+    # Mixed cue: remove only corresponding recognizable VI sound annotations.
+    # If the model changed bracket structure, leave ambiguous dialogue intact.
+    def vi_note(m):
+        return "" if _SDH_VI.search(m.group(1) or m.group(2)) else m.group()
+    clean = _ANNOTATION.sub(vi_note, translated)
+    clean = "\n".join(line.strip() for line in clean.splitlines() if line.strip())
+    return clean or translated
+
+
+def clean_embedded_display(saved, aggregate):
+    """Project already verified EN/VI pairs for P4 and narration only.
+    Raw aggregate coverage and every persisted translation remain unchanged.
+    """
+    from cue_pipeline import Cue, parse_cues, render
+    if aggregate is None or saved.index.source_language != "en":
+        return aggregate
+    found = _validate_capture(saved, saved.index.source_fingerprint,
+                              saved.index.file_size)
+    raw = parse_cues(aggregate.payload, "srt")
+    if len(raw) != len(aggregate.ordinals):
+        raise SmartSeekUnavailable("SMART_SEEK_SEGMENT_VI_INVALID")
+    visible = {}
+    for ordinal, cue in zip(aggregate.ordinals, raw):
+        start, end, source = found[ordinal]
+        if (start, end) != (cue.start_ms, cue.end_ms):
+            raise SmartSeekUnavailable("SMART_SEEK_SEGMENT_VI_INVALID")
+        text = _sdh_projection_text(source, cue.text)
+        if text is not None:
+            visible[ordinal] = replace(cue, text=text)
+    if not visible:
+        return None
+    ordinals = tuple(sorted(visible))
+    runs = []
+    for run in aggregate.voice_runs:
+        current = []
+        for ordinal in run:
+            if ordinal not in visible:
+                if current:
+                    runs.append(tuple(current))
+                    current = []
+            else:
+                current.append(ordinal)
+        if current:
+            runs.append(tuple(current))
+    payload = render(tuple(Cue(i, visible[o].start_ms, visible[o].end_ms,
+                               visible[o].text)
+                           for i, o in enumerate(ordinals, 1)), "srt")
+    parse_cues(payload, "srt")
+    return replace(aggregate, ordinals=ordinals, payload=payload,
+                   sha256=hashlib.sha256(payload).hexdigest(),
+                   voice_runs=tuple(runs),
+                   cleared_count=aggregate.cleared_count+len(raw)-len(visible))
+
+
 def translate_segments(root, saved, worker, *, on_aggregate=None, fast_start=False,
                        early_ordinals=(), buffered=False, on_capture_next=None,
                        capture_done=None):
