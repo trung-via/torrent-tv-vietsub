@@ -307,7 +307,7 @@ class AutomaticVietsubFlow:
         from owner_embedded_smart_seek import (
             SmartSeekUnavailable, translate_segments, is_range_transient,
             adaptive_membership, aggregate_segments, read_segments, next_segment_limit,
-            SECOND_BUFFER_CUES, THIRD_BUFFER_CUES,
+            pending_dialogue_ordinals, SECOND_BUFFER_CUES, THIRD_BUFFER_CUES,
         )
         from automatic_lean120_worker import Lean120PreflightUnavailable
         catalog = DualSubtitleCatalog(self.cache_root, native=True)
@@ -329,7 +329,7 @@ class AutomaticVietsubFlow:
             used = {o for seg in plans for o in seg.ordinals}
             target = next_segment_limit(plans, fast_start=explicit,
                                        buffered=text_buffer(snapshot))
-            return target, len(snapshot.cues)-len(used), plans
+            return target, len(pending_dialogue_ordinals(snapshot, used)), plans
 
         previous = (aggregate_segments(self.cache_root, saved, self.worker)
                     if saved is not None else None)
@@ -461,7 +461,13 @@ class AutomaticVietsubFlow:
                 reason = saved.range_reason or saved.state
                 self.emit("AUTO_EMBEDDED_CAPTURE_OVERLAP=YES")
         count = len(aggregate.ordinals) if aggregate is not None else 0
-        state = ("INDEX_TRANSLATED" if aggregate is not None and aggregate.index_complete
+        # A fully captured sound-only source requires no translation and no
+        # fake SRT. Existing plans still retain their original job custody.
+        all_sdh = (aggregate is None and saved.index_complete and
+                   not read_segments(self.cache_root, saved, self.worker) and
+                   not pending_dialogue_ordinals(saved, set()))
+        state = ("INDEX_TRANSLATED" if all_sdh or
+                 (aggregate is not None and aggregate.index_complete)
                  else "PARTIAL" if count else "WAIT_CACHE")
         return AutoResult("REVIEW_REQUIRED", cue_count=len(saved.cues),
                           translated_cues=count, embedded_state=state, embedded_reason=reason,
