@@ -161,18 +161,63 @@ function PendingClaims {
    if(Test-Path -LiteralPath $path){Get-Item -LiteralPath $path -Force}
  }
 }
+function ReadIdlePlan {
+ AssertIdle
+ $snap=Get-Content -LiteralPath (Join-Path $env:ProgramData 'TorrentTVVietsub\OwnerBridge\Diagnostics\owner-snapshot.json') -Raw|ConvertFrom-Json
+ $age=[DateTimeOffset]::UtcNow.ToUnixTimeSeconds()-[long]$snap.snapshot_utc_epoch
+ if($snap.schema -cne 'TTV-HOSTOPS-OWNER-SNAPSHOT-V4' -or $snap.status -cne 'READY_FRESH' -or $age -lt 0 -or $age -gt 30 -or $snap.p2.inflight_count -ne 0){throw 'ACTIVE_WORK'}
+ if($snap.p3_state -cnotin @('STALE','MISSING','FRESH_INACTIVE','FRESH_OFF','FRESH_OTHER')){throw 'TV_ACTIVE_REQUEST'}
+ if(@(Get-ChildItem -LiteralPath $p2 -File -Recurse -Filter 'active.lock').Count -ne 0){throw 'ACTIVE_TRANSLATION_LOCK'}
+ $now=[DateTimeOffset]::UtcNow.ToUnixTimeSeconds()
+ $plan=@{}
+ $prior=@{}
+ foreach($ev in @(Get-ChildItem -LiteralPath $inbox -File -Filter 'event-*.json')){
+   if($ev.Name -cnotmatch '^event-[a-f0-9]{32}\.json$'){throw 'EVENT_INVALID'}
+   $id=$ev.BaseName.Substring(6)
+   $claim=Join-Path $inbox ('claim-'+$id)
+   $retry=Join-Path $inbox ('preprovider-retry-'+$id+'.json')
+   $plan[$ev.Name]=ClaimFingerprint $ev
+   if(Test-Path -LiteralPath $claim){
+     $item=Get-Item -LiteralPath $claim -Force
+     if($item.LastWriteTimeUtc -ge $born.AddSeconds(-2) -or $item.CreationTimeUtc -ge $born.AddSeconds(-2)){throw 'CURRENT_EVENT_CLAIM'}
+     $prior[$item.Name]=ClaimFingerprint $item
+     $plan[$item.Name]=$prior[$item.Name]
+   }else{
+     if(!(Test-Path -LiteralPath $retry -PathType Leaf)){throw 'PENDING_WITHOUT_RETRY'}
+     $item=Get-Item -LiteralPath $retry -Force
+     $plan[$item.Name]=ClaimFingerprint $item
+     $v=Get-Content -LiteralPath $retry -Raw|ConvertFrom-Json
+     if($v.schema -cnotin @('TTV-OWNER-PREPROVIDER-RETRY-V1','TTV-OWNER-EMBEDDED-RESUME-V1') -or $v.attempts -lt 1 -or $v.attempts -gt 3 -or [long]$v.not_before_epoch -lt ($now+15)){throw 'RETRY_WINDOW_TOO_SHORT'}
+   }
+ }
+ return @{files=$plan;prior=$prior}
+}
+function EqualPlan($a,$b){
+ if($a.Count -ne $b.Count){return $false}
+ foreach($name in $a.Keys){if(!$b.ContainsKey($name) -or $a[$name] -cne $b[$name]){return $false}}
+ return $true
+}
+function WaitIdlePlan {
+ $last='UNKNOWN'
+ for($i=0;$i -lt 120;$i++){
+   try{
+     $a=ReadIdlePlan
+     Start-Sleep -Milliseconds 300
+     $b=ReadIdlePlan
+     if(!(EqualPlan $a.files $b.files)){throw 'EVENT_PLAN_CHANGED'}
+     return $b
+   }catch{
+     $last=$_.Exception.Message
+     Start-Sleep -Milliseconds 500
+   }
+ }
+ if($last -cmatch '^[A-Z_]{3,64}$'){throw $last}
+ throw 'QUIESCENCE_WINDOW_UNAVAILABLE'
+}
 function AssertClaimSet {
  foreach($item in @(PendingClaims)){
    if(-not $oldClaims.ContainsKey($item.Name) -or (ClaimFingerprint $item) -cne $oldClaims[$item.Name]){throw 'CURRENT_OR_CHANGED_EVENT_CLAIM'}
  }
-}
-function NoActiveWork {
- AssertIdle
- $snap=Get-Content -LiteralPath (Join-Path $env:ProgramData 'TorrentTVVietsub\OwnerBridge\Diagnostics\owner-snapshot.json') -Raw|ConvertFrom-Json
- $age=[DateTimeOffset]::UtcNow.ToUnixTimeSeconds()-[long]$snap.snapshot_utc_epoch
- if($snap.schema -cne 'TTV-HOSTOPS-OWNER-SNAPSHOT-V4' -or $snap.status -cne 'READY_FRESH' -or $age -lt 0 -or $age -gt 30 -or $snap.p2.inflight_count -ne 0 -or $snap.p2.pending_events -ne $snap.p2.deferred_events){throw 'ACTIVE_WORK'}
- AssertClaimSet
- if(@(Get-ChildItem -LiteralPath $p2 -File -Recurse -Filter 'active.lock').Count -ne 0){throw 'ACTIVE_TRANSLATION_LOCK'}
 }
 $phase='STAGE';$status='NOT_RUN';$disabled=$false;$startIssued=$false;$changed=@();$installed=0
 try{
@@ -194,14 +239,12 @@ try{
  $who=Invoke-CimMethod -InputObject $live -MethodName GetOwnerSid
  if($who.ReturnValue -ne 0 -or $who.Sid -cne $sid){throw 'OWNER_PID_UNVERIFIED'}
  $born=([DateTime]$live.CreationDate).ToUniversalTime()
- foreach($item in @(PendingClaims)){
-   if($item.LastWriteTimeUtc -ge $born.AddSeconds(-2) -or $item.CreationTimeUtc -ge $born.AddSeconds(-2)){throw 'CURRENT_EVENT_CLAIM'}
-   $oldClaims[$item.Name]=ClaimFingerprint $item
- }
- NoActiveWork
+ $idle=WaitIdlePlan
+ $oldClaims=$idle.prior
  Disable-ScheduledTask -TaskName $taskName -TaskPath '\'|Out-Null
  $disabled=$true
- NoActiveWork
+ $confirm=ReadIdlePlan
+ if(!(EqualPlan $idle.files $confirm.files)){throw 'EVENT_PLAN_CHANGED'}
  Stop-ScheduledTask -TaskName $taskName -TaskPath '\' -ErrorAction SilentlyContinue
  StopVerifiedWorkers
  AssertIdle

@@ -1,9 +1,9 @@
 {
   "schema": "TTV-LAPTOP-HOSTOPS-OPERATION-V1",
-  "operation": "owner-mutiny-reset-readonly",
-  "category": "diagnostics",
+  "operation": "owner-pr316-install",
+  "category": "owner-maintenance",
   "risk": "ROUTINE",
-  "script_path": "hostops/laptop-ops/operations/owner-mutiny-reset-readonly.ps1",
-  "script_sha256": "b190fe1ff4799efd9efd95b994162f47fdc3b852afc91fc97cba27d662a54098",
+  "script_path": "hostops/laptop-ops/operations/owner-pr316-install.ps1",
+  "script_sha256": "86cda30912dad374b5f116c973529b91fd4dcd4b6bc7627ff65c50f03fa000e0",
   "arguments": []
 }
