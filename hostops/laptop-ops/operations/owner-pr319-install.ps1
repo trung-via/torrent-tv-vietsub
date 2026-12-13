@@ -138,7 +138,7 @@ $stage=Join-Path $owner ('staged-releases\pr319-'+$q.nonce)
 $files=@(
  @{rel='poc/p2-sub-discovery/owner_embedded_smart_seek.py';old='6bbe35f826b66b21d0d2eb28313035765a82ade4';new='3063339515569f7b0fa52ff9700ddb18a2208683'},
  @{rel='poc/p2-sub-discovery/owner_r2_progressive_registry.py';old='eb01d3dea3f4d28715ed871596c9c539ed81f592';new='a6bd3f09344d9a1d200064ae8b6d26e0c1a11020'},
- @{rel='poc/p2-sub-discovery/automatic_vietsub_flow.py';old='e7bc2a186a0a6bc764a0b5c23fbbdd809da68d';new='f5b719044274ba272253b5a59bbdec2d50b4ca19'}
+ @{rel='poc/p2-sub-discovery/automatic_vietsub_flow.py';old='e7bc2a186a0a6bc764a0b0d5c23fbbdd809da68d';new='f5b719044274ba272253b5a59bbdec2d50b4ca19'}
 )
 $verify='import sys,pathlib,hashlib; b=pathlib.Path(sys.argv[1]).read_bytes().replace(b"\r\n",b"\n"); h=hashlib.sha1(b"blob "+str(len(b)).encode()+b"\0"+b).hexdigest(); compile(b,"candidate","exec"); print(h)'
 function Blob([string]$path){
