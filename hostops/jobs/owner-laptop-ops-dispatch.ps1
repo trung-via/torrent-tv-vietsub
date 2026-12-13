@@ -678,6 +678,13 @@ for ($i=0; $i -lt $waitSeconds; $i++) {
         if($v.schema -cne 'TTV-NATIVE-RETRY-V1' -or $v.nonce -cne $nonce -or $v.source_commit -cne $commit -or $v.status -cnotmatch '^[A-Z_]{3,80}$'){throw 'NATIVE_RETRY_RECEIPT_UNBOUND'}
         Write-Output ('NATIVE_RETRY_STATUS='+$v.status)
     }
+    if ($receipt.operation -ceq 'owner-mutiny-reset-readonly') {
+        if($receipt.result -cne 'SUCCESS'){throw 'MUTINY_READ_FAILED'}
+        $v=Get-Content -LiteralPath (Join-Path $outbox ('mutiny-reset-'+$nonce+'.json')) -Raw|ConvertFrom-Json
+        if($v.schema -cne 'TTV-MUTINY-RESET-READ-V1' -or $v.nonce -cne $nonce -or $v.source_commit -cne $commit -or @($v.lines).Count -gt 60){throw 'MUTINY_READ_UNBOUND'}
+        foreach($line in $v.lines){if($line -cnotmatch '^MUTINY_[A-Z_0-9]+=[A-Za-z0-9_,=]+$'){throw 'MUTINY_READ_INVALID'};Write-Output $line}
+        return
+    }
     if ($receipt.operation -ceq 'owner-pr315-install') {
         if($receipt.result -cne 'SUCCESS'){throw 'PR315_OWNER_OPERATION_FAILED_NO_TV_INSTALL'}
         $v=Get-Content -LiteralPath (Join-Path $outbox ('pr315-install-'+$nonce+'.json')) -Raw|ConvertFrom-Json
