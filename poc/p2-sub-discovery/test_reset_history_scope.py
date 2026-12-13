@@ -56,6 +56,52 @@ class ResetHistoryScopeTests(unittest.TestCase):
             poll_private_events(owner_root=inbox_root, processor=processor)
             self.assertEqual(calls, ["B.mkv"])
 
+    def test_prior_claim_is_archived_only_after_idle_proof(self):
+        import owner_session_bridge as bridge
+        from unittest.mock import patch
+        from types import SimpleNamespace
+        import time
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            owner, cache = root / "owner", root / "cache"
+            cache.mkdir()
+            fa, fb = _fingerprint("server", "a"*40, 1), _fingerprint("server", "b"*40, 1)
+            a = bridge.enqueue_selected_media("A.mkv", owner_root=owner, source_fingerprint=fa)
+            b = bridge.enqueue_selected_media("B.mkv", owner_root=owner, source_fingerprint=fb)
+            inbox = owner / "inbox"
+            claim = inbox / ("claim-" + a)
+            claim.write_bytes(b"CLAIMED_DO_NOT_AUTO_REPLAY\n")
+            retry = bridge._retry_file(inbox, a)
+            bridge._write_retry_record(retry, 1, 1, schema=bridge._EMBEDDED_RETRY_SCHEMA)
+            original = retry.read_bytes()
+            def reset():
+                return bridge.reset_idle_history(owner_root=owner, cache_root=cache,
+                    fingerprint=fa, verify_current=lambda: None, invalidate=lambda: None)
+            with patch.object(bridge, "_RESET_OWNER_EPOCH", time.time()+10), \
+                 patch.object(bridge, "reset_external_idle", return_value=False) as idle:
+                with self.assertRaisesRegex(ValueError, "EXTERNAL_EFFECT"):
+                    reset()
+                self.assertIsNone(history_scope(cache, fa))
+                idle.return_value = True
+                bridge._ACTIVE_EVENT_CLAIMS.add(claim)
+                try:
+                    with self.assertRaisesRegex(ValueError, "ACTIVE_CLAIM"):
+                        reset()
+                finally:
+                    bridge._ACTIVE_EVENT_CLAIMS.discard(claim)
+                reset()
+            self.assertFalse(claim.exists())
+            self.assertEqual(claim.with_name(claim.name+".reset").read_bytes(),
+                             b"CLAIMED_DO_NOT_AUTO_REPLAY\n")
+            self.assertEqual(retry.with_name(retry.name+".reset").read_bytes(), original)
+            self.assertTrue((inbox / ("event-"+a+".reset")).exists())
+            self.assertTrue((inbox / ("event-"+b+".json")).exists())
+            self.assertIsNone(history_scope(cache, fb))
+            calls = []
+            bridge.poll_private_events(owner_root=owner, processor=SimpleNamespace(
+                selected_media=lambda name, **kw: calls.append(name) or SimpleNamespace(status="VI_READY")))
+            self.assertEqual(calls, ["B.mkv"])
+
     def test_signed_reset_is_not_viewer_request_and_replay_is_rejected(self):
         from p3_signed_playback_signal import SignedPlaybackVerifier, sign_synthetic_event
         from p3_signed_signal_to_owner import SignedP3ToOwner

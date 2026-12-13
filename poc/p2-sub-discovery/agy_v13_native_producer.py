@@ -716,6 +716,38 @@ def _completed_download_failure_idle(profile, run):
         return False
 
 
+def _explicit_reset_browser_idle(profile, run):
+    """Explicit new generation, not automatic retry of an unknown request.
+    A terminal receipt plus process and download observations prove idle;
+    completed artifacts and unknown-result receipts stay in the old namespace.
+    """
+    from owner_session_bridge import reset_external_idle
+    try:
+        terminal = _json(run / "terminal.json", 4096)
+        if (terminal.get("status") != "RESULT_UNKNOWN_REVIEW_REQUIRED"
+                or "ACCESS_BLOCKED" in str(terminal.get("reason", ""))):
+            return False
+        wall = _json(run / "provider.started.json", 4096).get("started")
+        if type(wall) not in (int, float) or not 0 < wall <= time.time():
+            return False
+        if not reset_external_idle():
+            return False
+        history = profile / "Default/History"
+        if not history.is_file() or history.is_symlink():
+            return False
+        cutoff = int((wall + 11644473600) * 1000000)
+        with closing(sqlite3.connect(history.resolve().as_uri() + "?mode=ro", uri=True, timeout=3)) as con:
+            if any(state not in (1, 2, 3) for (state,) in con.execute(
+                    "select state from downloads where start_time>=?", (cutoff,))):
+                return False
+        dest = _download_destination(profile)
+        if not dest.is_dir() or any(p.suffix.lower() == ".crdownload" for p in dest.iterdir()):
+            return False
+        return reset_external_idle()
+    except (OSError, ValueError, TypeError, AttributeError, sqlite3.Error, AgyEnglishUnavailable):
+        return False
+
+
 class NativeBrowserProducer:
     """Existing Owner callback. Durable unknown-effect marker blocks replay.
 
@@ -755,7 +787,8 @@ class NativeBrowserProducer:
                     or pending.stat().st_size > 256
                     or pending.read_text("utf-8").strip() != job.name):
                 return False
-            if not _completed_download_failure_idle(self.profile, job):
+            if not (_completed_download_failure_idle(self.profile, job)
+                    or _explicit_reset_browser_idle(self.profile, job)):
                 return False
             # Retain the old job and all audit bytes. A reset switches its
             # namespace; if that fails, old acquisition still fails closed.
