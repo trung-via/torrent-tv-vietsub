@@ -1221,12 +1221,23 @@ def aggregate_segments(root, saved, worker):
 # Conservative presentation-only SDH projection. Keep source and LEAN120
 # checkpoints byte-identical; do not infer SDH from parentheses alone.
 _SDH_EN = re.compile(
-    r"\b(?:engine|motor|vehicle|car|truck|door|phone|bell|alarm|gunfire|gunshots?|"
-    r"explosion|footsteps?|thunder|wind|rain|siren|music|sound|noise|"
-    r"laugh(?:s|ing|ter)?|chuckl(?:es|ing)|sigh(?:s|ing)?|gasp(?:s|ing)?|"
+    r"(?:(?:distant |loud |soft |faint |dramatic |tense |ominous |"
+    r"upbeat |gentle |background |suspenseful |indistinct )*"
+    r"(?:music(?: plays| continues| stops| fades(?: out| in)?)?|"
+    r"gunfire|gunshots?|explosions?|footsteps?|thunder|applause|"
+    r"cheering|clapping|screaming|whispering|inaudible|"
+    r"(?:engine|motor|vehicle|car|truck)s? (?:revving|revs|roaring|roars|"
+    r"starts?|stops?|rumbling|rumbles|idling|humming)|"
+    r"(?:door|phone|bell|alarm|siren)s? (?:closes?|closing|opens?|opening|"
+    r"slams?|slamming|rings?|ringing|sounds?|blaring|beeps?|beeping)|"
+    r"(?:laugh(?:s|ing|ter)?|chuckl(?:es|ing)|sigh(?:s|ing)?|gasp(?:s|ing)?|"
     r"grunt(?:s|ing)?|groan(?:s|ing)?|cough(?:s|ing)?|pant(?:s|ing)?|"
-    r"breath(?:ing|es)|sniff(?:s|ing)?|sob(?:s|bing)?|"
-    r"applause|cheering|clapping|screaming|whispering|inaudible)\b", re.I)
+    r"breath(?:ing|es)|sniff(?:s|ing)?|sob(?:s|bing)?)))", re.I)
+
+
+def _sound_note(match):
+    return _SDH_EN.fullmatch((match.group(1) or match.group(2)).strip().rstrip(".!")) is not None
+
 _SDH_VI = re.compile(
     r"(?:^|\s)(?:tiếng|âm thanh|nhạc|động cơ|rồ ga|thở dốc|thở dài|"
     r"cười|ho|khóc|rên|hét|vỗ tay|chuông|còi|không nghe rõ)(?:\s|$)", re.I)
@@ -1239,19 +1250,22 @@ def _sdh_projection_text(source, translated):
     Music lyrics, names, parenthetical dialogue and all other text survive.
     """
     source = _STYLE.sub("", source)
-    notes = [m for m in _ANNOTATION.finditer(source)
-             if _SDH_EN.search(m.group(1) or m.group(2))]
+    annotations = list(_ANNOTATION.finditer(source))
+    notes = [m for m in annotations if _sound_note(m)]
     if not notes:
         return translated
     def en_note(m):
-        return "" if _SDH_EN.search(m.group(1) or m.group(2)) else m.group()
+        return "" if _sound_note(m) else m.group()
     if not _ANNOTATION.sub(en_note, source).strip():
         return None
     # Mixed cue: remove only corresponding recognizable VI sound annotations.
     # If the model changed bracket structure, leave ambiguous dialogue intact.
-    def vi_note(m):
-        return "" if _SDH_VI.search(m.group(1) or m.group(2)) else m.group()
-    clean = _ANNOTATION.sub(vi_note, translated)
+    targets = list(_ANNOTATION.finditer(translated))
+    if len(targets) != len(annotations):
+        return translated
+    remove = {t.start() for a, t in zip(annotations, targets)
+              if _sound_note(a) and _SDH_VI.search(t.group(1) or t.group(2))}
+    clean = _ANNOTATION.sub(lambda m: "" if m.start() in remove else m.group(), translated)
     clean = "\n".join(line.strip() for line in clean.splitlines() if line.strip())
     return clean or translated
 
