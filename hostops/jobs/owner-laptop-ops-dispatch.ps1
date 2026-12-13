@@ -678,6 +678,13 @@ for ($i=0; $i -lt $waitSeconds; $i++) {
         if($v.schema -cne 'TTV-NATIVE-RETRY-V1' -or $v.nonce -cne $nonce -or $v.source_commit -cne $commit -or $v.status -cnotmatch '^[A-Z_]{3,80}$'){throw 'NATIVE_RETRY_RECEIPT_UNBOUND'}
         Write-Output ('NATIVE_RETRY_STATUS='+$v.status)
     }
+    if ($receipt.operation -ceq 'owner-mutiny-source-readonly') {
+        if($receipt.result -cne 'SUCCESS'){throw 'MUTINY_SOURCE_READ_FAILED'}
+        $v=Get-Content -LiteralPath (Join-Path $outbox ('mutiny-source-'+$nonce+'.json')) -Raw|ConvertFrom-Json
+        if($v.schema -cne 'TTV-MUTINY-SOURCE-READ-V1' -or $v.nonce -cne $nonce -or $v.source_commit -cne $commit -or @($v.lines).Count -gt 80){throw 'MUTINY_SOURCE_READ_UNBOUND'}
+        foreach($line in $v.lines){if($line -cnotmatch '^MUTINY_[A-Z_0-9]+=[A-Za-z0-9_,=.-]+$'){throw 'MUTINY_SOURCE_READ_INVALID'};Write-Output $line}
+        return
+    }
     if ($receipt.operation -ceq 'owner-pr316-install') {
         if($receipt.result -cne 'SUCCESS'){throw 'PR316_OWNER_OPERATION_FAILED'}
         $v=Get-Content -LiteralPath (Join-Path $outbox ('pr316-install-'+$nonce+'.json')) -Raw|ConvertFrom-Json
