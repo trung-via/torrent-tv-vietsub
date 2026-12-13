@@ -7,7 +7,7 @@ $p2=Join-Path $base 'P2\auto-lean120-state'
 $sp=Join-Path $env:ProgramData 'TorrentTVVietsub\LaptopHostOps'
 $q=Get-Content -LiteralPath (Join-Path $sp 'Requests\request.json') -Raw|ConvertFrom-Json
 $code=@'
-import sys,pathlib,json,re,hashlib,os,time,importlib.util
+import sys,pathlib,json,re,hashlib,os,time,importlib.util,subprocess,xml.etree.ElementTree as ET
 from dataclasses import replace
 root,cache,state=map(pathlib.Path,sys.argv[1:])
 sys.path[:0]=[str(root/"app"/"poc"/p) for p in ("p2-sub-discovery","p2-aisub","p3-vietsub-trigger")]
@@ -98,6 +98,56 @@ def main():
     # No synthesis: only structural check of cleaned ordinal runs.
     emit("VOICE_RUNS_EXCLUDE_REMOVED",not any(o in removed for run in clean.voice_runs for o in run))
     emit("NO_PROVIDER_CALL",True)
+    source_doc={"fingerprint":saved.index.source_fingerprint,"size":saved.index.file_size,"track":saved.index.track,"index":saved.index.sha256}
+    def source_id(schema):
+        return hashlib.sha256(json.dumps(dict(source_doc,schema=schema),sort_keys=True,separators=(",",":")).encode("ascii")).hexdigest()
+    old_id=source_id("TTV-P4-EMBEDDED-INDEX-V1")
+    new_id=source_id("TTV-P4-EMBEDDED-INDEX-SDH-CLEAN-V1")
+    for key in ("activate_ok","activate_rejected","revision_ready","revision_empty","revision_hold","last_delivery","status"):
+        value=snap.get("p4",{}).get(key,"UNKNOWN")
+        if re.fullmatch("[A-Z0-9_]+",str(value)): emit("P4_"+key.upper(),value)
+    found={o:text for o,_,_,text in saved.cues}
+    emit("REMAINING_BRACKET_CUES",sum(bool(re.search(r"\[[^\]\n]+\]|\([^)\n]+\)",c.text)) for c in display.values()))
+    emit("REMAINING_BRACKET_ONLY_SOURCE",sum(bool(re.fullmatch(r"\s*(?:\[[^\]\n]+\]|\([^)\n]+\))\s*",found[o])) for o in display))
+    adb=pathlib.Path(r"C:\TOOL\Android-SDK\platform-tools\adb.exe")
+    def call(*args):
+        p=subprocess.run([str(adb),*args],capture_output=True,timeout=8)
+        if p.returncode: raise ValueError("ADB_READ_FAILED")
+        return p.stdout
+    try:
+        rows=re.findall(rb"(?m)^(\S+)\s+device(?:\s|$)",call("devices"))
+        if len(rows)!=1: raise ValueError("TV_DEVICE_UNBOUND")
+        serial=rows[0].decode("ascii")
+        def tv(*args): return call("-s",serial,*args)
+        if tv("shell","getprop","ro.product.model").strip()!=b"MiTV-ASTR0": raise ValueError("TV_IDENTITY")
+        pkg="com.spacesarmat.omp.test"
+        pid=tv("shell","pidof",pkg).strip().decode("ascii")
+        if not re.fullmatch(r"\d+",pid): raise ValueError("TV_APP_NOT_RUNNING")
+        emit("TV_DEVICE_MATCH",True)
+        log=tv("logcat","-d","-v","epoch","-t","4000","--pid="+pid,"-s","TorrentTV-Vietsub:I").decode("utf-8","replace")
+        events=[]
+        for line in log.splitlines():
+            m=re.search(r"\b(P4_TV_SESSION_ACCEPTED|P4_TV_OFFER_RECEIVED_UNVERIFIED|P4_TV_OVERLAY_INSTALLED|P4_TV_SAVED_OVERLAY_RESTORED|P4_TV_ACTIVATE_NOT_READY)\s*$",line)
+            if m: events.append(m[1])
+        for code in ("SESSION_ACCEPTED","OFFER_RECEIVED_UNVERIFIED","OVERLAY_INSTALLED","SAVED_OVERLAY_RESTORED","ACTIVATE_NOT_READY"):
+            emit("TV_"+code,events.count("P4_TV_"+code))
+        emit("TV_LAST_EVENT",events[-1] if events else "NONE")
+        try:
+            data=tv("exec-out","run-as",pkg,"cat","shared_prefs/p1-production-subtitles.xml")
+            if len(data)>262144: raise ValueError("PREFS_OVERSIZE")
+            prefs={x.get("name"):x.text for x in ET.fromstring(data)}
+            keys=[k[9:] for k,v in prefs.items() if k and k.startswith("embedded.") and v in (old_id,new_id)]
+            emit("TV_EXACT_MUTINY_SAVED_MATCHES",len(keys))
+            for key in keys:
+                src=prefs.get("embedded."+key)
+                digest=prefs.get("sha."+key,"")
+                emit("TV_SAVED_SOURCE","OLD_RAW" if src==old_id else "SDH_CLEAN")
+                emit("TV_SAVED_PAYLOAD","RAW_FULL" if digest==raw.sha256 else "CLEAN_FULL" if digest==clean.sha256 else "OTHER_REVISION")
+                emit("TV_SAVED_CHOICE",prefs.get("selection."+key,"UNKNOWN") if prefs.get("selection."+key) in ("ON","OFF","OTHER") else "UNKNOWN")
+        except Exception: emit("TV_SAVED_PREFS","READ_UNAVAILABLE")
+    except Exception as exc:
+        emit("TV_READ","UNAVAILABLE_"+type(exc).__name__)
+
 try: main()
 except Exception as e: emit("AUDIT_ERROR",type(e).__name__+"_"+(str(e) if re.fullmatch("[A-Z_0-9]{1,90}",str(e)) else "UNCLASSIFIED"))
 '@

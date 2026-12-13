@@ -688,7 +688,7 @@ for ($i=0; $i -lt $waitSeconds; $i++) {
     if ($receipt.operation -ceq 'owner-sdh-clean-readonly') {
         if($receipt.result -cne 'SUCCESS'){throw 'SDH_READ_FAILED'}
         $v=Get-Content -LiteralPath (Join-Path $outbox ('sdh-clean-'+$nonce+'.json')) -Raw|ConvertFrom-Json
-        if($v.schema -cne 'TTV-SDH-CLEAN-READ-V1' -or $v.nonce -cne $nonce -or $v.source_commit -cne $commit -or @($v.lines).Count -gt 40){throw 'SDH_READ_UNBOUND'}
+        if($v.schema -cne 'TTV-SDH-CLEAN-READ-V1' -or $v.nonce -cne $nonce -or $v.source_commit -cne $commit -or @($v.lines).Count -gt 80){throw 'SDH_READ_UNBOUND'}
         foreach($line in $v.lines){if($line -cnotmatch '^SDH_[A-Z_0-9]+=[A-Za-z0-9_]+$'){throw 'SDH_READ_INVALID'};Write-Output $line}
         if(@($v.lines|Where-Object{$_ -clike 'SDH_AUDIT_ERROR=*'}).Count -gt 0){throw 'SDH_READ_INCOMPLETE'}
         return
