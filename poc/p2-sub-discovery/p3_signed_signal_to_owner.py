@@ -34,6 +34,7 @@ class SignedP3ToOwner:
         self._read = read_verified_current_selection
         self._active_selection: tuple[str, str, int] | None = None
         self._brain_inbox_root: Path | None = None
+        self._reset = None
         self._bridge = TrustedPlaybackToOwner(
             owner_root=owner_root,
             read_verified_current_playback=self._read,
@@ -51,6 +52,11 @@ class SignedP3ToOwner:
             raise ValueError("P3_BRAIN_INBOX_BIND_INVALID")
         self._brain_inbox_root = cache_root
 
+    def bind_reset(self, callback: Callable) -> None:
+        if self._reset is not None or not callable(callback):
+            raise ValueError("P3_RESET_BIND_INVALID")
+        self._reset = callback
+
     def on_wire(self, body: bytes, *, now_ms: int | None = None) -> TriggerDecision:
         """A single already scoped HTTPS request from paired TV.
 
@@ -63,6 +69,15 @@ class SignedP3ToOwner:
         except SignedPlaybackError:
             return TriggerDecision("HOLD", "SIGNED_TV_MESSAGE_INVALID")
         selection = (signal.tv_session_id, signal.torrent_hash, signal.file_index)
+        if signal.kind == "VIEWER_RESET_REQUESTED":
+            if self._reset is None:
+                return TriggerDecision("HOLD", "RESET_HISTORY_UNAVAILABLE")
+            try:
+                self._reset(signal)
+            except Exception:
+                return TriggerDecision("HOLD", "RESET_HISTORY_NOT_ACKNOWLEDGED")
+            self.on_session_closed()
+            return TriggerDecision("SKIP", "RESET_HISTORY_COMMITTED")
         if signal.kind == "PLAYBACK_CLOSED":
             # A delayed CLOSE for prior film A MUST NOT reset the active
             # B dedupe when A→B switching overlaps network delivery.

@@ -742,6 +742,34 @@ class NativeProducerTests(unittest.TestCase):
                         execute.assert_not_called()
                         self.assertTrue(pending.exists())
 
+    def test_reset_reconciles_only_exact_idle_browser_claim(self):
+        import agy_v13_native_producer as native
+        with TemporaryDirectory() as temp:
+            root = Path(temp)
+            job = _job(root, MEDIA)
+            job.mkdir(parents=True)
+            pending = job.parent / "browser.pending"
+            pending.write_text(job.name)
+            evidence = job / "terminal.json"
+            evidence.write_text("{}")
+            execute = mock.Mock()
+            with mock.patch.object(native, "run_windows", execute), \
+                 mock.patch.object(native, "_completed_download_failure_idle", return_value=False) as idle:
+                producer = NativeBrowserProducer(profile=root, probe=execute, execute=execute)
+                self.assertFalse(producer.reconcile_reset_pending(job))
+                self.assertEqual(pending.read_text(), job.name)
+                idle.return_value = True
+                with producer._browser_lock:
+                    self.assertFalse(producer.reconcile_reset_pending(job))
+                pending.write_text("f"*64)
+                self.assertFalse(producer.reconcile_reset_pending(job))
+                self.assertEqual(pending.read_text(), "f"*64)
+                pending.write_text(job.name)
+                self.assertTrue(producer.reconcile_reset_pending(job))
+                self.assertFalse(pending.exists())
+                self.assertTrue(evidence.is_file())
+                execute.assert_not_called()
+
     def test_completed_download_failure_offline_ignores_unrelated_downloads(self):
         import agy_v13_native_producer as native
         import time

@@ -140,7 +140,8 @@ class AutomaticVietsubFlow:
             if (not isinstance(source_fingerprint, str)
                     or re.fullmatch(r"[0-9a-f]{64}", source_fingerprint) is None):
                 raise ValueError("AUTO_VIETSUB_SOURCE_FINGERPRINT_INVALID")
-            digest = source_fingerprint
+            from owner_selected_file_resolver import history_key
+            digest = history_key(self.cache_root, source_fingerprint)
         else:
             digest = hashlib.sha256(video_name.casefold().encode("utf-8")).hexdigest()
         return self.cache_root / (".auto-source-" + digest + ".json")
@@ -214,15 +215,20 @@ class AutomaticVietsubFlow:
         asset = Asset(0, "en", "srt", raw, item["sha256"], item["cues"])
         # The final per-source SRT is persistent. Reopening A must neither
         # call AGY nor require the provider account to be available again.
-        translated = self._reuse_finished_translation(asset, file)
+        translated = self._reuse_finished_translation(asset, file, **self._history_kwargs(source_fingerprint))
         if translated is None:
-            translated = self.after_en_cached(asset, file)
+            translated = self.after_en_cached(asset, file, **self._history_kwargs(source_fingerprint))
         self.emit("AUTO_EN_CACHED_REUSED=YES")
         return AutoResult("VIETSUB_READY", cue_count=item["cues"],
                           translated_cues=translated.translated_cues)
 
+    def _history_kwargs(self, fingerprint: str | None) -> dict:
+        from owner_selected_file_resolver import history_scope
+        scope = history_scope(self.cache_root, fingerprint) if fingerprint is not None else None
+        return {"history_scope": scope} if scope is not None else {}
+
     def _reuse_finished_translation(self, asset: Asset,
-                                    file_path: Path) -> PipelineReceipt | None:
+                                    file_path: Path, *, history_scope: str | None = None) -> PipelineReceipt | None:
         """Verify vi-final.srt and last LEAN120 checkpoint without a model call."""
         from automatic_lean120_worker import AutomaticLean120Worker
         from cached_en_direct_handoff import prepare_local_translation_source
@@ -231,7 +237,7 @@ class AutomaticVietsubFlow:
         if not isinstance(self.worker, AutomaticLean120Worker):
             return None
         source = prepare_local_translation_source(
-            _receipt(file_path, asset), private_root=self.cache_root)
+            _receipt(file_path, asset, history_scope=history_scope), private_root=self.cache_root)
         job = self.worker.job_fingerprint(source)
         folder = self.worker.state_root / job
         final = folder / "vi-final.srt"
@@ -263,7 +269,7 @@ class AutomaticVietsubFlow:
         return PipelineReceipt(source.source_sha256, source.cue_count,
                                True, source.cue_count)
 
-    def after_en_cached(self, asset: Asset, file_path: Path) -> PipelineReceipt:
+    def after_en_cached(self, asset: Asset, file_path: Path, *, history_scope: str | None = None) -> PipelineReceipt:
         """Called immediately by D2 after a successful private cache write.
 
         If a different D2 download flow already saved EN, it hands over its
@@ -271,7 +277,7 @@ class AutomaticVietsubFlow:
         """
         if not self.permissions.auto_translate_en:
             raise ValueError("AUTO_VIETSUB_TRANSLATION_NOT_ENABLED")
-        receipt = _receipt(file_path, asset)
+        receipt = _receipt(file_path, asset, history_scope=history_scope)
         # Revalidate the local receipt BEFORE a model request. For already
         # cached EN, no OpenSubtitles request is necessary or permitted.
         # Explicit legacy/injected preflight is retained. Production P2
@@ -577,9 +583,9 @@ class AutomaticVietsubFlow:
         if ai is not None:
             data = ai.file.read_bytes()
             source = Asset(0, ai.language, "srt", data, ai.sha256, ai.cues)
-            translated = self._reuse_finished_translation(source, ai.file)
+            translated = self._reuse_finished_translation(source, ai.file, **self._history_kwargs(fingerprint))
             if translated is None:
-                translated = self.after_en_cached(source, ai.file)
+                translated = self.after_en_cached(source, ai.file, **self._history_kwargs(fingerprint))
             self.emit("AUTO_DUAL_AI_CACHED_REUSED=YES")
             return AutoResult("VIETSUB_READY", cue_count=ai.cues,
                               translated_cues=translated.translated_cues)
@@ -647,7 +653,7 @@ class AutomaticVietsubFlow:
                     media.filename, source_fingerprint=fingerprint).exists():
                 self._remember_source(media.filename, en_file, en_asset,
                                       source_fingerprint=fingerprint)
-            translated = self.after_en_cached(en_asset, en_file)
+            translated = self.after_en_cached(en_asset, en_file, **self._history_kwargs(fingerprint))
             if not translated.translation_complete:
                 raise ValueError("AUTO_AGY_EN_INCOMPLETE_TRANSLATION")
             self.emit("AUTO_EN_SOURCE=VERIFIED_EN_STAGED_OR_ACQUIRED")
@@ -684,7 +690,7 @@ class AutomaticVietsubFlow:
                 media.filename, source_fingerprint=fingerprint).exists():
             self._remember_source(media.filename, en_file, en_asset,
                                   source_fingerprint=fingerprint)
-        translated = self.after_en_cached(en_asset, en_file)
+        translated = self.after_en_cached(en_asset, en_file, **self._history_kwargs(fingerprint))
         if not translated.translation_complete:
             raise ValueError("AUTO_TORRENT_EN_INCOMPLETE_TRANSLATION")
         self.emit("AUTO_EN_SOURCE=" + source_label)
@@ -789,7 +795,7 @@ class AutomaticVietsubFlow:
                 video_name, local.private_cache_file, local.asset,
                 source_fingerprint=source_fingerprint)
             translated = self.after_en_cached(
-                local.asset, local.private_cache_file)
+                local.asset, local.private_cache_file, **self._history_kwargs(source_fingerprint))
             if not translated.translation_complete:
                 raise ValueError("AUTO_LOCAL_EN_INCOMPLETE_TRANSLATION")
             self.emit("AUTO_EN_SOURCE=LOCAL_DIRECT")
@@ -841,7 +847,7 @@ class AutomaticVietsubFlow:
             self._remember_source(
                 video_name, en_path, en_asset,
                 source_fingerprint=source_fingerprint)
-            translated = self.after_en_cached(en_asset, en_path)
+            translated = self.after_en_cached(en_asset, en_path, **self._history_kwargs(source_fingerprint))
             if not translated.translation_complete:
                 raise ValueError("AUTO_TORRENT_EN_INCOMPLETE_TRANSLATION")
             self.emit("AUTO_EN_SOURCE=TORRENT_SIDECAR")
@@ -870,7 +876,7 @@ class AutomaticVietsubFlow:
                 self._remember_source(
                     video_name, en_path, en_asset,
                     source_fingerprint=source_fingerprint)
-                translated = self.after_en_cached(en_asset, en_path)
+                translated = self.after_en_cached(en_asset, en_path, **self._history_kwargs(source_fingerprint))
                 if not translated.translation_complete:
                     raise ValueError("AUTO_TORRENT_EN_INCOMPLETE_TRANSLATION")
                 self.emit("AUTO_EN_SOURCE=TORRENT_SIDECAR")
@@ -963,7 +969,7 @@ class AutomaticVietsubFlow:
                               get_requests=route.get_requests, download_posts=1)
         if asset.language != "en":
             raise SubtitleApiError("AUTO_VIETSUB_BAD_SOURCE_LANGUAGE")
-        translated = self.after_en_cached(asset, file_path)
+        translated = self.after_en_cached(asset, file_path, **self._history_kwargs(source_fingerprint))
         if not translated.translation_complete:
             raise ValueError("AUTO_VIETSUB_INCOMPLETE_TRANSLATION")
         return AutoResult("VIETSUB_READY", cue_count=asset.cues,

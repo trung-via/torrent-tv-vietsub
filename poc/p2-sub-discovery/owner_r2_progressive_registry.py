@@ -26,7 +26,7 @@ from lan_revision_feed import SessionRevisionFeed
 from paired_activation import AuthenticatedProgressiveSource
 from progressive_handoff import ProgressiveSubtitleSession, SubtitleRevision
 from automatic_lean120_worker import AutomaticLean120Worker
-from owner_selected_file_resolver import CurrentPlaying, _fingerprint
+from owner_selected_file_resolver import CurrentPlaying, _fingerprint, history_key, history_scope
 from matcher import Media
 from p3_p4_media_key import p4_key_from_verified_current
 from p3_p4_ready_registry import P3OwnerReadyRegistry, P3ReadyRejected
@@ -78,6 +78,13 @@ class R2OwnerProgressiveRegistry(P3OwnerReadyRegistry):
                 self._on_status(code)
             except Exception:
                 pass
+
+    def invalidate_media(self, media_key: str) -> None:
+        with self._lock:
+            self._ready.pop(media_key, None)
+            self._rolling.pop(media_key, None)
+        if self._voiceover_lane is not None:
+            self._voiceover_lane.invalidate_media(media_key)
 
     def bind_existing_flow(self, flow: object) -> None:
         """Bind the ONE already-running P2 worker for read-only checkpoint reuse.
@@ -194,13 +201,14 @@ class R2OwnerProgressiveRegistry(P3OwnerReadyRegistry):
                 raise P3ReadyRejected("P4_BRAIN_EN_CACHE_CONFLICT")
             if dual is not None:
                 handoff = prepare_local_translation_source(
-                    CachedEnReceipt(dual.file, dual.sha256, dual.cues, language=dual.language),
+                    CachedEnReceipt(dual.file, dual.sha256, dual.cues, language=dual.language,
+                                    history_scope=history_scope(root, fingerprint)),
                     private_root=root)
                 cls._cached_en(flow, fingerprint, handoff, media, source_mode=source_mode)
                 return handoff
         if native:
             return None  # No legacy index fallback in the native candidate.
-        index = root / (".auto-source-" + fingerprint + ".json")
+        index = root / (".auto-source-" + history_key(root, fingerprint) + ".json")
         if not index.is_file():
             return None  # A first P2 checkpoint has not been prepared yet.
         try:
@@ -227,7 +235,8 @@ class R2OwnerProgressiveRegistry(P3OwnerReadyRegistry):
                     or row["cues"] != staged.cues):
                 raise P3ReadyRejected("P4_BRAIN_EN_CACHE_CONFLICT")
             handoff = prepare_local_translation_source(
-                CachedEnReceipt(root / row["file"], row["sha256"], row["cues"]),
+                CachedEnReceipt(root / row["file"], row["sha256"], row["cues"],
+                                 history_scope=history_scope(root, fingerprint)),
                 private_root=root)
             cls._cached_en(flow, fingerprint, handoff)
             return handoff
@@ -413,7 +422,8 @@ class R2OwnerProgressiveRegistry(P3OwnerReadyRegistry):
                 raw = cls._file(root, dual.file,
                                 sha=handoff.source_sha256, cues=handoff.cue_count)
                 expected = prepare_local_translation_source(
-                    CachedEnReceipt(dual.file, dual.sha256, dual.cues, language=dual.language),
+                    CachedEnReceipt(dual.file, dual.sha256, dual.cues, language=dual.language,
+                                    history_scope=history_scope(root, fingerprint)),
                     private_root=root)
                 if (dual.sha256 != handoff.source_sha256
                         or dual.language != handoff.source_language
@@ -424,7 +434,7 @@ class R2OwnerProgressiveRegistry(P3OwnerReadyRegistry):
                 return root, dual.file, raw
         if native:
             raise P3ReadyRejected("P4_NATIVE_EN_NOT_VERIFIED")
-        index = root / (".auto-source-" + fingerprint + ".json")
+        index = root / (".auto-source-" + history_key(root, fingerprint) + ".json")
         try:
             if index.is_symlink() or not index.is_file() or index.stat().st_size > 512:
                 raise P3ReadyRejected("P4_ROLLING_SOURCE_INDEX_MISSING")
@@ -443,7 +453,8 @@ class R2OwnerProgressiveRegistry(P3OwnerReadyRegistry):
                 root, file, sha=handoff.source_sha256,
                 cues=handoff.cue_count)
             expected = prepare_local_translation_source(
-                CachedEnReceipt(file, handoff.source_sha256, handoff.cue_count),
+                CachedEnReceipt(file, handoff.source_sha256, handoff.cue_count,
+                                 history_scope=history_scope(root, fingerprint)),
                 private_root=root)
             if (expected.media_key != handoff.media_key
                     or expected.source_bytes != handoff.source_bytes

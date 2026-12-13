@@ -1276,6 +1276,8 @@ def selected_capture(config, media, selected, *, private_root=None, prior=None,
                                  defer_missing=direct_ranges)
     fingerprint = _fingerprint(config.profile_id, h, selected.id)
     if private_root is not None:
+        from owner_selected_file_resolver import history_key
+        fingerprint = history_key(private_root, fingerprint)
         if prior is not None:
             raise SmartSeekUnavailable("SMART_SEEK_CHECKPOINT_SOURCE_AMBIGUOUS")
         prior = (load_manual_capture(private_root, fingerprint, selected.length, allow_pgs=allow_pgs)

@@ -452,7 +452,74 @@ def _parse_event(path: Path) -> LocalEvent:
     return LocalEvent(event["event_id"], video, fp, session, coordinates)
 
 
+def reset_idle_history(*, owner_root: Path, cache_root: Path, fingerprint: str,
+                       verify_current: Callable[[], object], invalidate: Callable[[], object],
+                       reconcile_pending: Callable[[Path], bool] | None = None) -> str:
+    """Exact-media reset; archive pending idle events and keep all old evidence.
+
+    Serialize with claim admission. Never erase a live/unknown claim or a
+    provider access restriction. No provider, playback or translation call.
+    """
+    from owner_selected_file_resolver import history_scope, history_key, advance_history_after_idle
+    inbox = _private_dir(owner_root)
+    with _ENQUEUE_LOCK:
+        scope = history_scope(cache_root, fingerprint)
+        job = cache_root / ".native-v13" / history_key(cache_root, fingerprint)
+        pending = job.parent / "browser.pending"
+        if pending.is_symlink() or job.is_symlink() or job.parent.is_symlink():
+            raise ValueError("RESET_HISTORY_NATIVE_UNTRUSTED")
+        matching_pending = False
+        if pending.exists():
+            if not pending.is_file() or pending.stat().st_size > 256:
+                raise ValueError("RESET_HISTORY_NATIVE_UNTRUSTED")
+            matching_pending = pending.read_text("utf-8").strip() == job.name
+        terminal = job / "terminal.json"
+        if terminal.exists() or terminal.is_symlink():
+            if terminal.is_symlink() or not terminal.is_file() or terminal.stat().st_size > 4096:
+                raise ValueError("RESET_HISTORY_NATIVE_UNTRUSTED")
+            if json.loads(terminal.read_text("utf-8")).get("status") == "ACCESS_BLOCKED":
+                raise ValueError("RESET_HISTORY_ACCESS_BLOCKED")
+        idle = []
+        for path in sorted(inbox.glob("event-*.json")):
+            event = _parse_event(path)
+            if event.source_fingerprint != fingerprint:
+                continue
+            claim = inbox / ("claim-" + event.event_id)
+            if claim.exists() or claim.is_symlink():
+                raise ValueError("RESET_HISTORY_BUSY_OR_UNKNOWN")
+            idle.append((path, event.event_id))
+        verify_current()
+        if matching_pending:
+            if reconcile_pending is None or not reconcile_pending(job):
+                raise ValueError("RESET_HISTORY_BUSY_OR_UNKNOWN")
+            # The exact pending claim must really have been released.
+            if pending.is_symlink() or (pending.exists() and (
+                    not pending.is_file() or pending.stat().st_size > 256
+                    or pending.read_text("utf-8").strip() == job.name)):
+                raise ValueError("RESET_HISTORY_BUSY_OR_UNKNOWN")
+            verify_current()
+        # Rename the active event first: even an interrupted reset must
+        # not requeue an old request under the fresh namespace.
+        for path, event_id in idle:
+            os.replace(path, inbox / ("event-" + event_id + ".reset"))
+        result = advance_history_after_idle(cache_root, fingerprint, expected_scope=scope)
+        invalidate()
+        return result
+
+
 def poll_private_events(
+    *, owner_root: Path, processor: _Processor, emit: Callable[[str], object] = print,
+    max_events: int = _MAX_EVENTS_PER_POLL,
+    submit: Callable[[Callable[[], None]], object] | None = None,
+) -> int:
+    # Admission and reset share the existing enqueue lock. Async workers do
+    # not hold this lock while calling a provider; their claims own custody.
+    with _ENQUEUE_LOCK:
+        return _poll_private_events_locked(owner_root=owner_root, processor=processor,
+                                           emit=emit, max_events=max_events, submit=submit)
+
+
+def _poll_private_events_locked(
     *, owner_root: Path, processor: _Processor, emit: Callable[[str], object] = print,
     max_events: int = _MAX_EVENTS_PER_POLL,
     submit: Callable[[Callable[[], None]], object] | None = None,

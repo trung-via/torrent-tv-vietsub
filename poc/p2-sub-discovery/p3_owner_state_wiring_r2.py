@@ -30,6 +30,40 @@ class R2OwnerP3StatusComposition(OwnerP3StatusComposition):
     voiceover_consumer: object | None = None
     voiceover_lane: VoiceoverAudioLane | None = None
 
+    def _bind_reset(self, flow):
+        cache_root = flow.cache_root
+        from matcher import Media
+        from owner_selected_file_resolver import _fingerprint
+        from p3_p4_media_key import p4_key_from_verified_current
+        from owner_session_bridge import reset_idle_history
+
+        def reset(signal):
+            def read():
+                current = self.current.read_reset()
+                if (current.tv_session_id != signal.tv_session_id
+                        or current.torrent_hash.lower() != signal.torrent_hash
+                        or current.file_index != signal.file_index
+                        or current.native_p4_media_key is None):
+                    raise ValueError("RESET_HISTORY_CURRENT_MEDIA_MISMATCH")
+                return current
+            current = read()
+            media = Media(current.server_id, current.torrent_hash, current.file_index,
+                          current.video_name)
+            key = p4_key_from_verified_current(media, current)
+            def verify():
+                latest = read()
+                if latest != current:
+                    raise ValueError("RESET_HISTORY_CURRENT_MEDIA_CHANGED")
+            def invalidate():
+                # Gateway lock precedes registry lock, like normal activation.
+                self.p4_gateway.invalidate_media(key)
+                self.ready_registry.invalidate_media(key)
+            reset_idle_history(owner_root=self.owner_root, cache_root=cache_root,
+                fingerprint=_fingerprint(*media.key), verify_current=verify,
+                invalidate=invalidate,
+                reconcile_pending=getattr(flow.source_acquirer, "reconcile_reset_pending", None))
+        self.signal.bind_reset(reset)
+
     def trusted_v3_factory(self, existing_flow: object):
         registry = self.ready_registry
         worker = getattr(existing_flow, "worker", None)
@@ -44,6 +78,10 @@ class R2OwnerP3StatusComposition(OwnerP3StatusComposition):
         # committed checkpoint even after a lost delivery callback/restart.
         # This binding is read-only and never starts another model operation.
         registry.bind_existing_flow(existing_flow)
+        # Source-only processor fixtures may intentionally have no P3 transport.
+        from p3_signed_signal_to_owner import SignedP3ToOwner
+        if isinstance(self.signal, SignedP3ToOwner):
+            self._bind_reset(existing_flow)
         embedded_consumer = None
         if (isinstance(existing_flow, AutomaticVietsubFlow)
                 and existing_flow.dual_mode

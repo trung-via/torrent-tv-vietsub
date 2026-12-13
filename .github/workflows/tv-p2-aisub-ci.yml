@@ -41,7 +41,7 @@ jobs:
           PYTHONPATH: poc/p2-sub-discovery:poc/p2-aisub:poc/p3-vietsub-trigger:poc/p2-source
         run: |
           set -euo pipefail
-          python3 -m unittest -v test_agy_opensubtitles_acquisition test_agy_v13_browser_evidence test_agy_v13_native_producer test_owner_r2_progressive test_owner_session_bridge test_voiceover_owner_wiring
+          python3 -m unittest -v test_agy_opensubtitles_acquisition test_agy_v13_browser_evidence test_agy_v13_native_producer test_owner_r2_progressive test_owner_session_bridge test_voiceover_owner_wiring test_reset_history_scope
 
       - name: Verify native voice timeline and phrase policy offline
         shell: bash
@@ -115,5 +115,26 @@ jobs:
           assert "if (!explicit || p3LastDelivery == true)" in manual
 
           PY
+          # Exercise the newly changed PlayerSession overlay against exact OMP v0.30.4.
+          omp_reset="$RUNNER_TEMP/omp-reset-consumer"
+          git init -q "$omp_reset"
+          omp_pin=92e3122880b9b7c0dd16224e001a03e837996393
+          git -C "$omp_reset" fetch --quiet --depth 1 --no-tags https://github.com/spacesarmat/omp.git "$omp_pin"
+          test "$(git -C "$omp_reset" rev-parse FETCH_HEAD)" = "$omp_pin"
+          git -C "$omp_reset" checkout --quiet "$omp_pin" -- android/app/src/main/java/com/spacesarmat/omp/player/PlayerSession.kt
+          PYTHONPATH=poc/p2-source python3 - "$omp_reset" <<'PY'
+          import sys
+          from pathlib import Path
+          from p4_voiceover_overlay import patch_reset_session
+          path = Path(sys.argv[1]) / "android/app/src/main/java/com/spacesarmat/omp/player/PlayerSession.kt"
+          original = path.read_text()
+          patched = patch_reset_session(original)
+          assert "resetSavedTracks.clear()" in patched
+          assert "fun hideResetSavedTracks" in patched
+          assert "(index to uri) !in resetSavedTracks" in patched
+          assert "engine.selectSubtitle(null)" in patched
+          assert patched.count("fun subOptions()") == 1
+          PY
+          echo RESET_PLAYER_SESSION_SOURCE_OVERLAY_PASS_NOT_ANDROID_BUILD
           echo P4_CONNECTED_CAPSULE_SOURCE_COMPILE_PASS_NOT_DEVICE_VISUAL
           echo P4_VOICE_NATIVE_COMPILE_PASS_NOT_DEVICE_AUDIO

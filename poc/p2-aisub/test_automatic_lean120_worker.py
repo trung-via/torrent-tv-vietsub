@@ -799,6 +799,28 @@ class CachedMultilingualSourceTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "P2_CACHED_EN_SHA256_MISMATCH"):
                 prepare_local_translation_source(CachedEnReceipt(source, "0" * 64, 1, language="fr"), private_root=root)
 
+    def test_explicit_history_scope_bypasses_identical_completed_translation(self):
+        from cached_en_direct_handoff import CachedEnReceipt, run_local_translation
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            raw = source_srt(1)
+            file = root / "fixture.srt"
+            file.write_bytes(raw)
+            old = CachedEnReceipt(file, hashlib.sha256(raw).hexdigest(), 1)
+            fresh = replace(old, history_scope="a" * 64)
+            newer = replace(old, history_scope="b" * 64)
+            provider = FakeAntigravity()
+            worker = AutomaticLean120Worker(state_root=root / "state", profile=PROFILE,
+                                           glossary={}, runner=provider)
+            for receipt in (old, fresh, fresh, old, newer, newer):
+                result = run_local_translation(receipt, private_root=root, worker=worker,
+                                               cloud_upload_authorized=True)
+                self.assertTrue(result.complete)
+            self.assertEqual(provider.calls, [(1,), (1,), (1,)])
+            from cached_en_direct_handoff import prepare_local_translation_source
+            with self.assertRaisesRegex(ValueError, "P2_CACHED_EN_RECEIPT_INVALID"):
+                prepare_local_translation_source(replace(old, history_scope="bad"), private_root=root)
+
     def test_multilingual_cached_source_translates_once_and_resumes(self):
         from cached_en_direct_handoff import CachedEnReceipt, run_local_translation
         raw = "1\n00:00:00,000 --> 00:00:01,000\nBonjour\n\n".encode("utf-8")

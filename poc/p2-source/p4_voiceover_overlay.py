@@ -515,7 +515,7 @@ def patch_flow3_admission(text: str) -> str:
 
 def patch_manual_publisher(text: str) -> str:
     text = once(text, '"PLAYBACK_CLOSED", "VIEWER_VIETSUB_REQUESTED",',
-                '"PLAYBACK_CLOSED", "VIEWER_VIETSUB_REQUESTED", "VIEWER_EMBEDDED_REQUESTED", "VIEWER_F3_REQUESTED",')
+                '"PLAYBACK_CLOSED", "VIEWER_VIETSUB_REQUESTED", "VIEWER_EMBEDDED_REQUESTED", "VIEWER_F3_REQUESTED", "VIEWER_RESET_REQUESTED",')
     text = once(text, '        val kind: String,\n    ) {',
                 '        val kind: String,\n        val sourceMode: String = "auto",\n    ) {')
     text = once(text, 'val selected = Current(randomHex(), hash, fileIndex, mediaKey, kind)',
@@ -571,6 +571,43 @@ def patch_manual_publisher(text: str) -> str:
     part = once(part, 'postStatusOnce(paired, selected, true, "REQUESTED",',
                 'postStatusOnce(paired, selected, true,\n                            when (selected.sourceMode) { "f3" -> "F3_REQUESTED"; "embedded" -> "EMBEDDED_REQUESTED"; else -> "REQUESTED" },')
     text = text[:start] + part + text[end:]
+    text = once(text, '    private fun viewerKind(current: Current) =',
+                '''    internal fun resetViewer(
+        ctx: Context, request: PlayRequest?, selectedIndex: Int,
+        nativeVlc: Boolean, onDelivery: (Boolean) -> Unit,
+    ): Boolean {
+        if (!enabled(ctx) || !nativeVlc || request?.engine != EngineMode.VLC) return false
+        val item = request.queue.getOrNull(selectedIndex) ?: return false
+        val hash = item.hash?.lowercase() ?: return false
+        val index = item.fileIndex ?: return false
+        val key = P1ProductionSubtitles.mediaKey(request, selectedIndex) ?: return false
+        if (!HASH_RX.matches(hash) || index !in 0..65535 || !MEDIA_RX.matches(key)) return false
+        val selected = Current(randomHex(), hash, index, key, "PLAY_REQUEST_ACCEPTED")
+        active = selected
+        val gen = generation.incrementAndGet()
+        queue.execute {
+            if (generation.get() != gen || active !== selected || !enabled(ctx)) {
+                onDelivery(false)
+                return@execute
+            }
+            var delivered = false
+            val paired = P4PairingStore(ctx).load()
+            if (paired != null) {
+                try {
+                    postStatusOnce(paired, selected, true, "OFF", statusSequence.incrementAndGet())
+                    if (generation.get() == gen && active === selected)
+                        delivered = postOnce(paired, selected, "VIEWER_RESET_REQUESTED")
+                } catch (_: Exception) {
+                    // The Owner ACK, not dispatch, determines success.
+                } finally { paired.deviceSecret.fill(0) }
+            }
+            // ACK belongs to the captured film, even if playback switched.
+            onDelivery(delivered)
+        }
+        return true
+    }
+
+    private fun viewerKind(current: Current) =''')
     return once(text, 'choice !in setOf("ON", "REQUESTED", "OFF", "OTHER")',
                 'choice !in setOf("ON", "REQUESTED", "OFF", "OTHER", "EMBEDDED_ON", "EMBEDDED_REQUESTED", "F3_ON", "F3_REQUESTED")')
 
@@ -666,13 +703,49 @@ def patch_manual_cache(text: str) -> str:
         if (!edit.commit()) {''')
     text = once(text, '.remove("selection.$k").remove("embedded.$k").commit()',
                 '.remove("selection.$k").remove("embedded.$k").remove("savedMode.$k").remove("sourceMode.$k").commit()')
+    text = once(text, '    internal fun automaticSourceMode(ctx: Context, r: PlayRequest?, i: Int): String {',
+                '''    @Synchronized internal fun resetSavedHistory(ctx: Context, r: PlayRequest?, i: Int): Boolean {
+        val k = mediaKey(r, i) ?: return false
+        val p = prefs(ctx)
+        val old = p.getString("sha.$k", null)
+        val ext = p.getString("ext.$k", null)
+        // Remove only the exact per-media saved pointer and file; original
+        // native torrent tracks and shared Owner media remain untouched.
+        if (!p.edit().remove("sha.$k").remove("ext.$k").remove("ai.$k")
+            .remove("embedded.$k").remove("savedMode.$k").remove("sourceMode.$k")
+            .putString("selection.$k", "off").commit()) return false
+        if (old != null && digestRx.matches(old) && ext in listOf("srt", "vtt"))
+            file(ctx, k, Validated(ext!!, old)).delete()
+        return true
+    }
+
+    internal fun savedHistoryUris(ctx: Context, r: PlayRequest?, i: Int): Set<String> {
+        val k = mediaKey(r, i) ?: return emptySet()
+        val prefix = k.removePrefix("media.") + "."
+        // A reset also hides a stale external ES already opened by VLC.
+        // Bind to the exact app-private file URI and media-key prefix.
+        return r?.queue?.getOrNull(i)?.subtitles.orEmpty().mapNotNull { sub ->
+            if (sub.label != LABEL || !sub.url.startsWith("file://")) null
+            else {
+                val path = Uri.parse(sub.url).path
+                val local = path?.let { File(it) }
+                val leaf = local?.name.orEmpty()
+                if (local?.parentFile == folder(ctx) &&
+                    leaf.startsWith(prefix) &&
+                    Regex("[0-9a-f]{64}\\\\.(srt|vtt)").matches(leaf.removePrefix(prefix)))
+                    sub.url else null
+            }
+        }.toSet()
+    }
+
+    internal fun automaticSourceMode(ctx: Context, r: PlayRequest?, i: Int): String {''')
     return text
 
 
 def patch_manual_activity(text: str) -> str:
     text = once(text, 'private fun requestVietsubForCurrent(current: PlayRequest?) {',
                 '''private fun requestVietsubForCurrent(current: PlayRequest?, manualEmbedded: Boolean = false, flow3: Boolean = false) {
-        if (p4ImportInFlight || g2Recovery != null) {
+        if (p4ResetPending || p4ImportInFlight || g2Recovery != null) {
             showMessage("Đang cập nhật phụ đề, hãy thử lại.", true)
             return
         }
@@ -711,6 +784,52 @@ def patch_manual_activity(text: str) -> str:
             else requestVietsubForCurrent(current, manualEmbedded = true)
         }
         add(if (p4BackgroundEnabled()) "Nền mờ phụ đề: Bật"''')
+    text = once(text, '    private fun requestVietsubForCurrent(',
+                '''    private var p4ResetPending = false
+
+    private fun resetVietsubHistory() {
+        if (p4ResetPending || p4ImportInFlight || g2Recovery != null ||
+            !::session.isInitialized || engine !is VlcEngine) return
+        val current = session.request ?: return
+        val idx = index()
+        val oldSavedUris = P1ProductionSubtitles.savedHistoryUris(applicationContext, current, idx)
+        cancelP3ViewerAndP4(current)
+        P1ProductionSubtitles.setAutomaticOptIn(applicationContext, current, idx, false)
+        clearP4Overlay()
+        engine.selectSubtitle(null)
+        P4OwnerBootstrap.consume(applicationContext)
+        if (!P3SelectedMediaPublisher.setEnabled(applicationContext, true)) {
+            showMessage("Không thể reset: kiểm tra ghép PC.", true)
+            return
+        }
+        p4ResetPending = true
+        val admitted = P3SelectedMediaPublisher.resetViewer(
+            applicationContext, current, idx, true
+        ) { acknowledged ->
+            handler.post {
+                p4ResetPending = false
+                val cleared = acknowledged &&
+                    P1ProductionSubtitles.resetSavedHistory(applicationContext, current, idx)
+                if (closedSent || isFinishing || isDestroyed || !::session.isInitialized ||
+                    session.request !== current) return@post
+                if (cleared) session.hideResetSavedTracks(idx, oldSavedUris)
+                if (index() != idx) return@post
+                showMessage(if (cleared) "Đã reset Vietsub AI. Chọn tìm hoặc dịch lại."
+                    else "Chưa xác nhận reset Vietsub AI. Hãy thử lại.", !cleared)
+            }
+        }
+        if (!admitted) {
+            p4ResetPending = false
+            showMessage("Không thể gửi yêu cầu reset.", true)
+        }
+    }
+
+    private fun requestVietsubForCurrent(''')
+    text = once(text, '        add(if (embeddedActive) "Tắt dịch phụ đề có sẵn"',
+                '''        add("Reset Vietsub AI · Làm lại phim này", "AD01.30") {
+            resetVietsubHistory()
+        }
+        add(if (embeddedActive) "Tắt dịch phụ đề có sẵn"''')
     text = once(text, '        val receiver = p4SignedReceiver ?: return "P4_NOT_PAIRED"',
                 '''        if (P1ProductionSubtitles.automaticSourceMode(applicationContext, r, idx) == "embedded" &&
             offer.coverage != "embedded_index") return "P4_SOURCE_MODE_MISMATCH"
@@ -746,6 +865,31 @@ VLC_BALANCE = """    // Main-thread intent; actual volume state belongs to the e
 
 """
 
+def patch_reset_session(text: str) -> str:
+    text = once(text, '    fun subOptions(): List<SubOption> = TrackOptions.subs(engine.subtitleTracks(), item()?.subtitles ?: emptyList())',
+                '''    private val resetSavedTracks = mutableSetOf<Pair<Int, String>>()
+
+    internal fun hideResetSavedTracks(itemIndex: Int, uris: Set<String>) {
+        for (uri in uris) resetSavedTracks.add(itemIndex to uri)
+        if (index == itemIndex) {
+            engine.selectSubtitle(null)
+            pendingSub = null
+            wantSub = false
+        }
+        ui.changed()
+    }
+
+    fun subOptions(): List<SubOption> {
+        val files = item()?.subtitles ?: emptyList()
+        return TrackOptions.subs(engine.subtitleTracks(), files).filter { option ->
+            val uri = option.track?.external?.let { files.getOrNull(it)?.url }
+            uri == null || (index to uri) !in resetSavedTracks
+        }
+    }''')
+    return once(text, '        request = r\n        resume = LongArray',
+                '        resetSavedTracks.clear()\n        request = r\n        resume = LongArray')
+
+
 def patch_vlc(text: str) -> str:
     text = once(text, "    private fun setAudio(es: Int) {",
                 VLC_BALANCE + "    private fun setAudio(es: Int) {")
@@ -762,10 +906,12 @@ def apply(root: Path) -> None:
     # Prepare all changes before writing any composed source.
     g1 = package / "P1ProductionSubtitles.kt"
     publisher = package / "P3SelectedMediaPublisher.kt"
+    player_session = package / "PlayerSession.kt"
     patched = [(activity, patch_playback_activity(patch_manual_activity(patch_embedded_activity(patch_activity(activity.read_text(encoding="utf-8")))))),
                (g1, patch_manual_cache(patch_embedded_cache(g1.read_text(encoding="utf-8")))),
                (publisher, patch_playback_publisher(patch_manual_publisher(publisher.read_text(encoding="utf-8")))),
-               (vlc, patch_vlc(vlc.read_text(encoding="utf-8")))]
+               (vlc, patch_vlc(vlc.read_text(encoding="utf-8"))),
+               (player_session, patch_reset_session(player_session.read_text(encoding="utf-8")))]
     native = Path(__file__).resolve().parents[1] / "p4-auto-sub"
     for name in NATIVE:
         target = package / name
