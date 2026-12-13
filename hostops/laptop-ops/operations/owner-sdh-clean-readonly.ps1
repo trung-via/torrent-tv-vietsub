@@ -127,6 +127,42 @@ def main():
     found={o:text for o,_,_,text in saved.cues}
     emit("REMAINING_BRACKET_CUES",sum(bool(re.search(r"\[[^\]\n]+\]|\([^)\n]+\)",c.text)) for c in display.values()))
     emit("REMAINING_BRACKET_ONLY_SOURCE",sum(bool(re.fullmatch(r"\s*(?:\[[^\]\n]+\]|\([^)\n]+\))\s*",found[o])) for o in display))
+
+    # Count only fixed categories. Never export subtitle text or speaker names.
+    remaining=[]
+    for o,c in display.items():
+        source=sdh_module._STYLE.sub("",found[o])
+        matches=list(sdh_module._ANNOTATION.finditer(source))
+        if not matches: continue
+        for match in matches:
+            if sdh_module._sound_note(match): continue
+            note=" ".join((match.group(1) or match.group(2)).split()).rstrip(".!,")
+            only=not sdh_module._ANNOTATION.sub("",source).strip()
+            remaining.append((note,match.group(1) is not None,only))
+    emit("UNMATCHED_NOTES",len(remaining))
+    emit("UNMATCHED_SQUARE",sum(x[1] for x in remaining))
+    emit("UNMATCHED_PAREN",sum(not x[1] for x in remaining))
+    emit("UNMATCHED_ONLY",sum(x[2] for x in remaining))
+    emit("UNMATCHED_PAREN_EXTRA_GRAMMAR",sum(not x[1] and bool(sdh_module._SDH_EN_EXTRA.fullmatch(x[0])) for x in remaining))
+    buckets={
+        "MUSIC":r"\b(?:music|score|song|theme|melody|beat|instrumental|orchestral|soundtrack|choir|singing)\b",
+        "SPEECH":r"\b(?:speaks?|speaking|talks?|talking|shouts?|shouting|yells?|yelling|whispers?|whispering|mumbles?|mumbling|voices?|speech|chatter|conversation|radio)\b",
+        "BODY":r"\b(?:grunts?|grunting|groans?|groaning|gasps?|gasping|pants?|panting|sighs?|sighing|laughs?|laughing|laughter|chuckles?|chuckling|coughs?|coughing|breathes?|breathing|screams?|screaming|cries|crying|sniffs?|sniffing|sobs?|sobbing|exhales?|exhaling|inhales?|inhaling|winces?|wincing|moans?|moaning|gulps?|gulping|straining|effort)\b",
+        "VEHICLE":r"\b(?:engine|motor|vehicle|car|truck|ship|boat|helicopter|aircraft|tires?|brakes?|horn|accelerates?|revving|revs?|rumble|rumbling|roar|roaring)\b",
+        "IMPACT":r"\b(?:gunfire|shots?|gunshots?|explosions?|exploding|bangs?|banging|slams?|slamming|clangs?|clanging|clattering|rattle|rattling|metal|crash|crashes|crashing|thud|thuds|thudding|thump|thumps|thumping|impact|shatters?|shattering|clinks?|clinking)\b",
+        "MACHINE":r"\b(?:beep|beeps|beeping|buzz|buzzes|buzzing|whir|whirs|whirring|hiss|hisses|hissing|click|clicks|clicking|static|alarm|siren|ring|rings|ringing|crackling|ringtones?|phone|cellphone|telephone|monitor|electronic|mechanical|machine|machinery)\b",
+        "ENVIRONMENT":r"\b(?:water|waves?|wind|rain|thunder|storm|birds?|dogs?|footsteps?|steps?|doors?|knocks?|knocking|crowd|people|background|ambient|rustles?|rustling|crinkles?|crinkling|creaks?|creaking|splashes?|splashing|drips?|dripping|squeaks?|squeaking|screeches?|screeching)\b",
+        "SOUND":r"\b(?:sound|sounds|noise|noises|silence|audible|inaudible|indistinct|muffled|unintelligible|distant)\b",
+        "PRONOUN":r"\b(?:i|you|we|he|she|they|it|my|your|our|not|never|don't|can't|won't|isn't|wasn't)\b",
+        "SPEAKER_LABEL":r"^[\w -]{1,35}:",
+        "FOREIGN_LANGUAGE":r"\b(?:speaking|speaks|in) (?:english|french|spanish|russian|arabic|mandarin|chinese|german|hindi|italian|japanese|korean|portuguese|foreign language)\b",
+    }
+    hit=set()
+    for name,pattern in buckets.items():
+        matched={i for i,(note,square,only) in enumerate(remaining) if re.search(pattern,note,re.I)}
+        emit("UNMATCHED_"+name,len(matched))
+        if name not in ("PRONOUN","SPEAKER_LABEL"): hit.update(matched)
+    emit("UNMATCHED_NO_GENERIC_CATEGORY",len(remaining)-len(hit))
     adb=pathlib.Path(r"C:\TOOL\Android-SDK\platform-tools\adb.exe")
     def call(*args):
         p=subprocess.run([str(adb),*args],capture_output=True,timeout=8)
