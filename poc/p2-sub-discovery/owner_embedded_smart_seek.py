@@ -1235,45 +1235,50 @@ _SDH_EN = re.compile(
     r"breath(?:ing|es)|sniff(?:s|ing)?|sob(?:s|bing)?)))", re.I)
 
 
-# Additional SDH grammar: anchored sound/event descriptions, not arbitrary
-# bracketed words or a substring of spoken dialogue.
-_SDH_EN_EXTRA = re.compile(
-    r"(?:"
-    r"(?:[\w'-]+ ){0,4}(?:music|score|song|soundtrack|theme|beat|melody)"
-    r"(?: (?:intensifies|swells|builds|rises|begins|resumes|ends|"
-    r"fades(?: in| out)?|continues|plays|stops|pulses|changes))?"
-    r"|(?:[\w'-]+ ){0,4}(?:clanging|clattering|rattling|creaking|squeaking|"
-    r"scraping|crunching|crashing|thudding|thumping|banging|knocking|"
-    r"whirring|buzzing|hissing|clicking|ticking|beeping|ringing|rumbling|"
-    r"roaring|revving|screeching|squealing|whistling|whooshing|"
-    r"rustling|splashes|splashing|dripping|crackling|shattering|"
-    r"grunting|groaning|gasping|panting|sighing|laughing|chuckling|"
-    r"coughing|sobbing|sniffling|breathing|screaming|crying|"
-    r"chattering|murmuring|muttering|whimpering|cheering|clapping|"
-    r"barking|growling|howling|chirping|cawing|"
-    r"footsteps|gunfire|gunshots?|explosions?|applause)"
-    r"(?: (?:loudly|softly|heavily|rapidly|slowly|quietly|faintly|"
-    r"nearby|indistinctly|in the distance|continues|stops))?"
-    r"|(?:[\w'-]+ ){0,3}(?:speaking|talking|shouting|yelling|whispering)"
-    r" (?:indistinctly|inaudibly|unintelligibly|in background|"
-    r"in the background|over (?:the )?(?:radio|phone))"
-    r"|(?:indistinct|unintelligible|inaudible|muffled|distant)"
-    r" (?:speech|voices?|conversation|chatter|talking|dialogue|shouting)"
-    r")", re.I)
+# In the embedded English caption convention, square-bracketed stage
+# notes are metadata, not dialogue. Mutiny's residual audit found 269
+# such notes and no parenthetical notes. Do not classify arbitrary
+# parenthetical text or remove obvious bracketed speech/on-screen text.
+_SDH_EN_PROTECTED = re.compile(
+    r"(?:\b(?:i|you|we|he|she|they|it|me|us|him|her|them|my|your|"
+    r"our|their|mine|yours|ours|theirs|not|never|don't|can't|won't|"
+    r"isn't|wasn't|what|why|where|when|who|how)\b|"
+    r"^(?:please|yes|no|hello|hi|hey|okay|ok|wait|stop|go|come|"
+    r"look|listen|play|turn|put|take|give|tell|keep|let|welcome|"
+    r"help|run|leave|open|close|get|do|say|read|exit|entrance|danger|"
+    r"chapter|title|sign|text|on[- ]screen|translation|written|"
+    r"subtitles?|caption|copyright|the end)\b|"
+    r"[:?\"“”♪♫]|\d)", re.I)
+_SDH_VI_PROTECTED = re.compile(
+    r"(?:\b(?:tôi|chúng tôi|chúng ta|chúng mình|mình|bạn|"
+    r"của tôi|của anh|của em|của bạn|đừng|hãy|tại sao|"
+    r"làm gì|bao giờ|ở đâu|là gì|đúng không)\b|"
+    r"^(?:xin chào|chào|vâng|dạ|không|có|được|đi|đến|đợi|"
+    r"dừng|mở|đóng|nghe|nhìn|chơi|cứu|chú ý|lối ra|lối vào|"
+    r"cấm|chương|tiêu đề|biển báo|dòng chữ|văn bản|trên màn hình|"
+    r"bản dịch|hết phim)\b|[:?\"“”♪♫]|\d)", re.I)
+_ANNOTATION = re.compile(r"\[([^\[\]\n]+)\]|\(([^()\n]+)\)")
+_STYLE = re.compile(r"</?(?:i|b|u)\s*>", re.I)
+# Do not infer a stage note from punctuation alone: only the explicit
+# square-bracket convention plus a bounded non-sentence note shape.
+_SDH_SQUARE_NOTE = re.compile(r"[\w][\w\s'’&,./-]{0,159}\Z")
 
-# Generalized event grammar is limited to square SDH brackets. Ordinary
-# parenthetical dialogue remains governed by the original conservative list.
+
+def _square_stage_note(match, protected):
+    if match.group(1) is None:
+        return False
+    raw = " ".join(_STYLE.sub("", match.group(1)).split())
+    if not raw or protected.search(raw) or "!" in raw:
+        return False
+    return _SDH_SQUARE_NOTE.fullmatch(raw.rstrip("., ")) is not None
+
+
 def _sound_note(match):
     note = " ".join((match.group(1) or match.group(2)).split()).rstrip(".!,")
     if _SDH_EN.fullmatch(note) is not None:
         return True
-    if match.group(1) is None:
-        return False
-    # A subject + dialogue clause must not be treated as a stage direction.
-    if re.search(r"\b(?:i|you|we|he|she|they|it|my|your|our|"
-                 r"not|never|don't|can't|won't|isn't|wasn't)\b", note, re.I):
-        return False
-    return _SDH_EN_EXTRA.fullmatch(note) is not None
+    return _square_stage_note(match, _SDH_EN_PROTECTED)
+
 
 _SDH_VI = re.compile(
     r"^(?:tiếng(?:\s+.+)?|âm thanh(?:\s+.+)?|nhạc(?:\s+.+)?|"
@@ -1287,14 +1292,15 @@ _SDH_VI = re.compile(
     r"rầm rầm|ầm ầm|rì rầm|xì xào|rít lên|gầm rú)"
     r"(?:\s+(?:lớn|nhẹ|khẽ|to|liên tục|từ xa|ở xa|không rõ))?)$",
     re.I)
-_ANNOTATION = re.compile(r"\[([^\[\]\n]+)\]|\(([^()\n]+)\)")
-_STYLE = re.compile(r"</?(?:i|b|u)\s*>", re.I)
 
 
 def _vi_sound_note(match):
     note = " ".join(_STYLE.sub("", match.group(1) or match.group(2)).split())
-    return _SDH_VI.fullmatch(note.rstrip(".!,")) is not None
-
+    if _SDH_VI_PROTECTED.search(note):
+        return False
+    if _SDH_VI.fullmatch(note.rstrip(".!,")) is not None:
+        return True
+    return _square_stage_note(match, _SDH_VI_PROTECTED)
 
 def _sdh_projection_text(source, translated):
     """Project paired EN/VI cues; never rewrite the stored translation."""
@@ -1317,6 +1323,8 @@ def _sdh_projection_text(source, translated):
         # some of them. All EN annotations are known SDH; remove only
         # independently recognizable VI sound descriptions.
         remove.update(t.start() for t in targets if _vi_sound_note(t))
+    if not remove:
+        return translated
     clean = _ANNOTATION.sub(lambda m: "" if m.start() in remove else m.group(), translated)
     clean = "\n".join(line.strip() for line in clean.splitlines()
                       if _STYLE.sub("", line).strip())
