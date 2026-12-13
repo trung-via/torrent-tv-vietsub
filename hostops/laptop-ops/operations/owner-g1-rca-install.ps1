@@ -130,7 +130,32 @@ function HistoricalEventPlan {
     $plan=[ordered]@{}
     $inbox=Join-Path $owner 'inbox'
     foreach($event in @(Get-ChildItem -LiteralPath $inbox -File -Filter 'event-*.json' | Sort-Object Name)){
-        if($event.Name -cnotmatch '^event-[a-f0-9]{32}\.json
+        if($event.Name -cnotmatch '^event-[a-f0-9]{32}\.json$'){Fail 'EVENT_INVALID'}
+        ExactFile $event.FullName
+        $id=$event.BaseName.Substring(6)
+        $claim=Join-Path $inbox ('claim-'+$id)
+        if(!(Test-Path -LiteralPath $claim -PathType Leaf)){Fail 'PENDING_UNCLAIMED_EVENT'}
+        ExactFile $claim
+        $item=Get-Item -LiteralPath $claim -Force
+        if($null -eq $script:maintenanceBorn -or $item.CreationTimeUtc -ge $script:maintenanceBorn.AddSeconds(-2) -or $item.LastWriteTimeUtc -ge $script:maintenanceBorn.AddSeconds(-2)){Fail 'CURRENT_EVENT_CLAIM'}
+        if($item.Length -ne ([Text.Encoding]::ASCII.GetByteCount('CLAIMED_DO_NOT_AUTO_REPLAY')+1) -or [IO.File]::ReadAllText($claim) -cne ('CLAIMED_DO_NOT_AUTO_REPLAY'+[char]10)){Fail 'EVENT_CLAIM_NOT_IMMUTABLE'}
+        foreach($file in @($event.FullName,$claim)){
+            $f=Get-Item -LiteralPath $file -Force
+            $plan[$f.Name]=([string]$f.CreationTimeUtc.Ticks+':'+[string]$f.LastWriteTimeUtc.Ticks+':'+(Get-FileHash -LiteralPath $file -Algorithm SHA256).Hash)
+        }
+        $retry=Join-Path $inbox ('preprovider-retry-'+$id+'.json')
+        if(Test-Path -LiteralPath $retry){
+            ExactFile $retry
+            $f=Get-Item -LiteralPath $retry -Force
+            if($f.Length -lt 1 -or $f.Length -gt 2048){Fail 'EVENT_RETRY_INVALID'}
+            $v=Get-Content -LiteralPath $retry -Raw|ConvertFrom-Json
+            if($v.schema -cnotin @('TTV-OWNER-PREPROVIDER-RETRY-V1','TTV-OWNER-EMBEDDED-RESUME-V1') -or $v.attempts -lt 1 -or $v.attempts -gt 3){Fail 'EVENT_RETRY_INVALID'}
+            $plan[$f.Name]=([string]$f.CreationTimeUtc.Ticks+':'+[string]$f.LastWriteTimeUtc.Ticks+':'+(Get-FileHash -LiteralPath $retry -Algorithm SHA256).Hash)
+        }
+    }
+    return ($plan|ConvertTo-Json -Compress)
+}
+function NoWork([int]$minimumSeconds=0,[switch]$AfterStop) {
     $browser=NativeBrowserWindow
     $inbox=Join-Path $owner 'inbox'
     if(!(Test-Path -LiteralPath $inbox -PathType Container)){Fail 'INBOX_MISSING'}
@@ -445,327 +470,5 @@ print("PGS_PREFLIGHT_OK")
 }
 $target=Join-Path $spool ('Receipts\g1-rca-install-'+$request.nonce+'.json')
 $record=@{schema='TTV-G1-RCA-OWNER-INSTALL-V1';nonce=$request.nonce;source=$sourceCommit;result=$code;phase=$phase;count=$count;old_pid=$oldPid;new_pid=$newPid;profile_sha256='';avd19_profile_count=$profileCount;historical_event_count=$historicalCount;historical_claims_preserved=$claimsPreserved;native_claim_class=$browserClass;native_claim_preserved=$browserPreserved;inflight_before=$inflightBefore;inflight_after=$inflightAfter;inflight_preserved=$inflightPreserved}
-[IO.File]::WriteAllText($target,($record|ConvertTo-Json -Compress),[Text.UTF8Encoding]::new($false))
-Write-Output ('G1_RCA_OWNER_INSTALL='+$code)
-){Fail 'EVENT_INVALID'}
-        ExactFile $event.FullName
-        $id=$event.BaseName.Substring(6)
-        $claim=Join-Path $inbox ('claim-'+$id)
-        if(!(Test-Path -LiteralPath $claim -PathType Leaf)){Fail 'PENDING_UNCLAIMED_EVENT'}
-        ExactFile $claim
-        $item=Get-Item -LiteralPath $claim -Force
-        if($null -eq $script:maintenanceBorn -or $item.CreationTimeUtc -ge $script:maintenanceBorn.AddSeconds(-2) -or $item.LastWriteTimeUtc -ge $script:maintenanceBorn.AddSeconds(-2)){Fail 'CURRENT_EVENT_CLAIM'}
-        if($item.Length -ne ([Text.Encoding]::ASCII.GetByteCount('CLAIMED_DO_NOT_AUTO_REPLAY')+1) -or [IO.File]::ReadAllText($claim) -cne ('CLAIMED_DO_NOT_AUTO_REPLAY'+[char]10)){Fail 'EVENT_CLAIM_NOT_IMMUTABLE'}
-        foreach($file in @($event.FullName,$claim)){
-            $f=Get-Item -LiteralPath $file -Force
-            $plan[$f.Name]=([string]$f.CreationTimeUtc.Ticks+':'+[string]$f.LastWriteTimeUtc.Ticks+':'+(Get-FileHash -LiteralPath $file -Algorithm SHA256).Hash)
-        }
-        $retry=Join-Path $inbox ('preprovider-retry-'+$id+'.json')
-        if(Test-Path -LiteralPath $retry){
-            ExactFile $retry
-            $f=Get-Item -LiteralPath $retry -Force
-            if($f.Length -lt 1 -or $f.Length -gt 2048){Fail 'EVENT_RETRY_INVALID'}
-            $v=Get-Content -LiteralPath $retry -Raw|ConvertFrom-Json
-            if($v.schema -cnotin @('TTV-OWNER-PREPROVIDER-RETRY-V1','TTV-OWNER-EMBEDDED-RESUME-V1') -or $v.attempts -lt 1 -or $v.attempts -gt 3){Fail 'EVENT_RETRY_INVALID'}
-            $plan[$f.Name]=([string]$f.CreationTimeUtc.Ticks+':'+[string]$f.LastWriteTimeUtc.Ticks+':'+(Get-FileHash -LiteralPath $retry -Algorithm SHA256).Hash)
-        }
-    }
-    return ($plan|ConvertTo-Json -Compress)
-}
-function NoWork([int]$minimumSeconds=0,[switch]$AfterStop) {
-    $browser=NativeBrowserWindow
-    $inbox=Join-Path $owner 'inbox'
-    if(!(Test-Path -LiteralPath $inbox -PathType Container)){Fail 'INBOX_MISSING'}
-    NoP2InFlight
-    if(@(Get-ChildItem -LiteralPath $inbox -File -Filter 'event-*.json').Count -ne 0){Fail 'PENDING_OWNER_EVENT'}
-    if((NativeBrowserWindow) -cne $browser){Fail 'NATIVE_CLAIM_CHANGED'}
-    return ('IDLE|'+$browser)
-}
-function WaitMaintenanceWindow {
-    # Reuse the existing maintenance idle observation (see PR319); do not close TV or interrupt an active request.
-    $snap=Get-Content -LiteralPath (Join-Path $env:ProgramData 'TorrentTVVietsub\OwnerBridge\Diagnostics\owner-snapshot.json') -Raw|ConvertFrom-Json
-    $age=[DateTimeOffset]::UtcNow.ToUnixTimeSeconds()-[long]$snap.snapshot_utc_epoch
-    if($snap.schema -cne 'TTV-HOSTOPS-OWNER-SNAPSHOT-V4' -or $snap.status -cne 'READY_FRESH' -or $age -lt 0 -or $age -gt 30){Fail 'OWNER_SNAPSHOT_NOT_FRESH'}
-    if($snap.p3_state -cnotin @('STALE','MISSING','FRESH_INACTIVE','FRESH_OFF','FRESH_OTHER')){Fail 'TV_ACTIVE_REQUEST'}
-    return (NoWork)
-}
-function NoP2InFlight {
-    if (Test-Path -LiteralPath $stateRoot) {
-        if (-not (Test-Path -LiteralPath $stateRoot -PathType Container)) { Fail 'P2_STATE_INVALID' }
-        # Active lock spans provider admission, all futures and final drain.
-        # Retained inflight/results are durable per-job unknown-effect evidence,
-        # not live locks. Leave them untouched; worker still refuses replay.
-        if (@(Get-ChildItem -LiteralPath $stateRoot -File -Recurse -Filter 'active.lock').Count -gt 0) {
-            Fail 'P2_ACTIVE_OR_UNCERTAIN'
-        }
-    }
-}
-function InflightSnapshot {
-    $snapshot=[ordered]@{}
-    if(Test-Path -LiteralPath $stateRoot -PathType Container){
-        foreach($file in @(Get-ChildItem -LiteralPath $stateRoot -Recurse -File -Filter 'batch-*.inflight' -ErrorAction Stop)){
-            ExactFile $file.FullName
-            $snapshot[$file.FullName]=(Get-FileHash -LiteralPath $file.FullName -Algorithm SHA256).Hash
-        }
-    }
-    return ,$snapshot
-}
-function WaitOwner([long]$oldPid) {
-    $since = [DateTimeOffset]::UtcNow.ToUnixTimeSeconds()
-    Enable-ScheduledTask -TaskName $taskName -TaskPath '\' -ErrorAction Stop | Out-Null
-    Start-ScheduledTask -TaskName $taskName -TaskPath '\' -ErrorAction Stop
-    for ($i = 0; $i -lt 120; $i++) {
-        Start-Sleep -Seconds 1
-        if ([string](Task).State -cne 'Running') { continue }
-        $healthPath = Join-Path $owner 'agent-health.json'
-        if (-not (Test-Path -LiteralPath $healthPath -PathType Leaf)) { continue }
-        try {
-            $health = Get-Content -LiteralPath $healthPath -Raw | ConvertFrom-Json
-            $now = [DateTimeOffset]::UtcNow.ToUnixTimeSeconds()
-            if ($health.schema -cne 'TTV-OWNER-AGENT-HEALTH-V1' -or
-                $health.state -cne 'READY' -or [long]$health.pid -le 0 -or
-                [long]$health.pid -eq $oldPid -or
-                [long]$health.observed_utc_epoch -lt ($since - 2) -or
-                $now - [long]$health.observed_utc_epoch -gt 30 -or
-                [long]$health.observed_utc_epoch -gt $now) { continue }
-            $proc = Get-CimInstance Win32_Process -Filter ('ProcessId=' + [int]$health.pid)
-            if ($null -eq $proc -or [string]$proc.CommandLine -notmatch 'owner_p3_p4_entrypoint\.py') {
-                continue
-            }
-            $identity = Invoke-CimMethod -InputObject $proc -MethodName GetOwnerSid
-            if ($identity.ReturnValue -eq 0 -and $identity.Sid -ceq $sid) { return $true }
-        } catch { continue }
-    }
-    return $false
-}
-function Quiesce {
-    $window=WaitMaintenanceWindow
-    $script:browserProof=$window.Substring($window.LastIndexOf('|')+1)
-    $task = Task
-    if ([string]$task.State -notin @('Running','Ready')) { Fail 'TASK_NOT_RUNNABLE' }
-    Disable-ScheduledTask -TaskName $taskName -TaskPath '\' -ErrorAction Stop | Out-Null
-    try {
-        if((NoWork 12) -cne $window){Fail 'EMBEDDED_WINDOW_CHANGED'}
-    } catch {
-        Enable-ScheduledTask -TaskName $taskName -TaskPath '\' -ErrorAction Stop | Out-Null
-        throw
-    }
-    $script:stopped = $true
-    if ([string]$task.State -ceq 'Running') {
-        Stop-ScheduledTask -TaskName $taskName -TaskPath '\' -ErrorAction Stop
-    }
-    for ($i = 0; $i -lt 8; $i++) {
-        if (@(Workers).Count -eq 0) {
-            if((NoWork -AfterStop) -cne $window){Fail 'EMBEDDED_WINDOW_CHANGED'}
-            return
-        }
-        Start-Sleep -Seconds 1
-    }
-    # Windows may stop the scheduled-task wrapper yet leave its child Python
-    # Owner process alive. The old six-file installer already handled this.
-    # Stop only an exact, identity-verified Owner process, never arbitrary py.
-    $left = @(Workers)
-    if ($left.Count -gt 3) { Fail 'RESIDUAL_WORKER_COUNT_UNVERIFIED' }
-    $allowed = @((Join-Path $entryRoot 'owner_p3_p4_entrypoint.py'),
-                 (Join-Path $entryRoot 'owner_session_bridge.py'))
-    foreach ($worker in $left) {
-        $matching = @($allowed | Where-Object {
-            [string]$worker.CommandLine -and
-            $worker.CommandLine.IndexOf($_,[StringComparison]::OrdinalIgnoreCase) -ge 0
-        })
-        $who = Invoke-CimMethod -InputObject $worker -MethodName GetOwnerSid
-        if ($matching.Count -ne 1 -or $null -eq $worker.CreationDate -or
-            $who.ReturnValue -ne 0 -or $who.Sid -cne $sid) {
-            Fail 'RESIDUAL_WORKER_IDENTITY_UNVERIFIED'
-        }
-    }
-    foreach ($worker in $left) {
-        NoP2InFlight
-        if ([string](Task).State -ne 'Disabled') { Fail 'TASK_REENABLED_DURING_STOP' }
-        $live = Get-CimInstance Win32_Process -Filter ('ProcessId=' + [int]$worker.ProcessId)
-        if ($null -eq $live) { continue }
-        $who = Invoke-CimMethod -InputObject $live -MethodName GetOwnerSid
-        if ($live.CommandLine -cne $worker.CommandLine -or
-            $live.CreationDate -ne $worker.CreationDate -or
-            $who.ReturnValue -ne 0 -or $who.Sid -cne $sid) {
-            Fail 'RESIDUAL_WORKER_CHANGED'
-        }
-        if((NoWork 3) -cne $window){Fail 'EMBEDDED_WINDOW_CHANGED'}
-        Stop-Process -Id ([int]$worker.ProcessId) -Force -ErrorAction Stop
-    }
-    for ($i = 0; $i -lt 10; $i++) {
-        if (@(Workers).Count -eq 0) {
-            if((NoWork -AfterStop) -cne $window){Fail 'EMBEDDED_WINDOW_CHANGED'}
-            return
-        }
-        Start-Sleep -Seconds 1
-    }
-    Fail 'OWNER_WORKER_STILL_RUNNING'
-}
-
-function Destination($row){Join-Path $installed ([string]$row.path)}
-function CurrentBlob([string]$file){
-    if(!(Test-Path -LiteralPath $file)){return 'ABSENT'}
-    ExactFile $file
-    return BlobHash $file
-}
-function ReadReadyPid {
-    $health=Get-Content -LiteralPath (Join-Path $owner 'agent-health.json') -Raw|ConvertFrom-Json
-    $age=[DateTimeOffset]::UtcNow.ToUnixTimeSeconds()-[long]$health.observed_utc_epoch
-    if($health.schema -cne 'TTV-OWNER-AGENT-HEALTH-V1' -or $health.state -cne 'READY' -or $age -lt 0 -or $age -gt 30 -or [long]$health.pid -le 0){Fail 'OWNER_HEALTH_NOT_READY'}
-    $proc=Get-CimInstance Win32_Process -Filter ('ProcessId='+[int]$health.pid)
-    if($null -eq $proc -or [string]$proc.CommandLine -notmatch 'owner_p3_p4_entrypoint\.py'){Fail 'OWNER_PID_NOT_READY'}
-    return [long]$health.pid
-}
-function RestoreOriginal {
-    if(@(Workers).Count -ne 0){Quiesce}
-    $null=NoWork -AfterStop
-    foreach($row in $recipe){
-        $dest=Destination $row;$before=$original[$row.path];$actual=CurrentBlob $dest
-        if($actual -ceq $before){continue}
-        if($actual -cne $row.sha){Fail 'ROLLBACK_TARGET_DRIFT'}
-        if($before -ceq 'ABSENT'){Remove-Item -LiteralPath $dest -Force;continue}
-        $saved=Join-Path $backup $row.path
-        if((CurrentBlob $saved) -cne $before){Fail 'ROLLBACK_BACKUP_DRIFT'}
-        $temp=$dest+'.g1-rca-restore-'+[Guid]::NewGuid().ToString('N')
-        [IO.File]::Copy($saved,$temp,$false)
-        [IO.File]::Replace($temp,$dest,(Join-Path $backup ($row.path+'.failed')))
-        if((CurrentBlob $dest) -cne $before){Fail 'ROLLBACK_HASH_DRIFT'}
-    }
-    if(!(WaitOwner $oldPid)){Fail 'ROLLBACK_OWNER_NOT_READY'}
-}
-
-function StageAVD19Profiles {
-    # Existing accepted profiles are read-only. Never copy or reenroll.
-    $profiles=Join-Path $env:LOCALAPPDATA 'TorrentTVVietsub\VieNeuBenchmark\profiles'
-    $rows=@(
-        @{name='duyen-ha-my-profile.npz';sha='ba9a7cb73da8482cb6470aaafaf1d41a2d5fa61a3b1b918ce37a6ec646700c73'},
-        @{name='avd19-hr01-profile.npz';sha='18ae1a25cde4a114a8723312d0bff812cd12786372ef8837b28c6ae5f9bb7bf7'},
-        @{name='avd19-hr03-profile.npz';sha='d33679e6d093c98c348b1255bb250814bf358cd49bf0142e2dfdd38cc4c0ab39'}
-    )
-    foreach($row in $rows){
-        $dest=Join-Path $profiles $row.name
-        ExactFile $dest
-        if((Get-FileHash -LiteralPath $dest -Algorithm SHA256).Hash.ToLowerInvariant() -cne $row.sha){Fail 'AVD19_PROFILE_DEST_DRIFT'}
-    }
-    $script:profileCount=3
-}
-function VerifyAVD19Catalog {
-    $root=Join-Path $env:LOCALAPPDATA 'TorrentTVVietsub\VieNeuBenchmark'
-    $p=Join-Path $installed 'p2-aisub'
-    $probe='import sys,pathlib; sys.path.insert(0,sys.argv[1]); from voiceover_vieneu import VieNeuOnnxSession; from voiceover_revision import AVD19_VOICE_IDS, ADAPTIVE_VOICE_IDS, SYNTHESIS_RECIPE_IDS, HM_V1_VOICE_ID, HR01_VOICE_ID, HR03_VOICE_ID, MA_V1_VOICE_ID, CINEMATIC_MASTERING_PROFILES; from voiceover_audio_store import _EQ; assert SYNTHESIS_RECIPE_IDS=={HM_V1_VOICE_ID:"avd19_r3_hm_t065_k25_p095",HR01_VOICE_ID:"avd19_r3_an_hr03_d33679e6_t080_k25_p095"}; assert CINEMATIC_MASTERING_PROFILES[MA_V1_VOICE_ID]=="ma_cinematic_v1" and CINEMATIC_MASTERING_PROFILES[HR03_VOICE_ID]=="mc_avd19_r3_e" and _EQ["mc_avd19_r3_e"]==((180,1.6,.6),(330,1.4,-.6),(3000,1.5,.8)); x=VieNeuOnnxSession(benchmark_root=pathlib.Path(sys.argv[2])); assert set(x.available_voice_ids())==ADAPTIVE_VOICE_IDS and len(AVD19_VOICE_IDS)==4; print("AVD19_CATALOG_OK")'
-    $out=@(& py -3 -I -B -c $probe $p $root 2>$null)
-    if($LASTEXITCODE -ne 0 -or $out.Count -ne 1 -or $out[0] -cne 'AVD19_CATALOG_OK'){Fail 'AVD19_CATALOG_NOT_READY'}
-}
-
-$original=[ordered]@{}
-try{
-    $task=Task
-    if([string]$task.State -notin @('Running','Ready')){Fail 'TASK_NOT_RUNNABLE'}
-    $oldPid=ReadReadyPid
-    $phase='BASELINE'
-    foreach($row in $recipe){
-        $dest=Destination $row;$actual=CurrentBlob $dest
-        $expected=if($null -eq $row.old){'ABSENT'}else{[string]$row.old}
-        if($actual -cne $expected -and $actual -cne $row.sha){Fail 'INSTALLED_BASELINE_DRIFT'}
-        $original[$row.path]=$actual
-        if($actual -ceq $row.sha){$count++}
-    }
-    $phase='PROFILE';StageAVD19Profiles
-    if($count -eq $recipe.Count){
-        VerifyAVD19Catalog
-        $code='ALREADY_INSTALLED';$newPid=$oldPid
-    }
-    else{
-        # Stage and back up source before waiting for the short retry window.
-        $phase='STAGE'
-        $stage=Join-Path $env:TEMP ('ttv-avd19-r3-install-'+$request.nonce)
-        [IO.Directory]::CreateDirectory($stage)|Out-Null
-        foreach($row in $recipe){
-            $file=Join-Path $stage $row.path
-            [IO.Directory]::CreateDirectory((Split-Path $file -Parent))|Out-Null
-            [IO.File]::WriteAllText($file,[string]$row.source,[Text.UTF8Encoding]::new($false))
-            if((CurrentBlob $file) -cne $row.sha){Fail 'SOURCE_HASH_DRIFT'}
-        }
-        $phase='COMPILE'
-        # Run exact staged adapter in disposable interpreter, no Owner changes.
-        $probe=Join-Path $stage 'pgs-preflight.py'
-        $codePy=@'
-import pathlib,sys
-for f in pathlib.Path(sys.argv[1]).rglob("*.py"):
-    compile(f.read_text(encoding="utf-8-sig"),str(f),"exec")
-print("PGS_PREFLIGHT_OK")
-'@
-        [IO.File]::WriteAllText($probe,$codePy,[Text.UTF8Encoding]::new($false))
-        $probeResult=@(& py -3 -I -B $probe $stage 2>$null)
-        if($LASTEXITCODE -ne 0 -or $probeResult.Count -ne 1 -or $probeResult[0] -cne 'PGS_PREFLIGHT_OK'){Fail 'PGS_RUNTIME_PREFLIGHT_FAILED'}
-        $phase='BACKUP'
-        $backup=Join-Path $owner ('backups\owner-avd19-r3-'+$request.nonce)
-        [IO.Directory]::CreateDirectory($backup)|Out-Null
-        foreach($row in $recipe){
-            if($original[$row.path] -eq 'ABSENT'){continue}
-            $file=Join-Path $backup $row.path
-            [IO.Directory]::CreateDirectory((Split-Path $file -Parent))|Out-Null
-            [IO.File]::Copy((Destination $row),$file,$false)
-            if((CurrentBlob $file) -cne $original[$row.path]){Fail 'BACKUP_HASH_MISMATCH'}
-        }
-        [IO.File]::WriteAllText((Join-Path $backup 'recovery.json'),(@{source_commit=$sourceCommit;original=$original;target=@($recipe|ForEach-Object{@{path=$_.path;sha=$_.sha}})}|ConvertTo-Json -Depth 5),[Text.UTF8Encoding]::new($false))
-        $phase='STOP';Quiesce; $null=NoWork -AfterStop
-        $markers=InflightSnapshot;$inflightBefore=$markers.Count
-        $phase='APPLY'
-        foreach($row in $recipe){
-            $dest=Destination $row
-            if((CurrentBlob $dest) -cne $original[$row.path]){Fail 'BASELINE_CHANGED'}
-            if($original[$row.path] -ceq $row.sha){continue}
-            $tmp=$dest+'.g1-rca-'+[Guid]::NewGuid().ToString('N')
-            [IO.File]::Copy((Join-Path $stage $row.path),$tmp,$false)
-            if((CurrentBlob $tmp) -cne $row.sha){Fail 'STAGE_HASH_DRIFT'}
-            $touched=$true
-            if($original[$row.path] -ceq 'ABSENT'){[IO.File]::Move($tmp,$dest)}
-            else{[IO.File]::Replace($tmp,$dest,(Join-Path $backup ($row.path+'.displaced')))}
-            if((CurrentBlob $dest) -cne $row.sha){Fail 'INSTALLED_HASH_DRIFT'}
-        }
-        $null=NoWork -AfterStop
-        $phase='START'
-        if(!(WaitOwner $oldPid)){Fail 'NEW_OWNER_NOT_READY'}
-        $newPid=ReadReadyPid
-        foreach($row in $recipe){if((CurrentBlob (Destination $row)) -cne $row.sha){Fail 'POSTSTART_HASH_DRIFT'}}
-        StageAVD19Profiles; VerifyAVD19Catalog
-        $count=$recipe.Count;$code='INSTALLED_OWNER_READY'
-        try {
-            $after=InflightSnapshot;$inflightAfter=$after.Count
-            $inflightPreserved=$true
-            foreach($key in $markers.Keys){
-                if(!$after.Contains($key) -or $after[$key] -cne $markers[$key]){$inflightPreserved=$false;break}
-            }
-        } catch {$inflightPreserved=$false}
-        if($browserProof.StartsWith('HISTORICAL:')){
-            try{$browserPreserved=((NativeClaimSnapshot) -ceq $browserProof)}catch{$browserPreserved=$false}
-            $browserClass='HISTORICAL_UNKNOWN_IDLE'
-        }elseif($browserProof -ceq 'NONE'){$browserClass='ABSENT'}
-    }
-}catch{
-    $reason=[string]$_.Exception.Message
-    if($stopped){
-        try{
-            if($touched){RestoreOriginal}
-            elseif(@(Workers).Count -eq 0){if(!(WaitOwner $oldPid)){Fail 'OLD_OWNER_NOT_READY'}}
-            else{
-                # No source was replaced. Restore scheduling without starting
-                # a duplicate while an exact Owner worker may still be alive.
-                Enable-ScheduledTask -TaskName $taskName -TaskPath '\' -ErrorAction Stop | Out-Null
-                Fail 'OWNER_STOP_UNCERTAIN'
-            }
-            $code='ROLLED_BACK_OWNER_READY';$count=0
-        }catch{$code='ROLLBACK_UNCERTAIN';$count=0}
-    }else{
-        $code=if($reason -cmatch '^SELECTOR_[A-Z0-9_]{1,80}$'){$reason}else{'PRESTOP_'+$phase}
-        $count=0
-    }
-}finally{
-    if($stage -and (Test-Path -LiteralPath $stage)){Remove-Item -LiteralPath $stage -Recurse -Force -ErrorAction SilentlyContinue}
-}
-$target=Join-Path $spool ('Receipts\g1-rca-install-'+$request.nonce+'.json')
-$record=@{schema='TTV-G1-RCA-OWNER-INSTALL-V1';nonce=$request.nonce;source=$sourceCommit;result=$code;phase=$phase;count=$count;old_pid=$oldPid;new_pid=$newPid;profile_sha256='';avd19_profile_count=$profileCount;native_claim_class=$browserClass;native_claim_preserved=$browserPreserved;inflight_before=$inflightBefore;inflight_after=$inflightAfter;inflight_preserved=$inflightPreserved}
 [IO.File]::WriteAllText($target,($record|ConvertTo-Json -Compress),[Text.UTF8Encoding]::new($false))
 Write-Output ('G1_RCA_OWNER_INSTALL='+$code)
