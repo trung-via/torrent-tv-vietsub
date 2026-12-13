@@ -1,9 +1,9 @@
 {
   "schema": "TTV-LAPTOP-HOSTOPS-OPERATION-V1",
-  "operation": "owner-mutiny-source-readonly",
-  "category": "diagnostics",
+  "operation": "owner-pr317-install",
+  "category": "owner-maintenance",
   "risk": "ROUTINE",
-  "script_path": "hostops/laptop-ops/operations/owner-mutiny-source-readonly.ps1",
-  "script_sha256": "fc8d36599cbf2998964b8017b149898c38d44cbd1bd8a2e5a4cb4ea63c67fef5",
+  "script_path": "hostops/laptop-ops/operations/owner-pr317-install.ps1",
+  "script_sha256": "b0ba7f2c9ac4ed203738dc97296b38e5e12a14a7011b10a9cd5c636c38054ae4",
   "arguments": []
 }

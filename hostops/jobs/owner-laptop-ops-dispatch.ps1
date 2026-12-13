@@ -685,6 +685,17 @@ for ($i=0; $i -lt $waitSeconds; $i++) {
         foreach($line in $v.lines){if($line -cnotmatch '^MUTINY_[A-Z_0-9]+=[A-Za-z0-9_,=.-]+$'){throw 'MUTINY_SOURCE_READ_INVALID'};Write-Output $line}
         return
     }
+    if ($receipt.operation -ceq 'owner-pr317-install') {
+        if($receipt.result -cne 'SUCCESS'){throw 'PR317_OWNER_OPERATION_FAILED'}
+        $v=Get-Content -LiteralPath (Join-Path $outbox ('pr317-install-'+$nonce+'.json')) -Raw|ConvertFrom-Json
+        if($v.schema -cne 'TTV-PR317-INSTALL-V1' -or $v.nonce -cne $nonce -or $v.source_commit -cne $commit -or $v.status -cnotmatch '^[A-Z_0-9]{3,140}$' -or $v.installed -lt 0 -or $v.installed -gt 2 -or $v.external_idle -cnotin @('NOT_RUN','IDLE','BUSY_OR_UNVERIFIED')){throw 'PR317_INSTALL_RECEIPT_UNBOUND'}
+        Write-Output ('PR317_INSTALL_STATUS='+$v.status)
+        Write-Output ('PR317_INSTALL_MODULES='+$v.installed)
+        Write-Output ('PR317_EXTERNAL_IDLE_PROBE='+$v.external_idle)
+        if($v.installed -ne 2 -or $v.status -cnotin @('PASS_TWO_MODULES_FRESH_OWNER','PASS_TWO_MODULES_FRESH_OWNER_PRIOR_CLAIMS_PRESERVED')){throw 'PR317_OWNER_HOLD'}
+        Write-Output 'PR317_OWNER_ONLY_EXISTING_APK_UNCHANGED'
+        return
+    }
     if ($receipt.operation -ceq 'owner-pr316-install') {
         if($receipt.result -cne 'SUCCESS'){throw 'PR316_OWNER_OPERATION_FAILED'}
         $v=Get-Content -LiteralPath (Join-Path $outbox ('pr316-install-'+$nonce+'.json')) -Raw|ConvertFrom-Json
