@@ -927,6 +927,7 @@ class EmbeddedSegment:
     ordinals: tuple[int, ...]
     handoff: object
     job: str
+    source_projected: bool = False
 
 
 @dataclass(frozen=True)
@@ -940,6 +941,7 @@ class EmbeddedAggregate:
     payload: bytes
     voice_runs: tuple[tuple[int, ...], ...] = ()
     cleared_count: int = 0
+    source_projected_ordinals: tuple[int, ...] = ()
 
     @property
     def index_complete(self):
@@ -947,7 +949,7 @@ class EmbeddedAggregate:
         return len(self.ordinals) + self.cleared_count == self.indexed_count
 
 
-def _segment_handoff(index, found, ordinals):
+def _segment_handoff(index, found, ordinals, *, project_source=False):
     from assumed_source_handoff import AssumedEnglishSubtitle
     from automatic_lean120_worker import _json_bytes
     from cue_pipeline import Cue, render
@@ -960,6 +962,10 @@ def _segment_handoff(index, found, ordinals):
     })).hexdigest()
     def cue_for_handoff(i, ordinal):
         start, end, text = found[ordinal]
+        if project_source:
+            text = _source_dialogue(text)
+            if text is None:
+                raise SmartSeekUnavailable("SMART_SEEK_SEGMENT_SOUND_ONLY")
         if index.bitmap_compression is not None:
             # OCR may include blank layout lines inside one visible cue. SRT
             # treats those as separators. Repair only the handoff projection:
@@ -977,22 +983,25 @@ def _segment_handoff(index, found, ordinals):
 
 
 def _segment_record(segment):
-    return {"schema": "TTV-EMBEDDED-SEGMENT-V1",
+    return {"schema": ("TTV-EMBEDDED-SEGMENT-SDH-R3" if segment.source_projected
+                       else "TTV-EMBEDDED-SEGMENT-V1"),
             "number": segment.number, "ordinals": list(segment.ordinals),
             "source_sha256": segment.handoff.source_sha256,
             "media_key": segment.handoff.media_key, "job": segment.job}
 
 
-def _segment_from_capture(saved, found, worker, number, ordinals):
+def _segment_from_capture(saved, found, worker, number, ordinals, *, project_source=False):
     if (type(number) is not int or number < 1
             or not isinstance(ordinals, tuple)
             or not 0 < len(ordinals) <= (20 if number == 1 else 120)
             or any(type(o) is not int or o not in found for o in ordinals)
             or tuple(sorted(set(ordinals))) != ordinals):
         raise SmartSeekUnavailable("SMART_SEEK_SEGMENT_ORDINAL_INVALID")
-    handoff = _segment_handoff(saved.index, found, ordinals)
+    projected = (project_source and _source_projection_enabled(saved) and
+                 any(_source_dialogue(found[o][2]) != found[o][2] for o in ordinals))
+    handoff = _segment_handoff(saved.index, found, ordinals, project_source=projected)
     return EmbeddedSegment(number, ordinals, handoff,
-                           worker.job_fingerprint(handoff))
+                           worker.job_fingerprint(handoff), projected)
 
 
 def read_segments(root, saved, worker):
@@ -1011,8 +1020,11 @@ def read_segments(root, saved, worker):
             row = json.loads(path.read_bytes())
             if not isinstance(row, dict) or not isinstance(row.get("ordinals"), list):
                 raise ValueError()
+            # Replay V1 source bytes exactly; only newly committed R3
+            # segments use the source projection. Existing paid jobs survive.
             seg = _segment_from_capture(saved, found, worker, n,
-                                        tuple(row["ordinals"]))
+                                        tuple(row["ordinals"]),
+                                        project_source=row.get("schema") == "TTV-EMBEDDED-SEGMENT-SDH-R3")
             # Refuse profile/job drift rather than creating another paid job.
             if row != _segment_record(seg) or used.intersection(seg.ordinals):
                 raise ValueError()
@@ -1052,7 +1064,7 @@ def adaptive_membership(root, saved, worker, playback, capture_sample, *, now=No
     if any(len(seg.ordinals) < 120 for seg in plans[1:]):
         return ()
     used = {o for seg in plans for o in seg.ordinals}
-    pending = tuple(sorted(set(found) - used))
+    pending = pending_dialogue_ordinals(saved, used)
     if not 0 < len(pending) < 120:
         return ()
     # Membership alone is not a paid/complete translation receipt.
@@ -1060,7 +1072,8 @@ def adaptive_membership(root, saved, worker, playback, capture_sample, *, now=No
     if aggregate is None or set(aggregate.ordinals) != used:
         return ()
     try:
-        candidate = _segment_from_capture(saved, found, worker, len(plans)+1, pending)
+        candidate = _segment_from_capture(saved, found, worker, len(plans)+1, pending,
+                                          project_source=True)
         if worker.profile_for_source(candidate.handoff) != worker.profile_for_source(plans[-1].handoff):
             return ()
         windows = worker.progressive_session(candidate.handoff,
@@ -1146,7 +1159,7 @@ def prepare_segments(root, saved, worker, *, fast_start=False, early_ordinals=()
                               saved.index.file_size)
     result = list(read_segments(root, saved, worker))
     used = {o for seg in result for o in seg.ordinals}
-    pending = sorted(set(found) - used)
+    pending = list(pending_dialogue_ordinals(saved, used))
     folder = _checkpoint_dir(root, saved.index.source_fingerprint)
     while pending:
         startup = fast_start and not result
@@ -1162,7 +1175,7 @@ def prepare_segments(root, saved, worker, *, fast_start=False, early_ordinals=()
                     or any(len(seg.ordinals) < 120 for seg in result[1:])):
                 break
         seg = _segment_from_capture(saved, found, worker, len(result) + 1,
-                                    tuple(pending[:limit]))
+                                    tuple(pending[:limit]), project_source=True)
         _commit_new(folder / ("segment-%05d.json" % seg.number),
                     _json_bytes(_segment_record(seg)))
         result.append(seg)
@@ -1182,7 +1195,10 @@ def aggregate_segments(root, saved, worker):
                               saved.index.file_size)
     translated = {}
     voice_runs = []
-    for seg in read_segments(root, saved, worker):
+    plans = read_segments(root, saved, worker)
+    source_projected = set()
+    used = {o for seg in plans for o in seg.ordinals}
+    for seg in plans:
         revision = R2OwnerProgressiveRegistry._committed_revision(worker, seg.handoff)
         if revision is None:
             continue
@@ -1194,6 +1210,8 @@ def aggregate_segments(root, saved, worker):
             if (cue.start_ms, cue.end_ms) != (start, end) or ordinal in translated:
                 raise SmartSeekUnavailable("SMART_SEEK_SEGMENT_VI_INVALID")
             translated[ordinal] = cue
+            if seg.source_projected:
+                source_projected.add(ordinal)
         # Freeze narration grouping at immutable completed segment boundaries.
         # Never group across missing ordinals or a later inserted segment.
         if revision.complete:
@@ -1215,7 +1233,10 @@ def aggregate_segments(root, saved, worker):
     return EmbeddedAggregate(saved.index.source_fingerprint, saved.index.sha256,
                              saved.index.track, ordinals, len(saved.index.points),
                              hashlib.sha256(payload).hexdigest(), payload,
-                             tuple(sorted(voice_runs)), len(saved.cleared))
+                             tuple(sorted(voice_runs)),
+                             len(saved.cleared) + len(set(found) - used) -
+                             len(pending_dialogue_ordinals(saved, used)),
+                             tuple(sorted(source_projected)))
 
 
 # Conservative presentation-only SDH projection. Keep source and LEAN120
@@ -1273,11 +1294,56 @@ def _square_stage_note(match, protected):
     return _SDH_SQUARE_NOTE.fullmatch(raw.rstrip("., ")) is not None
 
 
+# Numbers are not intrinsically dialogue. A numbered speaker/stage label
+# is metadata when its role and shape identify it as such. Never strip
+# arbitrary numerical strings (chapter headings, addresses, quantities).
+_NUMBERED_EN_ROLE = r"(?:man|men|woman|women|boy|girl|guy|person|voice|speaker|guard|soldier|officer|policeman|policewoman|cop|henchman|thug|fighter|driver|worker|passenger|crewman|crew|doctor|nurse|reporter|agent|attacker|customer|bystander|male|female|inmate|prisoner|sailor|mercenary|character|announcer|operator|voiceover)"
+_NUMBERED_EN_ACTION = r"(?:grunt\w*|groan\w*|breath\w*|pant\w*|gasp\w*|sigh\w*|cough\w*|laugh\w*|chuckl\w*|sniff\w*|sob\w*|cry\w*|whisper\w*|scream\w*|shout\w*|yell\w*|mutter\w*|murmur\w*|speak\w*|talk\w*|chatter\w*|sing\w*|humm\w*|whistl\w*|snarl\w*|growl\w*|struggl\w*|chok\w*|moan\w*|whimper\w*|exclaim\w*|curs\w*|respond\w*|say\w*|call\w*|retort\w*|answer\w*|react\w*|gurg\w*)"
+_NUMBERED_EN_LABEL = _NUMBERED_EN_ROLE + r"\s*#?\s*\d{1,2}"
+_NUMBERED_EN_STAGE = re.compile(
+    r"(?:" + _NUMBERED_EN_LABEL + r")(?:\s*(?:,|&|and)\s*" +
+    _NUMBERED_EN_LABEL + r")*(?:\s+(?:" + _NUMBERED_EN_ACTION +
+    r")(?:\s+(?:[a-z][a-z'-]*)){0,8})?", re.I)
+_NUMBERED_VI_ROLE = r"(?:người đàn ông|người phụ nữ|người nói|giọng nói|giọng nam|giọng nữ|nam|nữ|người|anh chàng|cô gái|chàng trai|lính|binh sĩ|cảnh sát|bảo vệ|tay súng|tên côn đồ|tên lính|người lính|tài xế|nhân viên|đặc vụ|nhân vật|giọng|phát thanh viên)"
+_NUMBERED_VI_LABEL = _NUMBERED_VI_ROLE + r"\s*(?:số\s*)?#?\s*\d{1,2}"
+_NUMBERED_VI_STAGE = re.compile(
+    r"(?:" + _NUMBERED_VI_LABEL + r")(?:\s*(?:,|&|và)\s*" +
+    _NUMBERED_VI_LABEL + r")*(?:\s+(?:rên|thở|hổn hển|cười|ho|khóc|hét|la|nói|thì thầm|lẩm bẩm|gầm|rít|gào|rên rỉ|hú|gọi|chửi|kêu)(?:\s+[\w’'-]+){0,8})?", re.I)
+
+
+def _numbered_stage(match, grammar):
+    if match.group(1) is None:
+        return False
+    text = " ".join(_STYLE.sub("", match.group(1)).split()).rstrip("., ")
+    return grammar.fullmatch(text) is not None
+
+
 def _sound_note(match):
     note = " ".join((match.group(1) or match.group(2)).split()).rstrip(".!,")
     if _SDH_EN.fullmatch(note) is not None:
         return True
-    return _square_stage_note(match, _SDH_EN_PROTECTED)
+    return (_numbered_stage(match, _NUMBERED_EN_STAGE) or
+            _square_stage_note(match, _SDH_EN_PROTECTED))
+
+
+def _source_dialogue(source):
+    """Classify against immutable EN; None means a sound-only cue."""
+    normalized = _STYLE.sub("", source)
+    if not any(_sound_note(m) for m in _ANNOTATION.finditer(normalized)):
+        return source
+    cleaned = _ANNOTATION.sub(lambda m: "" if _sound_note(m) else m.group(), normalized)
+    return "\n".join(line.strip() for line in cleaned.splitlines() if line.strip()) or None
+
+
+def _source_projection_enabled(saved):
+    return saved.index.source_language == "en" and saved.index.bitmap_compression is None
+
+
+def pending_dialogue_ordinals(saved, used):
+    """New work only; immutable historical segment membership is never changed."""
+    enabled = _source_projection_enabled(saved)
+    return tuple(o for o, _, _, text in saved.cues
+                 if o not in used and (not enabled or _source_dialogue(text) is not None))
 
 
 _SDH_VI = re.compile(
@@ -1296,6 +1362,8 @@ _SDH_VI = re.compile(
 
 def _vi_sound_note(match):
     note = " ".join(_STYLE.sub("", match.group(1) or match.group(2)).split())
+    if _numbered_stage(match, _NUMBERED_VI_STAGE):
+        return True
     if _SDH_VI_PROTECTED.search(note):
         return False
     if _SDH_VI.fullmatch(note.rstrip(".!,")) is not None:
@@ -1309,9 +1377,7 @@ def _sdh_projection_text(source, translated):
     notes = [m for m in annotations if _sound_note(m)]
     if not notes:
         return translated
-    def en_note(m):
-        return "" if _sound_note(m) else m.group()
-    if not _ANNOTATION.sub(en_note, source).strip():
+    if _source_dialogue(source) is None:
         return None
     targets = list(_ANNOTATION.finditer(translated))
     remove = set()
@@ -1348,6 +1414,12 @@ def clean_embedded_display(saved, aggregate):
         start, end, source = found[ordinal]
         if (start, end) != (cue.start_ms, cue.end_ms):
             raise SmartSeekUnavailable("SMART_SEEK_SEGMENT_VI_INVALID")
+        # New segments already translated the clean EN dialogue. Do not
+        # map the old source's discarded annotations onto translated speech.
+        if ordinal in aggregate.source_projected_ordinals:
+            source = _source_dialogue(source)
+            if source is None:
+                raise SmartSeekUnavailable("SMART_SEEK_SEGMENT_SOUND_ONLY")
         text = _sdh_projection_text(source, cue.text)
         if text is not None:
             visible[ordinal] = replace(cue, text=text)
