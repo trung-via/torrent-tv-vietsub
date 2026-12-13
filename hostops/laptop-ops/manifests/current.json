@@ -1,9 +1,9 @@
 {
   "schema": "TTV-LAPTOP-HOSTOPS-OPERATION-V1",
-  "operation": "owner-pr313-install",
+  "operation": "owner-pr315-install",
   "category": "owner-maintenance",
   "risk": "ROUTINE",
-  "script_path": "hostops/laptop-ops/operations/owner-pr313-install.ps1",
-  "script_sha256": "3e6a64c8781aba83c4834dd6aacd6ae82890cda590238b472510775e36804a5b",
+  "script_path": "hostops/laptop-ops/operations/owner-pr315-install.ps1",
+  "script_sha256": "8d6387086ff1549edc7718791ec6cff339d8357e87da09555ec8dcbb16e8766b",
   "arguments": []
 }
