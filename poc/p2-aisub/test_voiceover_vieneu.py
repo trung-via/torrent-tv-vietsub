@@ -10,10 +10,12 @@ from voiceover_vieneu import VieNeuOnnxSession
 class FakeEngine:
     def __init__(self):
         self.calls = []
+        self.sampling_calls = []
         self.closed = False
 
-    def infer_stream(self, text, *, voice):
+    def infer_stream(self, text, *, voice, **sampling):
         self.calls.append((text, voice))
+        self.sampling_calls.append(sampling)
         yield [0.0, 0.1]
         yield [0.2]
 
@@ -75,7 +77,11 @@ class VieNeuAdapterTests(unittest.TestCase):
         self.assertEqual(factory.call_count, 1)
         self.assertEqual([v for _, v in engine.calls], [
             {"speaker_emb": "ma-embedding", "codes": "hr01-codes"},
-            {"speaker_emb": "hm-embedding", "codes": "hr01-codes"}, hr01, hr03])
+            {"speaker_emb": "hm-embedding", "codes": "hr01-codes"},
+            {"speaker_emb": "hr01-embedding", "codes": "hr03-codes"}, hr03])
+        self.assertEqual(engine.sampling_calls, [{},
+            {"temperature": .65, "top_k": 25, "top_p": .95},
+            {"temperature": .8, "top_k": 25, "top_p": .95}, {}])
         self.assertEqual(session.available_voice_ids(), ("mai_anh_v3turbo_385_int8_cpu8_avd1",))
 
     def test_avd19_availability_is_reference_bound(self):
@@ -86,7 +92,10 @@ class VieNeuAdapterTests(unittest.TestCase):
                 "mai_anh_v3turbo_385_int8_cpu8_avd1", HA_MY_VOICE_ID, *AVD19_VOICE_IDS})
         with patch.object(session, "_profile_available", side_effect=lambda n, h: n == "avd19-hr01-profile.npz"):
             self.assertEqual(set(session.available_voice_ids()), {
-                "mai_anh_v3turbo_385_int8_cpu8_avd1", MA_V1_VOICE_ID, HR01_VOICE_ID})
+                "mai_anh_v3turbo_385_int8_cpu8_avd1", MA_V1_VOICE_ID})
+        with patch.object(session, "_profile_available", side_effect=lambda n, h: n == "avd19-hr03-profile.npz"):
+            self.assertEqual(set(session.available_voice_ids()), {
+                "mai_anh_v3turbo_385_int8_cpu8_avd1", HR03_VOICE_ID})
         with self.assertRaisesRegex(ValueError, "PROFILE_MISSING"):
             list(session.stream(NarrationCue(1, 0, 1500, "Xin chào", "a"*64), voice_id=HR03_VOICE_ID))
 
