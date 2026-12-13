@@ -92,10 +92,10 @@ def main():
     r2=clean_embedded_display(prior,ag)
     import types
     from urllib.request import urlopen
-    url="https://raw.githubusercontent.com/trung-via/torrent-tv-vietsub/92de9b22d00125433a7cd70ecc191557c212a377/poc/p2-sub-discovery/owner_embedded_smart_seek.py"
+    url="https://raw.githubusercontent.com/trung-via/torrent-tv-vietsub/f8911fb7b8338ad88c5df3714fcf96228a95f786/poc/p2-sub-discovery/owner_embedded_smart_seek.py"
     with urlopen(url,timeout=20) as response:
         data=response.read(200000)
-    if hashlib.sha1(b"blob "+str(len(data)).encode()+b"\0"+data).hexdigest()!="d94c565c0f12cce0bc39994427161d956cabe0c8": raise ValueError("CANDIDATE_BLOB_DRIFT")
+    if hashlib.sha1(b"blob "+str(len(data)).encode()+b"\0"+data).hexdigest()!="3063339515569f7b0fa52ff9700ddb18a2208683": raise ValueError("CANDIDATE_BLOB_DRIFT")
     candidate=types.ModuleType("sdh_r3_candidate")
     candidate.__file__=str(installed)
     sys.modules[candidate.__name__]=candidate
