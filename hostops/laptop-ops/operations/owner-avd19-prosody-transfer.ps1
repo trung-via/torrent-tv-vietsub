@@ -1,4 +1,4 @@
-# AVD19: isolated six-arm reference-code transfer audition; no training or production write.
+# AVD19-R3: isolated profile and mastering audition for three voices; no production write.
 $ErrorActionPreference='Stop'
 Set-StrictMode -Version Latest
 if($env:GITHUB_ACTIONS -ceq 'true' -or -not [Environment]::UserInteractive){throw 'OWNER_CONTEXT_REQUIRED'}
@@ -13,7 +13,8 @@ if(!(Test-Path -LiteralPath $exe -PathType Leaf) -or ![IO.Path]::GetFullPath($ex
 if(Test-Path -LiteralPath $root){throw 'AVD19_RECONCILE_EXISTING'}
 New-Item -ItemType Directory -Path $root -ErrorAction Stop|Out-Null
 $code=@'
-import hashlib,json,sys,wave,time,os,statistics
+import hashlib,json,sys,wave,time,os,statistics,math
+from array import array
 from pathlib import Path
 from importlib.metadata import version
 import numpy as np
@@ -21,9 +22,87 @@ from huggingface_hub import hf_hub_download
 from vieneu import Vieneu
 downloads,out=map(Path,sys.argv[1:3])
 base=Path(os.environ["LOCALAPPDATA"])/"TorrentTVVietsub"/"VieNeuBenchmark"
-prior=downloads/"TorrentTV-AVD19-Voices-f3ee4da7802a483ab145af455f16f15a"
+prior=base/"profiles"
 sha=lambda p:hashlib.sha256(p.read_bytes()).hexdigest()
-result={"status":"FAILED","stage":"PROFILE_VERIFY","voices":{}}
+result={"status":"FAILED","stage":"PROFILE_VERIFY","voices":{},"lab":"AVD19-R3"}
+_MAX_SAMPLES = 1_440_000  # 30 seconds at 48 kHz
+_MAX_BYTES = 3_000_000
+
+
+# Bounded, dependency-free IIR approximation of the audition EQ, not a
+# verbatim FFT mastering port. Same sample clock; no tempo/pitch/word edits.
+_EQ = {
+    "ma_cinematic_v1": ((200, 1.6, 1.0), (350, 1.4, -1.1), (2400, 1.6, 1.5)),
+    "hm_cinematic_v1": ((190, 1.6, 0.6), (2800, 1.6, 1.0), (6700, 1.4, -1.6)),
+    "reference_cinematic_v1": (),  # Same high-pass/level/peak policy, no voice-specific EQ.
+}
+_TARGET_RMS = 10 ** (-22 / 20)
+_PEAK_LIMIT = 10 ** (-3 / 20)
+_MAX_GAIN = 10 ** (6 / 20)
+
+
+def _biquad(samples: array, b0: float, b1: float, b2: float,
+            a0: float, a1: float, a2: float) -> None:
+    # Direct form II transposed, one independent state per complete cue.
+    b0, b1, b2, a1, a2 = (v / a0 for v in (b0, b1, b2, a1, a2))
+    z1 = z2 = 0.0
+    for i, x in enumerate(samples):
+        y = b0 * x + z1
+        z1 = b1 * x - a1 * y + z2
+        z2 = b2 * x - a2 * y
+        samples[i] = y
+
+
+def _master_pcm(raw: bytes, profile: str, rate: int) -> bytes:
+    if profile not in _EQ or rate != 48_000 or not raw or len(raw) % 2:
+        raise ValueError("VOICEOVER_MASTERING_INPUT_INVALID")
+    pcm = array("h")
+    pcm.frombytes(raw)
+    if sys.byteorder != "little":
+        pcm.byteswap()
+    if len(pcm) > _MAX_SAMPLES:
+        raise ValueError("VOICEOVER_AUDIO_TOO_LONG")
+    x = array("d", (v / 32768 for v in pcm))
+    # 75Hz second-order high-pass; remove DC/rumble before profile EQ.
+    w = 2 * math.pi * 75 / rate
+    c, a = math.cos(w), math.sin(w) / math.sqrt(2)
+    _biquad(x, (1 + c) / 2, -(1 + c), (1 + c) / 2, 1 + a, -2 * c, 1 - a)
+    for hz, bandwidth, gain in _EQ[profile]:
+        w = 2 * math.pi * hz / rate
+        sn, c = math.sin(w), math.cos(w)
+        a = sn * math.sinh(math.log(2) / 2 * bandwidth * w / sn)
+        amp = 10 ** (gain / 40)
+        _biquad(x, 1 + a * amp, -2 * c, 1 - a * amp,
+                1 + a / amp, -2 * c, 1 - a / amp)
+    # Gentle 2:1 compression above -20dBFS, 20ms RMS blocks. Interpolate
+    # between block centres rather than introduce discontinuous gain steps.
+    block = rate // 50
+    gains = []
+    for start in range(0, len(x), block):
+        part = x[start:start + block]
+        rms = math.sqrt(sum(v * v for v in part) / len(part))
+        gains.append(min(1.0, math.sqrt(0.1 / max(rms, 1e-12))))
+    for i, v in enumerate(x):
+        at = i / block - 0.5
+        left = max(0, min(len(gains) - 1, math.floor(at)))
+        right = min(left + 1, len(gains) - 1)
+        fraction = max(0.0, min(1.0, at - left))
+        x[i] = v * (gains[left] + (gains[right] - gains[left]) * fraction)
+    peak = max(map(abs, x))
+    rms = math.sqrt(sum(v * v for v in x) / len(x))
+    if not math.isfinite(peak) or not math.isfinite(rms):
+        raise ValueError("VOICEOVER_MASTERING_NONFINITE")
+    if peak == 0:
+        return raw
+    # Cue RMS target, never boost a quiet cue more than 6dB, leave 3dB
+    # sample-peak headroom for the existing TV mixer. No added/deleted frames.
+    gain = min(_MAX_GAIN, _TARGET_RMS / max(rms, 1e-12), _PEAK_LIMIT / peak)
+    out = array("h", (round(v * gain * 32767) for v in x))
+    if sys.byteorder != "little":
+        out.byteswap()
+    return out.tobytes()
+
+_EQ.update({"hm_trial":((190,1.6,.8),(2700,1.5,.5),(6200,1.4,-2.0)), "an_trial":((210,1.6,.8),(310,1.4,-.5),(2600,1.5,1.0)), "mc_trial":((180,1.6,.6),(330,1.4,-.6),(3000,1.5,.8))})
 def profile(p,digest):
     assert p.is_file() and not p.is_symlink() and sha(p)==digest
     with np.load(p,allow_pickle=False) as data:
@@ -67,13 +146,10 @@ def write_wav(p,pcm):
         assert w.readframes(w.getnframes())==pcm
     return sha(p)
 def main():
-    failed=downloads/"TorrentTV-AVD19-Prosody-009e0385cc2e42259ba854f7ffdd0f3a"
-    old=json.loads((failed/"result.json").read_bytes())
-    assert old["status"]=="FAILED" and old["stage"]=="PROFILE_VERIFY" and old["voices"]=={} and not list(failed.glob("*.wav"))
     assert version("vieneu")=="3.8.5"
     donor_hashes={"HR01":"18ae1a25cde4a114a8723312d0bff812cd12786372ef8837b28c6ae5f9bb7bf7","HR03":"d33679e6d093c98c348b1255bb250814bf358cd49bf0142e2dfdd38cc4c0ab39"}
     assert not prior.is_symlink()
-    donors={k:profile(prior/(k+"-profile.npz"),v) for k,v in donor_hashes.items()}
+    donors={k:profile(prior/("avd19-"+k.lower()+"-profile.npz"),v) for k,v in donor_hashes.items()}
     hm_path=base/"profiles"/"duyen-ha-my-profile.npz"
     hm_hash="ba9a7cb73da8482cb6470aaafaf1d41a2d5fa61a3b1b918ce37a6ec646700c73"
     hm=profile(hm_path,hm_hash)
@@ -97,46 +173,57 @@ def main():
         ma_emb,ma_codes=engine._resolve_ref("Mai Anh",None,True,True)
         ma={"speaker_emb":np.asarray(ma_emb),"codes":np.asarray(ma_codes)}
         assert ma["speaker_emb"].size and ma["codes"].size and ma["codes"].dtype.kind in "iu"
-        targets={"MA":ma,"HM":hm}
+        targets={"MA":ma,"HM":hm,"AN":donors["HR01"],"MC":donors["HR03"]}
         encoder=engine.engine._ensure_speaker_encoder()
         result["stage"]="SYNTHESIS"
-        # Same exact text and default sampling for all arms; no seed support assumed.
-        # One stochastic draw per clip, not a training or identity guarantee.
+        # Current recipe controls, one alternate ref and one sampling-only arm per target.
+        # Compare EQ on identical baseline PCM; no extra synthesis for EQ.
+        specs={"MA":[("B","HR01",.8)],"HM":[("B","HR01",.8),("P","HR03",.8),("T","HR01",.65)],
+               "AN":[("B","HR01",.8),("P","HR03",.8),("T","HR01",.65)],
+               "MC":[("B","HR03",.8),("P","HR01",.8),("T","HR03",.65)]}
+        current_eq={"MA":"ma_cinematic_v1","HM":"hm_cinematic_v1","AN":"reference_cinematic_v1","MC":"reference_cinematic_v1"}
+        trial_eq={"HM":"hm_trial","AN":"an_trial","MC":"mc_trial"}
+        result["eq_trials"]={k:_EQ[v] for k,v in trial_eq.items()}
         for target,original in targets.items():
-            for arm,donor in (("V0",None),("V1","HR01"),("V2","HR03")):
+            for arm,donor,temp in specs[target]:
                 label=target+"-"+arm
-                voice={"speaker_emb":original["speaker_emb"],"codes":original["codes"] if donor is None else donors[donor]["codes"]}
-                clips=[];parts=[];t0=time.perf_counter()
+                voice={"speaker_emb":original["speaker_emb"],"codes":donors[donor]["codes"]}
+                clips=[];parts=[];eqclips=[];eqparts=[];t0=time.perf_counter()
                 for i,text in enumerate(texts,1):
                     t=time.perf_counter()
-                    audio=np.concatenate([np.asarray(a,dtype=np.float32).reshape(-1) for a in engine.infer_stream(text,voice=voice,temperature=.8,top_k=25,top_p=.95)])
+                    audio=np.concatenate([np.asarray(a,dtype=np.float32).reshape(-1) for a in engine.infer_stream(text,voice=voice,temperature=temp,top_k=25,top_p=.95)])
                     dt=round((time.perf_counter()-t)*1000)
-                    assert audio.size>4800 and audio.size<=48000*40 and np.isfinite(audio).all() and np.max(np.abs(audio))>.001
-                    pcm=(np.clip(audio,-1,1)*32767).astype("<i2").tobytes()
+                    assert audio.size>4800 and audio.size<=_MAX_SAMPLES and np.isfinite(audio).all() and np.max(np.abs(audio))>.001
+                    raw=(np.clip(audio,-1,1)*32767).astype("<i2").tobytes()
+                    pcm=_master_pcm(raw,current_eq[target],48000)
+                    assert len(pcm)==len(raw)
                     f=out/(label+"-demo-%d.wav"%i)
                     row=metrics(audio);row.update(index=i,sha256=write_wav(f,pcm),synthesis_ms=dt)
-                    # Compare generated speech using the same local encoder.
-                    # Similarity is a proxy, not identity proof.
                     emb=encoder.embed(audio,48000)
                     row["target_cosine"]=cosine(emb,original["speaker_emb"])
-                    row["hr01_cosine"]=cosine(emb,donors["HR01"]["speaker_emb"])
-                    row["hr03_cosine"]=cosine(emb,donors["HR03"]["speaker_emb"])
                     clips.append(row);parts.append(pcm)
-                demo=out/(label+"-Audition.wav")
-                digest=write_wav(demo,(b"\0\0"*24000).join(parts))
-                result["voices"][label]={"status":"PASS","donor":donor or "ORIGINAL","demo_sha256":digest,"clips":clips,"total_ms":round((time.perf_counter()-t0)*1000)}
+                    if arm=="B" and target in trial_eq:
+                        eqpcm=_master_pcm(raw,trial_eq[target],48000)
+                        assert len(eqpcm)==len(pcm)
+                        eqrow=metrics(np.frombuffer(eqpcm,dtype="<i2").astype(np.float32)/32768)
+                        eqrow.update(index=i,sha256=write_wav(out/(target+"-E-demo-%d.wav"%i),eqpcm))
+                        eqclips.append(eqrow);eqparts.append(eqpcm)
+                digest=write_wav(out/(label+"-Audition.wav"),(b"\\0\\0"*24000).join(parts))
+                result["voices"][label]={"status":"PASS","donor":donor,"temperature":temp,"mastering":current_eq[target],"demo_sha256":digest,"clips":clips,"total_ms":round((time.perf_counter()-t0)*1000)}
+                if eqparts:
+                    digest=write_wav(out/(target+"-E-Audition.wav"),(b"\\0\\0"*24000).join(eqparts))
+                    result["voices"][target+"-E"]={"status":"PASS","donor":donor,"temperature":temp,"mastering":trial_eq[target],"demo_sha256":digest,"clips":eqclips,"same_pcm_as":label}
                 (out/"partial.json").write_text(json.dumps(result,ensure_ascii=True),encoding="utf-8")
         assert sha(hm_path)==hm_hash
-        for k,v in donor_hashes.items():assert sha(prior/(k+"-profile.npz"))==v
-        assert len(result["voices"])==6
-        # Blind montages for each original voice: randomized deterministic order
-        # independent of audible results; key stored locally separately.
-        order={"MA":["V2","V0","V1"],"HM":["V1","V2","V0"]}
+        for k,v in donor_hashes.items():assert sha(prior/("avd19-"+k.lower()+"-profile.npz"))==v
+        assert len(result["voices"])==13
+        # Local blind comparisons; no audio or text uploaded.
+        order={"HM":["P","B","E","T"],"AN":["E","T","B","P"],"MC":["T","P","E","B"]}
         for target,arms in order.items():
             parts=[]
             for arm in arms:
                 with wave.open(str(out/(target+"-"+arm+"-Audition.wav")),"rb") as w:parts.append(w.readframes(w.getnframes()))
-            write_wav(out/(target+"-Blind.wav"),(b"\0\0"*72000).join(parts))
+            write_wav(out/(target+"-Blind.wav"),(b"\\0\\0"*72000).join(parts))
         (out/"Blind-key.json").write_text(json.dumps(order),encoding="utf-8")
         result.update(status="PASS",stage="DONE",sdk=version("vieneu"),subjective_listening="UNVERIFIED",source_profiles_unchanged=True)
     finally:
@@ -168,7 +255,7 @@ foreach($arg in @('-I','-B',$f,$downloads,$root)){$si.ArgumentList.Add($arg)}
 $p=[Diagnostics.Process]::Start($si)
 try{
  $o=$p.StandardOutput.ReadToEndAsync();$e=$p.StandardError.ReadToEndAsync()
- if(!$p.WaitForExit(480000)){$p.Kill($true);$p.WaitForExit();throw 'AVD19_DEMO_TIMEOUT'}
+ if(!$p.WaitForExit(620000)){$p.Kill($true);$p.WaitForExit();throw 'AVD19_DEMO_TIMEOUT'}
  $stdout=$o.GetAwaiter().GetResult();$stderr=$e.GetAwaiter().GetResult()
  [IO.File]::WriteAllText((Join-Path $root 'stderr.txt'),$stderr)
  if($p.ExitCode -ne 0 -or $stdout -notmatch '(?m)^AVD19_PROSODY_RESULT_WRITTEN\r?$'){throw 'AVD19_DEMO_FAILED'}
