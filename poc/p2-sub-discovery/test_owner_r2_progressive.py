@@ -119,6 +119,20 @@ class EmbeddedSdhCleanTests(unittest.TestCase):
                 self.assertEqual(clean(source, vi), vi)
                 self.assertEqual(_source_dialogue(source), source)
 
+    def test_r3_described_roles_and_source_aligned_ordinals(self):
+        from owner_embedded_smart_seek import _sdh_projection_text as clean, _source_dialogue
+        for source in ("[Masked man 2 grunts softly]", "[Security guard 1 in Spanish]",
+                       "[Man 2 pants, groans]", "[Man 2 clears throat]"):
+            with self.subTest(source=source):
+                self.assertIsNone(_source_dialogue(source))
+        self.assertEqual(clean("[Masked man 2 grunts softly] Run.", "[Kẻ đeo mặt nạ 2 rên nhẹ] Chạy."), "Chạy.")
+        self.assertEqual(clean("[Guard 1 groans] Run.", "[Kẻ gác cửa 1 rên]\n[tiếng rên]\nChạy."), "Chạy.")
+        self.assertEqual(clean("[Man 2 grunts] Run.", "[Nhân vật 3]\nChạy."), "[Nhân vật 3]\nChạy.")
+        self.assertEqual(_source_dialogue("[Tell man 2 to go]"), "[Tell man 2 to go]")
+        self.assertEqual(_source_dialogue("[Man 2 says I know]"), "[Man 2 says I know]")
+        self.assertEqual(_source_dialogue("[Chapter 2]"), "[Chapter 2]")
+        self.assertEqual(clean("[Man 2 grunts] Run.", "[Bạn có 2 đô la không?] Chạy."), "[Bạn có 2 đô la không?] Chạy.")
+
     def test_projection_retains_raw_counts_and_exact_timestamps(self):
         from types import SimpleNamespace
         from unittest.mock import patch
