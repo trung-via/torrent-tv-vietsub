@@ -106,6 +106,19 @@ class EmbeddedSdhCleanTests(unittest.TestCase):
             "[NGƯỜI ĐÀN ÔNG]\n[Tôi biết.]\nChờ ở đây."),
             "[Tôi biết.]\nChờ ở đây.")
 
+    def test_r3_numbered_roles_do_not_override_numeric_dialogue(self):
+        from owner_embedded_smart_seek import _sdh_projection_text as clean, _source_dialogue
+        self.assertIsNone(clean("[MAN #2 GRUNTING]", "[NGƯỜI ĐÀN ÔNG SỐ 2 RÊN]"))
+        self.assertIsNone(clean("[Woman 1 sighs]", "[Người phụ nữ 1 thở dài]"))
+        self.assertEqual(clean("[MAN 2] Leave now.", "[NGƯỜI ĐÀN ÔNG 2] Rời đi ngay."), "Rời đi ngay.")
+        self.assertEqual(_source_dialogue("[Man 2 gasps] Leave now."), "Leave now.")
+        for source, vi in (("[Chapter 2]", "[Chương 2]"), ("[Room 101]", "[Phòng 101]"),
+                           ("[Man 2: Stay here]", "[Người đàn ông 2: Ở đây]"),
+                           ("[Do you have 2 dollars?]", "[Bạn có 2 đô la không?]")):
+            with self.subTest(source=source):
+                self.assertEqual(clean(source, vi), vi)
+                self.assertEqual(_source_dialogue(source), source)
+
     def test_projection_retains_raw_counts_and_exact_timestamps(self):
         from types import SimpleNamespace
         from unittest.mock import patch
@@ -136,6 +149,50 @@ class EmbeddedSdhCleanTests(unittest.TestCase):
 
 
 class R2RollingTests(unittest.TestCase):
+    def test_r3_new_segments_clean_en_and_legacy_receipts_replay(self):
+        from owner_embedded_smart_seek import (
+            EmbeddedIndex, EmbeddedCapture, save_capture, read_segments,
+            prepare_segments, aggregate_segments, translate_segments,
+            clean_embedded_display, _segment_from_capture, _segment_record,
+            _checkpoint_dir, _validate_capture, pending_dialogue_ordinals,
+        )
+        from automatic_lean120_worker import _commit_new, _json_bytes
+        from cue_pipeline import parse_cues
+        texts = ("[MAN 1 GRUNTS]", "Wait.", "[MAN 2 PANTS]",
+                 "[MAN 2] Go now.", "[Chapter 2]")
+        idx = EmbeddedIndex(FP, 10000, 6, 1000000, 0, 10000,
+                            "c"*64, tuple((i*2000,i*10,0) for i in range(len(texts))))
+        saved = EmbeddedCapture(idx, tuple((i,i*2000,i*2000+1000,t)
+            for i,t in enumerate(texts)), "SMART_SEEK_PARTIAL", len(texts))
+        save_capture(self.cache, saved)
+        legacy = _segment_from_capture(saved, _validate_capture(saved, FP, 10000),
+                                       self.worker, 1, (0,1))
+        path = _checkpoint_dir(self.cache, FP) / "segment-00001.json"
+        _commit_new(path, _json_bytes(_segment_record(legacy)))
+        self.worker.run_embedded_segment(legacy.handoff, continuation=False)
+        committed = {p:p.read_bytes() for p in self.state.rglob("batch-*.json")}
+        old = path.read_bytes()
+        self.assertEqual(pending_dialogue_ordinals(saved,{0,1}),(3,4))
+        plans = prepare_segments(self.cache, saved, self.worker, fast_start=True)
+        self.assertEqual(plans[0],legacy)
+        self.assertEqual(plans[1].ordinals,(3,4))
+        self.assertTrue(plans[1].source_projected)
+        self.assertEqual([c.text for c in parse_cues(plans[1].handoff.source_bytes,"srt")],
+                         ["Go now.", "[Chapter 2]"])
+        self.assertEqual(read_segments(self.cache,saved,self.worker),plans)
+        ag = translate_segments(self.cache,saved,self.worker,fast_start=True)
+        self.assertEqual(ag.ordinals,(0,1,3,4))
+        self.assertEqual(ag.cleared_count,1)
+        self.assertTrue(ag.index_complete)
+        self.assertEqual(ag.source_projected_ordinals,(3,4))
+        display = clean_embedded_display(saved,ag)
+        self.assertEqual(display.ordinals,(1,3,4))
+        self.assertTrue(display.index_complete)
+        self.assertEqual(path.read_bytes(),old)
+        self.assertTrue(committed)
+        self.assertEqual(committed,{p:p.read_bytes() for p in committed})
+        self.assertEqual(len(self.provider.calls),2)
+
     def test_composed_r2_recycles_authenticated_sessions_without_voice(self):
         from types import SimpleNamespace
         from unittest import mock
