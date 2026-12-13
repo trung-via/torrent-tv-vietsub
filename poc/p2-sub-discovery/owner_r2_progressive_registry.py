@@ -561,7 +561,7 @@ class R2OwnerProgressiveRegistry(P3OwnerReadyRegistry):
         state. The source identity is stable across growing ordinal coverage.
         This seam is only used by a composition supplying the verified reader.
         """
-        from owner_embedded_smart_seek import aggregate_segments
+        from owner_embedded_smart_seek import aggregate_segments, clean_embedded_display
         from owner_selected_file_resolver import TorrServerSelectedFile
         from agy_v13_native_producer import retained_native_no_source
         with self._lock:
@@ -621,7 +621,11 @@ class R2OwnerProgressiveRegistry(P3OwnerReadyRegistry):
 
         def identity(capture):
             idx = capture.index
-            doc = json.dumps({"schema": "TTV-P4-EMBEDDED-INDEX-V1",
+            # Separate the cleaned presentation/voice identity from raw
+            # legacy audio and feed receipts; no LEAN120 identity changes.
+            doc = json.dumps({"schema": ("TTV-P4-EMBEDDED-INDEX-SDH-CLEAN-V1"
+                                         if idx.source_language == "en" else
+                                         "TTV-P4-EMBEDDED-INDEX-V1"),
                               "fingerprint": idx.source_fingerprint,
                               "size": idx.file_size, "track": idx.track,
                               "index": idx.sha256}, sort_keys=True,
@@ -647,7 +651,8 @@ class R2OwnerProgressiveRegistry(P3OwnerReadyRegistry):
                         or (record.id, record.path, record.length) !=
                            (selected.id, selected.path, selected.length)):
                     raise P3ReadyRejected("P4_EMBEDDED_SOURCE_CHANGED")
-                aggregate = aggregate_segments(flow.cache_root, snapshot, flow.worker)
+                aggregate = clean_embedded_display(snapshot,
+                    aggregate_segments(flow.cache_root, snapshot, flow.worker))
                 live = verify_mode()
                 if p4_key_from_verified_current(media, live) != media_key:
                     raise P3ReadyRejected("P4_EMBEDDED_MEDIA_KEY_CHANGED")
