@@ -693,6 +693,19 @@ for ($i=0; $i -lt $waitSeconds; $i++) {
         if(@($v.lines|Where-Object{$_ -clike 'SDH_AUDIT_ERROR=*'}).Count -gt 0){throw 'SDH_READ_INCOMPLETE'}
         return
     }
+    if ($receipt.operation -ceq 'owner-pr318-install') {
+        if($receipt.result -cne 'SUCCESS'){throw 'PR318_OWNER_OPERATION_FAILED'}
+        $v=Get-Content -LiteralPath (Join-Path $outbox ('pr318-install-'+$nonce+'.json')) -Raw|ConvertFrom-Json
+        if($v.schema -cne 'TTV-PR318-INSTALL-V1' -or $v.nonce -cne $nonce -or $v.source_commit -cne $commit -or $v.status -cnotmatch '^[A-Z_0-9]{3,140}$' -or $v.installed -lt 0 -or $v.installed -gt 2 -or $v.external_idle -cnotin @('NOT_RUN','IDLE','BUSY_OR_UNVERIFIED')){throw 'PR318_INSTALL_RECEIPT_UNBOUND'}
+        Write-Output ('PR318_INSTALL_STATUS='+$v.status)
+        Write-Output ('PR318_INSTALL_MODULES='+$v.installed)
+        Write-Output ('PR318_EXTERNAL_IDLE_PROBE='+$v.external_idle)
+        if($v.installed -ne 2 -or $v.status -cnotin @('PASS_TWO_MODULES_FRESH_OWNER','PASS_TWO_MODULES_FRESH_OWNER_PRIOR_CLAIMS_PRESERVED')){throw 'PR318_OWNER_HOLD'}
+        Write-Output 'PR318_OWNER_TWO_MODULES_VERIFIED_BEFORE_APK'
+        & (Join-Path $env:GITHUB_WORKSPACE 'hostops/jobs/g1-sdh-r2-318-tv-install.ps1')
+        if(!$?){throw 'PR318_TV_INSTALL_FAILED'}
+        return
+    }
     if ($receipt.operation -ceq 'owner-pr317-install') {
         if($receipt.result -cne 'SUCCESS'){throw 'PR317_OWNER_OPERATION_FAILED'}
         $v=Get-Content -LiteralPath (Join-Path $outbox ('pr317-install-'+$nonce+'.json')) -Raw|ConvertFrom-Json
