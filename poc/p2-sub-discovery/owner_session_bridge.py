@@ -621,6 +621,10 @@ def _poll_private_events_locked(
             continue
         retry = _retry_file(inbox, event.event_id)
         claim = inbox / ("claim-" + event.event_id)
+        # A yielded worker may have released the durable claim while its
+        # current invocation is still unwinding. Never admit it twice.
+        if claim in _ACTIVE_EVENT_CLAIMS:
+            continue
         # Complete an interrupted handoff only if the claim itself contains
         # the explicit pre-provider receipt from that attempt.
         with _PREPROVIDER_RELEASE_LOCK:
