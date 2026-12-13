@@ -7,13 +7,39 @@ $p2=Join-Path $base 'P2\auto-lean120-state'
 $sp=Join-Path $env:ProgramData 'TorrentTVVietsub\LaptopHostOps'
 $q=Get-Content -LiteralPath (Join-Path $sp 'Requests\request.json') -Raw|ConvertFrom-Json
 $code=@'
-import sys,pathlib,json,re,hashlib
+import sys,pathlib,json,re,hashlib,os,time,importlib.util
 from dataclasses import replace
 root,cache,state=map(pathlib.Path,sys.argv[1:])
 sys.path[:0]=[str(root/"app"/"poc"/p) for p in ("p2-sub-discovery","p2-aisub","p3-vietsub-trigger")]
 def emit(k,v): print("SDH_"+k+"="+str(v))
 def fail_provider(*a,**k): raise AssertionError("NO_PROVIDER")
 def main():
+    # Read-only observation of active Owner and staged exact candidate.
+    snap_path=pathlib.Path(os.environ["ProgramData"])/"TorrentTVVietsub/OwnerBridge/Diagnostics/owner-snapshot.json"
+    snap=json.loads(snap_path.read_bytes())
+    emit("SNAPSHOT_AGE_SEC",max(0,int(time.time()-snap["snapshot_utc_epoch"])))
+    emit("SNAPSHOT_READY",snap.get("status")=="READY_FRESH")
+    emit("P2_INFLIGHT",snap["p2"]["inflight_count"])
+    emit("P2_PENDING",snap["p2"]["pending_events"])
+    emit("P3_STATE",snap["p3_state"])
+    emit("ACTIVE_LOCKS",sum(1 for p in state.glob("*/active.lock")))
+    def blob(p):
+        b=p.read_bytes().replace(b"\r\n",b"\n")
+        return hashlib.sha1(b"blob "+str(len(b)).encode()+b"\0"+b).hexdigest()
+    installed=root/"app/poc/p2-sub-discovery/owner_embedded_smart_seek.py"
+    candidate_hash="45739607e3ece1ecee7f687f4a1ef5e2af3b792c"
+    installed_match=blob(installed)==candidate_hash
+    emit("CLEAN_INSTALLED",installed_match)
+    if not installed_match:
+        candidates=[p for p in (root/"staged-releases").glob("pr317-*/owner_embedded_smart_seek.py") if p.is_file() and not p.is_symlink() and blob(p)==candidate_hash]
+        if not candidates: raise ValueError("STAGED_CANDIDATE_MISSING")
+        # Load verified candidate in this isolated diagnostic process only.
+        # No write to app, no Owner restart, no provider.
+        spec=importlib.util.spec_from_file_location("owner_embedded_smart_seek",candidates[-1])
+        module=importlib.util.module_from_spec(spec)
+        sys.modules[spec.name]=module
+        spec.loader.exec_module(module)
+    emit("EXACT_CANDIDATE_PROJECTION",True)
     from owner_session_bridge import _authorized_selection
     from owner_selected_file_resolver import history_key
     from owner_embedded_smart_seek import load_manual_capture,aggregate_segments,clean_embedded_display,read_segments
