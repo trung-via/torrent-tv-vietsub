@@ -27,19 +27,11 @@ def main():
         b=p.read_bytes().replace(b"\r\n",b"\n")
         return hashlib.sha1(b"blob "+str(len(b)).encode()+b"\0"+b).hexdigest()
     installed=root/"app/poc/p2-sub-discovery/owner_embedded_smart_seek.py"
-    candidate_hash="45739607e3ece1ecee7f687f4a1ef5e2af3b792c"
-    installed_match=blob(installed)==candidate_hash
+    candidate_hash="6bbe35f826b66b21d0d2eb28313035765a82ade4"
+    registry=root/"app/poc/p2-sub-discovery/owner_r2_progressive_registry.py"
+    installed_match=blob(installed)==candidate_hash and blob(registry)=="eb01d3dea3f4d28715ed871596c9c539ed81f592"
     emit("CLEAN_INSTALLED",installed_match)
-    if not installed_match:
-        candidates=[p for p in (root/"staged-releases").glob("pr317-*/owner_embedded_smart_seek.py") if p.is_file() and not p.is_symlink() and blob(p)==candidate_hash]
-        if not candidates: raise ValueError("STAGED_CANDIDATE_MISSING")
-        # Load verified candidate in this isolated diagnostic process only.
-        # No write to app, no Owner restart, no provider.
-        spec=importlib.util.spec_from_file_location("owner_embedded_smart_seek",candidates[-1])
-        module=importlib.util.module_from_spec(spec)
-        sys.modules[spec.name]=module
-        spec.loader.exec_module(module)
-    emit("EXACT_CANDIDATE_PROJECTION",True)
+    if not installed_match: raise ValueError("R2_INSTALLED_HASH_DRIFT")
     from owner_session_bridge import _authorized_selection
     from owner_selected_file_resolver import history_key
     from owner_embedded_smart_seek import load_manual_capture,aggregate_segments,clean_embedded_display,read_segments
@@ -77,25 +69,10 @@ def main():
     before={p:hashlib.sha256(p.read_bytes()).hexdigest() for p in files}
     raw=aggregate_segments(cache,saved,worker)
     if raw is None: raise ValueError("RAW_NOT_READY")
-    r1=clean_embedded_display(saved,raw)
-    if r1 is None: raise ValueError("R1_NOT_READY")
     import owner_embedded_smart_seek as sdh_module
-    # Exact candidate projection injected into THIS isolated process only.
-    # No installed code, files, checkpoint or Owner process modification.
-    candidate_projection = "_SDH_EN = re.compile(\n    r\"(?:(?:distant |loud |soft |faint |dramatic |tense |ominous |\"\n    r\"upbeat |gentle |background |suspenseful |indistinct )*\"\n    r\"(?:music(?: plays| continues| stops| fades(?: out| in)?)?|\"\n    r\"gunfire|gunshots?|explosions?|footsteps?|thunder|applause|\"\n    r\"cheering|clapping|screaming|whispering|inaudible|\"\n    r\"(?:engine|motor|vehicle|car|truck)s? (?:revving|revs|roaring|roars|\"\n    r\"starts?|stops?|rumbling|rumbles|idling|humming)|\"\n    r\"(?:door|phone|bell|alarm|siren)s? (?:closes?|closing|opens?|opening|\"\n    r\"slams?|slamming|rings?|ringing|sounds?|blaring|beeps?|beeping)|\"\n    r\"(?:laugh(?:s|ing|ter)?|chuckl(?:es|ing)|sigh(?:s|ing)?|gasp(?:s|ing)?|\"\n    r\"grunt(?:s|ing)?|groan(?:s|ing)?|cough(?:s|ing)?|pant(?:s|ing)?|\"\n    r\"breath(?:ing|es)|sniff(?:s|ing)?|sob(?:s|bing)?)))\", re.I)\n\n\n# In the embedded English caption convention, square-bracketed stage\n# notes are metadata, not dialogue. Mutiny's residual audit found 269\n# such notes and no parenthetical notes. Do not classify arbitrary\n# parenthetical text or remove obvious bracketed speech/on-screen text.\n_SDH_EN_PROTECTED = re.compile(\n    r\"(?:\\b(?:i|you|we|he|she|they|it|me|us|him|her|them|my|your|\"\n    r\"our|their|mine|yours|ours|theirs|not|never|don't|can't|won't|\"\n    r\"isn't|wasn't|what|why|where|when|who|how)\\b|\"\n    r\"^(?:please|yes|no|hello|hi|hey|okay|ok|wait|stop|go|come|\"\n    r\"look|listen|play|turn|put|take|give|tell|keep|let|welcome|\"\n    r\"help|run|leave|open|close|get|do|say|read|exit|entrance|danger|\"\n    r\"chapter|title|sign|text|on[- ]screen|translation|written|\"\n    r\"subtitles?|caption|copyright|the end)\\b|\"\n    r\"[:?\\\"“”♪♫]|\\d)\", re.I)\n_SDH_VI_PROTECTED = re.compile(\n    r\"(?:\\b(?:tôi|chúng tôi|chúng ta|chúng mình|mình|bạn|\"\n    r\"của tôi|của anh|của em|của bạn|đừng|hãy|tại sao|\"\n    r\"làm gì|bao giờ|ở đâu|là gì|đúng không)\\b|\"\n    r\"^(?:xin chào|chào|vâng|dạ|không|có|được|đi|đến|đợi|\"\n    r\"dừng|mở|đóng|nghe|nhìn|chơi|cứu|chú ý|lối ra|lối vào|\"\n    r\"cấm|chương|tiêu đề|biển báo|dòng chữ|văn bản|trên màn hình|\"\n    r\"bản dịch|hết phim)\\b|[:?\\\"“”♪♫]|\\d)\", re.I)\n_ANNOTATION = re.compile(r\"\\[([^\\[\\]\\n]+)\\]|\\(([^()\\n]+)\\)\")\n_STYLE = re.compile(r\"</?(?:i|b|u)\\s*>\", re.I)\n# Do not infer a stage note from punctuation alone: only the explicit\n# square-bracket convention plus a bounded non-sentence note shape.\n_SDH_SQUARE_NOTE = re.compile(r\"[\\w][\\w\\s'’&,./-]{0,159}\\Z\")\n\n\ndef _square_stage_note(match, protected):\n    if match.group(1) is None:\n        return False\n    raw = \" \".join(_STYLE.sub(\"\", match.group(1)).split())\n    if not raw or protected.search(raw) or \"!\" in raw:\n        return False\n    return _SDH_SQUARE_NOTE.fullmatch(raw.rstrip(\"., \")) is not None\n\n\ndef _sound_note(match):\n    note = \" \".join((match.group(1) or match.group(2)).split()).rstrip(\".!,\")\n    if _SDH_EN.fullmatch(note) is not None:\n        return True\n    return _square_stage_note(match, _SDH_EN_PROTECTED)\n\n\n_SDH_VI = re.compile(\n    r\"^(?:tiếng(?:\\s+.+)?|âm thanh(?:\\s+.+)?|nhạc(?:\\s+.+)?|\"\n    r\"(?:nhạc nền|bản nhạc|động cơ|máy móc|kim loại|còi|chuông)\"\n    r\"(?:\\s+.+)?|(?:cả hai|mọi người|người đàn ông|người phụ nữ|\"\n    r\"ai đó|đám đông)\\s+(?:rên|thở|cười|ho|khóc|hét|nói không rõ|\"\n    r\"nói lí nhí|lẩm bẩm)(?:\\s+.+)?|\"\n    r\"(?:rồ ga|thở dốc|thở dài|thở hổn hển|cười khúc khích|\"\n    r\"cười lớn|cười|ho|khóc|rên|hét|vỗ tay|không nghe rõ|\"\n    r\"nói không rõ|nói lí nhí|lẩm bẩm|lạch cạch|leng keng|\"\n    r\"rầm rầm|ầm ầm|rì rầm|xì xào|rít lên|gầm rú)\"\n    r\"(?:\\s+(?:lớn|nhẹ|khẽ|to|liên tục|từ xa|ở xa|không rõ))?)$\",\n    re.I)\n\n\ndef _vi_sound_note(match):\n    note = \" \".join(_STYLE.sub(\"\", match.group(1) or match.group(2)).split())\n    if _SDH_VI_PROTECTED.search(note):\n        return False\n    if _SDH_VI.fullmatch(note.rstrip(\".!,\")) is not None:\n        return True\n    return _square_stage_note(match, _SDH_VI_PROTECTED)\n\ndef _sdh_projection_text(source, translated):\n    \"\"\"Project paired EN/VI cues; never rewrite the stored translation.\"\"\"\n    source = _STYLE.sub(\"\", source)\n    annotations = list(_ANNOTATION.finditer(source))\n    notes = [m for m in annotations if _sound_note(m)]\n    if not notes:\n        return translated\n    def en_note(m):\n        return \"\" if _sound_note(m) else m.group()\n    if not _ANNOTATION.sub(en_note, source).strip():\n        return None\n    targets = list(_ANNOTATION.finditer(translated))\n    remove = set()\n    if len(targets) == len(annotations):\n        remove.update(t.start() for a, t in zip(annotations, targets)\n                      if _sound_note(a) and _vi_sound_note(t))\n    elif len(notes) == len(annotations):\n        # Translation may split one sound annotation into several, or omit\n        # some of them. All EN annotations are known SDH; remove only\n        # independently recognizable VI sound descriptions.\n        remove.update(t.start() for t in targets if _vi_sound_note(t))\n    if not remove:\n        return translated\n    clean = _ANNOTATION.sub(lambda m: \"\" if m.start() in remove else m.group(), translated)\n    clean = \"\\n\".join(line.strip() for line in clean.splitlines()\n                      if _STYLE.sub(\"\", line).strip())\n    # Never erase a mixed cue if the translation did not retain dialogue.\n    return clean if _STYLE.sub(\"\", clean).strip() else translated"
-    if hashlib.sha256(candidate_projection.encode("utf-8")).hexdigest() != "1955a80b10d114c0a236755d6ea154d377f6898fc50d77e31e032dd15d2d50ac":
-        raise ValueError("R2_PROJECTION_HASH_DRIFT")
-    exec(compile(candidate_projection,"<verified-r2-projection>","exec"), vars(sdh_module))
     clean=clean_embedded_display(saved,raw)
     if clean is None: raise ValueError("CLEAN_NOT_READY")
-    emit("R2_PROJECTION_EXACT",True)
-    emit("R1_VISIBLE",len(r1.ordinals))
-    emit("R2_VISIBLE",len(clean.ordinals))
-    emit("R2_EXTRA_REMOVED",len(set(r1.ordinals)-set(clean.ordinals)))
-    r1_by=dict(zip(r1.ordinals,parse_cues(r1.payload,"srt")))
-    r2_by=dict(zip(clean.ordinals,parse_cues(clean.payload,"srt")))
-    emit("R2_EXTRA_MIXED_CLEANED",sum(r1_by[o].text!=c.text for o,c in r2_by.items() if o in r1_by))
-    emit("R2_NO_REINTRODUCED",not (set(clean.ordinals)-set(r1.ordinals)))
+    emit("R2_INSTALLED_PROJECTION",True)
     original=dict(zip(raw.ordinals,parse_cues(raw.payload,"srt")))
     display=dict(zip(clean.ordinals,parse_cues(clean.payload,"srt")))
     removed=set(original)-set(display)
@@ -144,8 +121,14 @@ def main():
         def tv(*args): return call("-s",serial,*args)
         if tv("shell","getprop","ro.product.model").strip()!=b"MiTV-ASTR0": raise ValueError("TV_IDENTITY")
         pkg="com.spacesarmat.omp.test"
-        pid=tv("shell","pidof",pkg).strip().decode("ascii")
-        if not re.fullmatch(r"\d+",pid): raise ValueError("TV_APP_NOT_RUNNING")
+        paths=tv("shell","pm","path",pkg).decode("utf-8").strip()
+        if not re.fullmatch(r"package:/data/app/[^\r\n]+/base\.apk",paths): raise ValueError("TV_APK_PATH")
+        apk_hash=tv("shell","sha256sum",paths[8:]).decode("ascii").split()[0]
+        emit("TV_R2_APK_HASH_MATCH",apk_hash=="bc2d825e7c06871653226c7bd26dff564163c21dcafdcb876d77ba8a8404c4c2")
+        if apk_hash!="bc2d825e7c06871653226c7bd26dff564163c21dcafdcb876d77ba8a8404c4c2": raise ValueError("TV_APK_HASH_DRIFT")
+        try: pid=tv("shell","pidof",pkg).strip().decode("ascii")
+        except Exception: pid=""
+        emit("TV_APP_RUNNING",bool(re.fullmatch(r"\d+",pid)))
         emit("TV_DEVICE_MATCH",True)
         try:
             data=tv("exec-out","run-as",pkg,"cat","shared_prefs/p1-production-subtitles.xml")
@@ -164,6 +147,7 @@ def main():
                     mode=prefs.get(pref+"."+key,"")
                     emit("TV_"+pref.upper(),mode.upper() if mode in ("embedded","auto","f3") else "UNKNOWN")
         except Exception: emit("TV_SAVED_PREFS","READ_UNAVAILABLE")
+        if not re.fullmatch(r"\d+",pid): return
         log=tv("logcat","-d","-v","epoch","-t","4000","--pid="+pid,"-s","TorrentTV-Vietsub:I").decode("utf-8","replace")
         events=[]
         for line in log.splitlines():
