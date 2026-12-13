@@ -36,6 +36,7 @@ _EQ = {
     "ma_cinematic_v1": ((200, 1.6, 1.0), (350, 1.4, -1.1), (2400, 1.6, 1.5)),
     "hm_cinematic_v1": ((190, 1.6, 0.6), (2800, 1.6, 1.0), (6700, 1.4, -1.6)),
     "reference_cinematic_v1": (),  # Same high-pass/level/peak policy, no voice-specific EQ.
+    "mc_avd19_r3_e": ((180, 1.6, .6), (330, 1.4, -.6), (3000, 1.5, .8)),
 }
 _TARGET_RMS = 10 ** (-22 / 20)
 _PEAK_LIMIT = 10 ** (-3 / 20)
