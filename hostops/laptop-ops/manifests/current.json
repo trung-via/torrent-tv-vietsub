@@ -4,6 +4,6 @@
   "category": "diagnostics",
   "risk": "ROUTINE",
   "script_path": "hostops/laptop-ops/operations/owner-avd19-prosody-transfer.ps1",
-  "script_sha256": "0ef6bd850c38ffd87ce539c10a7fef51967242ffd20d2c454eb148bf25082279",
+  "script_sha256": "7794c582fef006408ff15f23816c63b893c1e97b7d3edc2680b055a782f64fc1",
   "arguments": []
 }
