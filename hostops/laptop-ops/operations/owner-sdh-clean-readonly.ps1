@@ -109,6 +109,45 @@ def main():
     emit("R2_SOURCE_PROTECTED_SQUARE",sum(sdh_module._SDH_EN_PROTECTED.search(m.group(1)) is not None for o in remaining for m in sdh_module._ANNOTATION.finditer(found[o]) if m.group(1) is not None))
     emit("R2_TARGET_SQUARE_VISIBLE",sum(bool(re.search(r"\[[^\]\n]+\]",c.text)) for c in display.values()))
     emit("R2_ONLY_SOUND_NEVER_DISPLAYED",all(o not in display for o in original if sdh_module._sdh_projection_text(found[o],original[o].text) is None))
+    emit("INDEX_TOTAL",len(saved.index.points))
+    emit("CAPTURE_LAST_SEC",max(t[2] for t in saved.cues)//1000)
+    emit("RAW_LAST_SEC",max(c.end_ms for c in original.values())//1000)
+    emit("CLEAN_LAST_SEC",max(c.end_ms for c in display.values())//1000)
+    emit("CLEAN_FIRST_SEC",min(c.start_ms for c in display.values())//1000)
+    marker=cache/(".history-generation-"+fp)
+    emit("GENERATION_CHANGED_AFTER_PREVIOUS_FULL",marker.is_file() and marker.stat().st_mtime>1797139803)
+    emit("GENERATION_AGE_SEC",max(0,int(time.time()-marker.stat().st_mtime)) if marker.is_file() else 0)
+    bare=[o for o,c in display.items() if sdh_module._SDH_EN.fullmatch(sdh_module._STYLE.sub("",found[o]).strip().rstrip(".!,")) and not sdh_module._ANNOTATION.search(found[o])]
+    emit("UNBRACKETED_EN_SOUND_VISIBLE",len(bare))
+    # Existing trace only, no private text or event identifiers leave the machine.
+    trace=root/"diagnostics/owner-full.log"
+    if trace.is_file() and not trace.is_symlink():
+        with trace.open("rb") as h:
+            h.seek(max(0,trace.stat().st_size-2_000_000))
+            tail=h.read().decode("utf-8","replace")
+        rows=[line for line in tail.splitlines() if "OWNER_FULL_TRACE" in line and fp in line and e["tv_session_id"] in line]
+        reasons=re.findall(r"'reason': '(SMART_SEEK_[A-Z0-9_]+)'","\n".join(rows))
+        emit("EXACT_SESSION_TRACE_EVENTS",len(rows))
+        emit("LAST_CAPTURE_REASON",reasons[-1] if reasons else "NOT_OBSERVED")
+        emit("SESSION_RETRY_PROGRESS",sum("'progress_retry': True" in line for line in rows))
+    # Preserve historical generations; compare only matching file length and index digest.
+    previous=[]
+    from owner_embedded_smart_seek import load_capture
+    for folder in (cache/".embedded-en").iterdir():
+        if folder.name==scope or not folder.is_dir() or folder.is_symlink() or not re.fullmatch("[a-f0-9]{64}",folder.name): continue
+        paths=[p for p in folder.glob("capture-*.json") if re.fullmatch(r"capture-\d{5}\.json",p.name) and not p.is_symlink()]
+        if not paths: continue
+        p=max(paths,key=lambda x:x.name)
+        if p.stat().st_size>16_000_000: continue
+        try:
+            d=json.loads(p.read_bytes())["payload"]["index"]
+            if d["file_size"]!=saved.index.file_size or d["sha256"]!=saved.index.sha256 or d["track"]!=saved.index.track: continue
+            prior=load_capture(cache,folder.name,selected.length)
+            if prior is not None:
+                previous.append(len(prior.cues))
+        except (ValueError,KeyError,OSError,TypeError): continue
+    emit("OTHER_MATCHING_INDEX_GENERATIONS",len(previous))
+    emit("OTHER_MATCHING_MAX_CAPTURE",max(previous,default=0))
     adb=pathlib.Path(r"C:\TOOL\Android-SDK\platform-tools\adb.exe")
     def call(*args):
         p=subprocess.run([str(adb),*args],capture_output=True,timeout=8)
