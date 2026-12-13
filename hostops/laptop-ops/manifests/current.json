@@ -4,6 +4,6 @@
   "category": "diagnostics",
   "risk": "ROUTINE",
   "script_path": "hostops/laptop-ops/operations/owner-sdh-clean-readonly.ps1",
-  "script_sha256": "0ae561c9476b8dc3ad7bf12bef29ffe884d6c0ea68b0bf590a71681c64af21e7",
+  "script_sha256": "30aa50f05b8398fe4b161c635b105b75356a137f85f8b9c3fafff7284dc983e5",
   "arguments": []
 }
