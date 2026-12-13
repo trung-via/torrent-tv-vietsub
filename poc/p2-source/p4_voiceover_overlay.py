@@ -886,8 +886,8 @@ def patch_reset_session(text: str) -> str:
             uri == null || (index to uri) !in resetSavedTracks
         }
     }''')
-    return once(text, '        request = r\\n        resume = LongArray',
-                '        resetSavedTracks.clear()\\n        request = r\\n        resume = LongArray')
+    return once(text, '        request = r\n        resume = LongArray',
+                '        resetSavedTracks.clear()\n        request = r\n        resume = LongArray')
 
 
 def patch_vlc(text: str) -> str:
