@@ -323,3 +323,8 @@ Human selected MA-V1 and HM-V1 from exact audition run 48900010469, and HR01/HR0
 
 ## 2026-12-12 — AVD-20 · Cinematic Audio Balance (Human approved)
 TV-only optional original VLC audio attenuation, 0/10/15/20/30%, default 15%, persisted locally. Apply stable gain in VOICE/BOTH (not per syllable/cue); restore exact prior VLC volume in SUBS/OFF, unbind, media/engine replacement/release. Use existing VLC thread and native volume API; no global Android volume, narration gain, new service, Owner/P4/cache/retranslation changes or forced PCM. Passthrough effectiveness and real Redmi sound remain unverified until playback observation. Revert APK/source for rollback; retain data.
+
+
+## 2026-12-13 — AVD19-R3 selected profile refinement (Human approved)
+
+Human listening selected HM-T, AN-P and MC-E from successful run 49126351725; decision #184 comment 7675274727. Mai Anh unchanged. HM uses original embedding + HR01 codes, temperature .65/top_k25/top_p.95; AN uses HR01 embedding + HR03 codes, .8/25/.95, requires both verified assets; MC retains original synthesis, selected EQ (180/1.6/+0.6,330/1.4/-0.6,3000/1.5/+0.8). Keep stable wire IDs, version changed synthesis/mastering keys for individual/grouped cues; old WAVs remain for rollback. No new profiles, worker, retranslation, APK rebuild or TV changes required by source scope. Exact Owner deployment and real playback acceptance pending.
