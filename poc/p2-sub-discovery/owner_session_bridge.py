@@ -51,6 +51,9 @@ _FULL_LOG = None
 _FULL_LOG_LOCK = threading.RLock()
 _ENQUEUE_LOCK = threading.RLock()
 _PREPROVIDER_RELEASE_LOCK = threading.RLock()
+# In-memory custody only; durable event claims remain unchanged.
+_ACTIVE_EVENT_CLAIMS: set[Path] = set()
+_RESET_OWNER_EPOCH: float | None = None
 
 
 class _OwnerLogTee:
@@ -452,6 +455,56 @@ def _parse_event(path: Path) -> LocalEvent:
     return LocalEvent(event["event_id"], video, fp, session, coordinates)
 
 
+def reset_external_idle() -> bool:
+    """Read-only Windows observation of outstanding dedicated provider/capture processes.
+    No termination, retry, browser navigation, or secret output.
+    """
+    import subprocess
+    import shutil
+    if os.name != "nt":
+        return False
+    ps = shutil.which("pwsh")
+    if not ps:
+        return False
+    script = r"""
+$ErrorActionPreference='Stop'
+$active=@(Get-CimInstance Win32_Process -ErrorAction Stop | Where-Object {
+    $_.ProcessId -ne $PID -and (
+      $_.Name -match '^(agy|agy-cli|ffmpeg|ffprobe)(\.exe)?$' -or
+      ([string]$_.CommandLine -match '(?i)TTV_AGY_PROMPT|TTV_AGY_CLI|TTV_SESSION_SETTINGS|--output-format\s+stream-json|\.native-v13[\\/]|auto-lean120-state[\\/]')
+    )
+})
+if($active.Count -eq 0){'IDLE'}else{'BUSY'}
+"""
+    try:
+        result = subprocess.run([ps, "-NoProfile", "-NonInteractive", "-Command", script],
+                                capture_output=True, text=True, timeout=10)
+        return result.returncode == 0 and result.stdout.strip() == "IDLE"
+    except (OSError, subprocess.SubprocessError):
+        return False
+
+
+def _historical_reset_claim(claim: Path, retry: Path) -> bool:
+    # Singleton Owner acquired at startup; a claim predating this instance
+    # cannot be its live thread. External descendants still need observation.
+    if _RESET_OWNER_EPOCH is None or claim.is_symlink() or not claim.is_file():
+        return False
+    st = claim.stat()
+    if max(st.st_ctime, st.st_mtime) >= _RESET_OWNER_EPOCH:
+        return False
+    if st.st_size > 256:
+        return False
+    if claim.read_bytes() != b"CLAIMED_DO_NOT_AUTO_REPLAY\n":
+        try:
+            if not _retry_state(claim)[0]:
+                return False
+        except (ValueError, OSError):
+            return False
+    if retry.exists() or retry.is_symlink():
+        _retry_state(retry)
+    return True
+
+
 def reset_idle_history(*, owner_root: Path, cache_root: Path, fingerprint: str,
                        verify_current: Callable[[], object], invalidate: Callable[[], object],
                        reconcile_pending: Callable[[Path], bool] | None = None) -> str:
@@ -477,21 +530,33 @@ def reset_idle_history(*, owner_root: Path, cache_root: Path, fingerprint: str,
         if terminal.exists() or terminal.is_symlink():
             if terminal.is_symlink() or not terminal.is_file() or terminal.stat().st_size > 4096:
                 raise ValueError("RESET_HISTORY_NATIVE_UNTRUSTED")
-            if json.loads(terminal.read_text("utf-8")).get("status") == "ACCESS_BLOCKED":
+            record = json.loads(terminal.read_text("utf-8"))
+            if (record.get("status") == "ACCESS_BLOCKED"
+                    or "ACCESS_BLOCKED" in str(record.get("reason", ""))):
                 raise ValueError("RESET_HISTORY_ACCESS_BLOCKED")
         idle = []
+        historical = False
         for path in sorted(inbox.glob("event-*.json")):
             event = _parse_event(path)
             if event.source_fingerprint != fingerprint:
                 continue
             claim = inbox / ("claim-" + event.event_id)
+            retry = _retry_file(inbox, event.event_id)
+            if claim in _ACTIVE_EVENT_CLAIMS:
+                raise ValueError("RESET_HISTORY_BUSY_OR_UNKNOWN_ACTIVE_CLAIM")
             if claim.exists() or claim.is_symlink():
-                raise ValueError("RESET_HISTORY_BUSY_OR_UNKNOWN")
-            idle.append((path, event.event_id))
+                if not _historical_reset_claim(claim, retry):
+                    raise ValueError("RESET_HISTORY_BUSY_OR_UNKNOWN_CLAIM")
+                historical = True
+            if retry.exists() or retry.is_symlink():
+                _retry_state(retry)
+            idle.append((path, event.event_id, claim, retry))
+        if historical and not reset_external_idle():
+            raise ValueError("RESET_HISTORY_BUSY_OR_UNKNOWN_EXTERNAL_EFFECT")
         verify_current()
         if matching_pending:
             if reconcile_pending is None or not reconcile_pending(job):
-                raise ValueError("RESET_HISTORY_BUSY_OR_UNKNOWN")
+                raise ValueError("RESET_HISTORY_BUSY_OR_UNKNOWN_BROWSER")
             # The exact pending claim must really have been released.
             if pending.is_symlink() or (pending.exists() and (
                     not pending.is_file() or pending.stat().st_size > 256
@@ -500,8 +565,12 @@ def reset_idle_history(*, owner_root: Path, cache_root: Path, fingerprint: str,
             verify_current()
         # Rename the active event first: even an interrupted reset must
         # not requeue an old request under the fresh namespace.
-        for path, event_id in idle:
+        for path, event_id, claim, retry in idle:
+            # Move the event out of active polling first, retain all audit bytes.
             os.replace(path, inbox / ("event-" + event_id + ".reset"))
+            for evidence in (claim, retry):
+                if evidence.exists():
+                    os.replace(evidence, evidence.with_name(evidence.name + ".reset"))
         result = advance_history_after_idle(cache_root, fingerprint, expected_scope=scope)
         invalidate()
         return result
@@ -552,6 +621,10 @@ def _poll_private_events_locked(
             continue
         retry = _retry_file(inbox, event.event_id)
         claim = inbox / ("claim-" + event.event_id)
+        # A yielded worker may have released the durable claim while its
+        # current invocation is still unwinding. Never admit it twice.
+        if claim in _ACTIVE_EVENT_CLAIMS:
+            continue
         # Complete an interrupted handoff only if the claim itself contains
         # the explicit pre-provider receipt from that attempt.
         with _PREPROVIDER_RELEASE_LOCK:
@@ -695,12 +768,22 @@ def _poll_private_events_locked(
                 _remove_finished_retry(retry)
                 emit("OWNER_BRIDGE_EVENT_BLOCKED_NO_RETRY")
                 emit("OWNER_BRIDGE_BLOCK_REASON=" + _safe_block_reason(exc))
-        if submit is None:
-            run_claimed()
-        else:
-            # The same Owner process retains claims, isolated P2 per-film
-            # state and the existing model adapter; only scheduling changes.
-            submit(run_claimed)
+        _ACTIVE_EVENT_CLAIMS.add(claim)
+
+        def run_with_custody(work=run_claimed, held_claim=claim):
+            try:
+                work()
+            finally:
+                with _ENQUEUE_LOCK:
+                    _ACTIVE_EVENT_CLAIMS.discard(held_claim)
+        try:
+            if submit is None:
+                run_with_custody()
+            else:
+                submit(run_with_custody)
+        except BaseException:
+            _ACTIVE_EVENT_CLAIMS.discard(claim)
+            raise
     return processed
 
 
@@ -872,7 +955,9 @@ def run_owner_agent(*, private_root: Path, cache_root: Path, state_root: Path,
 
     # OS releases the process mutex on Windows logoff/crash; durable
     # D2/Gemini one-post/inflight claims are never automatically deleted.
+    global _RESET_OWNER_EPOCH
     with _owner_process_lock(private_root):
+        _RESET_OWNER_EPOCH = time.time()
         write_owner_agent_health(owner_root=private_root, state="STARTING")
         safe_diagnostic_tick("STARTING")
         try:

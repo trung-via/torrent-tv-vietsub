@@ -74,8 +74,16 @@ class SignedP3ToOwner:
                 return TriggerDecision("HOLD", "RESET_HISTORY_UNAVAILABLE")
             try:
                 self._reset(signal)
-            except Exception:
-                return TriggerDecision("HOLD", "RESET_HISTORY_NOT_ACKNOWLEDGED")
+            except Exception as exc:
+                from owner_session_bridge import owner_full_trace
+                # Keep diagnostics private and code-only; never expose paths or secrets.
+                reason = str(exc)
+                import re
+                if not re.fullmatch(r"(?:RESET_HISTORY|P3_RESET|P4_NATIVE_MEDIA)_[A-Z0-9_]{1,80}", reason):
+                    reason = "RESET_HISTORY_NOT_ACKNOWLEDGED"
+                owner_full_trace("P3_RESET_REJECTED", reason=reason,
+                                 exception_type=type(exc).__name__)
+                return TriggerDecision("HOLD", reason)
             self.on_session_closed()
             return TriggerDecision("SKIP", "RESET_HISTORY_COMMITTED")
         if signal.kind == "PLAYBACK_CLOSED":

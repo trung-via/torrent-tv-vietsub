@@ -770,6 +770,48 @@ class NativeProducerTests(unittest.TestCase):
                 self.assertTrue(evidence.is_file())
                 execute.assert_not_called()
 
+    def test_explicit_reset_unknown_terminal_requires_idle_not_access_denial(self):
+        import agy_v13_native_producer as native
+        import owner_session_bridge as bridge
+        import sqlite3
+        import time
+        with TemporaryDirectory() as temp:
+            root = Path(temp)
+            job = _job(root, MEDIA)
+            job.mkdir(parents=True)
+            pending = job.parent / "browser.pending"
+            pending.write_text(job.name)
+            _write(job / "terminal.json", {"status": "RESULT_UNKNOWN_REVIEW_REQUIRED",
+                                          "reason": "AGY_EN_NATIVE_CLI_RESULT_UNKNOWN"})
+            _write(job / "provider.started.json", {"started": time.time()-10})
+            (root / "Default").mkdir()
+            dest = root / "downloads"
+            dest.mkdir()
+            with sqlite3.connect(root / "Default/History") as db:
+                db.execute("create table downloads(start_time integer,state integer)")
+                db.execute("insert into downloads values (?,?)",
+                           (int((time.time()+11644473600)*1000000), 0))
+            execute = mock.Mock()
+            with mock.patch.object(native, "run_windows", execute), \
+                 mock.patch.object(native, "_download_destination", return_value=dest), \
+                 mock.patch.object(bridge, "reset_external_idle", return_value=True) as idle:
+                producer = NativeBrowserProducer(profile=root, probe=execute, execute=execute)
+                self.assertFalse(producer.reconcile_reset_pending(job))
+                with sqlite3.connect(root / "Default/History") as db:
+                    db.execute("update downloads set state=2")
+                idle.return_value = False
+                self.assertFalse(producer.reconcile_reset_pending(job))
+                idle.return_value = True
+                _write(job / "terminal.json", {"status":"RESULT_UNKNOWN_REVIEW_REQUIRED",
+                                               "reason":"AGY_EN_NATIVE_ACCESS_BLOCKED"})
+                self.assertFalse(producer.reconcile_reset_pending(job))
+                _write(job / "terminal.json", {"status":"RESULT_UNKNOWN_REVIEW_REQUIRED",
+                                               "reason":"AGY_EN_NATIVE_CLI_RESULT_UNKNOWN"})
+                self.assertTrue(producer.reconcile_reset_pending(job))
+                self.assertFalse(pending.exists())
+                self.assertTrue((job / "terminal.json").is_file())
+                execute.assert_not_called()
+
     def test_completed_download_failure_offline_ignores_unrelated_downloads(self):
         import agy_v13_native_producer as native
         import time
