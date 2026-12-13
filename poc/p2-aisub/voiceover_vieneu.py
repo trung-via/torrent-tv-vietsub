@@ -138,11 +138,15 @@ class VieNeuOnnxSession:
         hm = self._profile_available(HA_MY_PROFILE_FILENAME, HA_MY_PROFILE_SHA256)
         if hm:
             ids.append(HA_MY_VOICE_ID)
-        if self._profile_available(*REFERENCE_PROFILES[HR01_VOICE_ID]):
-            ids.extend((MA_V1_VOICE_ID, HR01_VOICE_ID))
+        hr01 = self._profile_available(*REFERENCE_PROFILES[HR01_VOICE_ID])
+        hr03 = self._profile_available(*REFERENCE_PROFILES[HR03_VOICE_ID])
+        if hr01:
+            ids.append(MA_V1_VOICE_ID)
+            if hr03:
+                ids.append(HR01_VOICE_ID)
             if hm:
                 ids.append(HM_V1_VOICE_ID)
-        if self._profile_available(*REFERENCE_PROFILES[HR03_VOICE_ID]):
+        if hr03:
             ids.append(HR03_VOICE_ID)
         return tuple(ids)
 
@@ -168,15 +172,18 @@ class VieNeuOnnxSession:
         return self._references[voice_id]
 
     def _expressive_voice(self, backend: object, voice_id: str) -> dict:
-        # Exact Human-selected audition recipe: target embedding, HR01 codes.
+        # Exact Human-selected recipes: AN retains HR01 embedding, uses HR03 codes.
         if voice_id not in self._expressive:
             if voice_id == MA_V1_VOICE_ID:
                 emb, _ = backend._resolve_ref(DEFAULT_VOICE_PRESET, None, True, True)
+            elif voice_id == HR01_VOICE_ID:
+                emb = self._reference_voice(HR01_VOICE_ID)["speaker_emb"]
             else:
                 emb = self._ha_my_voice()["speaker_emb"]
+            donor = HR03_VOICE_ID if voice_id == HR01_VOICE_ID else HR01_VOICE_ID
             self._expressive[voice_id] = {
                 "speaker_emb": emb,
-                "codes": self._reference_voice(HR01_VOICE_ID)["codes"],
+                "codes": self._reference_voice(donor)["codes"],
             }
         return self._expressive[voice_id]
 
@@ -229,14 +236,19 @@ class VieNeuOnnxSession:
             voice = self.voice
         elif voice_id == HA_MY_VOICE_ID:
             voice = self._ha_my_voice()
-        elif voice_id in (MA_V1_VOICE_ID, HM_V1_VOICE_ID):
+        elif voice_id in (MA_V1_VOICE_ID, HM_V1_VOICE_ID, HR01_VOICE_ID):
             voice = self._expressive_voice(backend, voice_id)
         elif voice_id in REFERENCE_PROFILES:
             voice = self._reference_voice(voice_id)
         else:
             raise ValueError("VIENEU_VOICE_ID_UNKNOWN")
         produced = False
-        for chunk in backend.infer_stream(cue.text, voice=voice):
+        sampling = {}
+        if voice_id == HM_V1_VOICE_ID:
+            sampling = dict(temperature=.65, top_k=25, top_p=.95)
+        elif voice_id == HR01_VOICE_ID:
+            sampling = dict(temperature=.8, top_k=25, top_p=.95)
+        for chunk in backend.infer_stream(cue.text, voice=voice, **sampling):
             if chunk is None:
                 raise ValueError("VIENEU_EMPTY_AUDIO_CHUNK")
             produced = True
