@@ -103,6 +103,11 @@ $parseErrors = $null
 [System.Management.Automation.Language.Parser]::ParseFile($operationFile, [ref]$tokens, [ref]$parseErrors) | Out-Null
 if (@($parseErrors).Count -ne 0) { throw 'HOSTOPS_OWNER_OPS_OPERATION_PARSE_FAILED' }
 Write-Output 'HOSTOPS_OWNER_OPS_OPERATION_PARSE=PASS'
+if($manifest.operation -ceq 'owner-pr319-install'){
+    & git -C $env:GITHUB_WORKSPACE -c credential.helper= fetch --no-tags --depth 1 origin refs/heads/main
+    if($LASTEXITCODE -ne 0 -or ((& git -C $env:GITHUB_WORKSPACE rev-parse FETCH_HEAD)|Out-String).Trim() -cne 'c23bb4fd04a27cb6be01c6e94c528c8a3f144953'){throw 'PR319_MAIN_DRIFT_NO_OWNER_CHANGE'}
+    Write-Output 'PR319_EXACT_MERGED_MAIN_PASS'
+}
 if($manifest.operation -ceq 'owner-pr318-install'){
     $candidate='0d507c0411e973ba69d769c47f4865da79d24185'
     $stage=Join-Path $env:RUNNER_WORKSPACE ('_omp-fast-cache\omp-upgrade-staged\'+$candidate)
@@ -727,6 +732,17 @@ for ($i=0; $i -lt $waitSeconds; $i++) {
         if($v.schema -cne 'TTV-SDH-CLEAN-READ-V1' -or $v.nonce -cne $nonce -or $v.source_commit -cne $commit -or @($v.lines).Count -gt 80){throw 'SDH_READ_UNBOUND'}
         foreach($line in $v.lines){if($line -cnotmatch '^SDH_[A-Z_0-9]+=[A-Za-z0-9_]+$'){throw 'SDH_READ_INVALID'};Write-Output $line}
         if(@($v.lines|Where-Object{$_ -clike 'SDH_AUDIT_ERROR=*'}).Count -gt 0){throw 'SDH_READ_INCOMPLETE'}
+        return
+    }
+    if ($receipt.operation -ceq 'owner-pr319-install') {
+        if($receipt.result -cne 'SUCCESS'){throw 'PR319_OWNER_OPERATION_FAILED'}
+        $v=Get-Content -LiteralPath (Join-Path $outbox ('pr319-install-'+$nonce+'.json')) -Raw|ConvertFrom-Json
+        if($v.schema -cne 'TTV-PR319-INSTALL-V1' -or $v.nonce -cne $nonce -or $v.source_commit -cne $commit -or $v.status -cnotmatch '^[A-Z_0-9]{3,140}$' -or $v.installed -lt 0 -or $v.installed -gt 3 -or $v.external_idle -cnotin @('NOT_RUN','IDLE','BUSY_OR_UNVERIFIED')){throw 'PR319_INSTALL_RECEIPT_UNBOUND'}
+        Write-Output ('PR319_INSTALL_STATUS='+$v.status)
+        Write-Output ('PR319_INSTALL_MODULES='+$v.installed)
+        Write-Output ('PR319_EXTERNAL_IDLE_PROBE='+$v.external_idle)
+        if($v.installed -ne 3 -or $v.status -cnotin @('PASS_THREE_MODULES_FRESH_OWNER','PASS_THREE_MODULES_FRESH_OWNER_PRIOR_CLAIMS_PRESERVED')){throw 'PR319_OWNER_HOLD'}
+        Write-Output 'PR319_OWNER_ONLY_EXISTING_R2_APK_UNCHANGED'
         return
     }
     if ($receipt.operation -ceq 'owner-pr318-install') {
