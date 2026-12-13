@@ -77,8 +77,25 @@ def main():
     before={p:hashlib.sha256(p.read_bytes()).hexdigest() for p in files}
     raw=aggregate_segments(cache,saved,worker)
     if raw is None: raise ValueError("RAW_NOT_READY")
+    r1=clean_embedded_display(saved,raw)
+    if r1 is None: raise ValueError("R1_NOT_READY")
+    import owner_embedded_smart_seek as sdh_module
+    # Exact candidate projection injected into THIS isolated process only.
+    # No installed code, files, checkpoint or Owner process modification.
+    candidate_projection = "_SDH_EN = re.compile(\n    r\"(?:(?:distant |loud |soft |faint |dramatic |tense |ominous |\"\n    r\"upbeat |gentle |background |suspenseful |indistinct )*\"\n    r\"(?:music(?: plays| continues| stops| fades(?: out| in)?)?|\"\n    r\"gunfire|gunshots?|explosions?|footsteps?|thunder|applause|\"\n    r\"cheering|clapping|screaming|whispering|inaudible|\"\n    r\"(?:engine|motor|vehicle|car|truck)s? (?:revving|revs|roaring|roars|\"\n    r\"starts?|stops?|rumbling|rumbles|idling|humming)|\"\n    r\"(?:door|phone|bell|alarm|siren)s? (?:closes?|closing|opens?|opening|\"\n    r\"slams?|slamming|rings?|ringing|sounds?|blaring|beeps?|beeping)|\"\n    r\"(?:laugh(?:s|ing|ter)?|chuckl(?:es|ing)|sigh(?:s|ing)?|gasp(?:s|ing)?|\"\n    r\"grunt(?:s|ing)?|groan(?:s|ing)?|cough(?:s|ing)?|pant(?:s|ing)?|\"\n    r\"breath(?:ing|es)|sniff(?:s|ing)?|sob(?:s|bing)?)))\", re.I)\n\n\n# Additional SDH grammar: anchored sound/event descriptions, not arbitrary\n# bracketed words or a substring of spoken dialogue.\n_SDH_EN_EXTRA = re.compile(\n    r\"(?:\"\n    r\"(?:[\\w'-]+ ){0,4}(?:music|score|song|soundtrack|theme|beat|melody)\"\n    r\"(?: (?:intensifies|swells|builds|rises|begins|resumes|ends|\"\n    r\"fades(?: in| out)?|continues|plays|stops|pulses|changes))?\"\n    r\"|(?:[\\w'-]+ ){0,4}(?:clanging|clattering|rattling|creaking|squeaking|\"\n    r\"scraping|crunching|crashing|thudding|thumping|banging|knocking|\"\n    r\"whirring|buzzing|hissing|clicking|ticking|beeping|ringing|rumbling|\"\n    r\"roaring|revving|screeching|squealing|whistling|whooshing|\"\n    r\"rustling|splashes|splashing|dripping|crackling|shattering|\"\n    r\"grunting|groaning|gasping|panting|sighing|laughing|chuckling|\"\n    r\"coughing|sobbing|sniffling|breathing|screaming|crying|\"\n    r\"chattering|murmuring|muttering|whimpering|cheering|clapping|\"\n    r\"barking|growling|howling|chirping|cawing|\"\n    r\"footsteps|gunfire|gunshots?|explosions?|applause)\"\n    r\"(?: (?:loudly|softly|heavily|rapidly|slowly|quietly|faintly|\"\n    r\"nearby|indistinctly|in the distance|continues|stops))?\"\n    r\"|(?:[\\w'-]+ ){0,3}(?:speaking|talking|shouting|yelling|whispering)\"\n    r\" (?:indistinctly|inaudibly|unintelligibly|in background|\"\n    r\"in the background|over (?:the )?(?:radio|phone))\"\n    r\"|(?:indistinct|unintelligible|inaudible|muffled|distant)\"\n    r\" (?:speech|voices?|conversation|chatter|talking|dialogue|shouting)\"\n    r\")\", re.I)\n\n# Generalized event grammar is limited to square SDH brackets. Ordinary\n# parenthetical dialogue remains governed by the original conservative list.\ndef _sound_note(match):\n    note = \" \".join((match.group(1) or match.group(2)).split()).rstrip(\".!,\")\n    if _SDH_EN.fullmatch(note) is not None:\n        return True\n    if match.group(1) is None:\n        return False\n    # A subject + dialogue clause must not be treated as a stage direction.\n    if re.search(r\"\\b(?:i|you|we|he|she|they|it|my|your|our|\"\n                 r\"not|never|don't|can't|won't|isn't|wasn't)\\b\", note, re.I):\n        return False\n    return _SDH_EN_EXTRA.fullmatch(note) is not None\n\n_SDH_VI = re.compile(\n    r\"^(?:tiếng(?:\\s+.+)?|âm thanh(?:\\s+.+)?|nhạc(?:\\s+.+)?|\"\n    r\"(?:nhạc nền|bản nhạc|động cơ|máy móc|kim loại|còi|chuông)\"\n    r\"(?:\\s+.+)?|(?:cả hai|mọi người|người đàn ông|người phụ nữ|\"\n    r\"ai đó|đám đông)\\s+(?:rên|thở|cười|ho|khóc|hét|nói không rõ|\"\n    r\"nói lí nhí|lẩm bẩm)(?:\\s+.+)?|\"\n    r\"(?:rồ ga|thở dốc|thở dài|thở hổn hển|cười khúc khích|\"\n    r\"cười lớn|cười|ho|khóc|rên|hét|vỗ tay|không nghe rõ|\"\n    r\"nói không rõ|nói lí nhí|lẩm bẩm|lạch cạch|leng keng|\"\n    r\"rầm rầm|ầm ầm|rì rầm|xì xào|rít lên|gầm rú)\"\n    r\"(?:\\s+(?:lớn|nhẹ|khẽ|to|liên tục|từ xa|ở xa|không rõ))?)$\",\n    re.I)\n_ANNOTATION = re.compile(r\"\\[([^\\[\\]\\n]+)\\]|\\(([^()\\n]+)\\)\")\n_STYLE = re.compile(r\"</?(?:i|b|u)\\s*>\", re.I)\n\n\ndef _vi_sound_note(match):\n    note = \" \".join(_STYLE.sub(\"\", match.group(1) or match.group(2)).split())\n    return _SDH_VI.fullmatch(note.rstrip(\".!,\")) is not None\n\n\ndef _sdh_projection_text(source, translated):\n    \"\"\"Project paired EN/VI cues; never rewrite the stored translation.\"\"\"\n    source = _STYLE.sub(\"\", source)\n    annotations = list(_ANNOTATION.finditer(source))\n    notes = [m for m in annotations if _sound_note(m)]\n    if not notes:\n        return translated\n    def en_note(m):\n        return \"\" if _sound_note(m) else m.group()\n    if not _ANNOTATION.sub(en_note, source).strip():\n        return None\n    targets = list(_ANNOTATION.finditer(translated))\n    remove = set()\n    if len(targets) == len(annotations):\n        remove.update(t.start() for a, t in zip(annotations, targets)\n                      if _sound_note(a) and _vi_sound_note(t))\n    elif len(notes) == len(annotations):\n        # Translation may split one sound annotation into several, or omit\n        # some of them. All EN annotations are known SDH; remove only\n        # independently recognizable VI sound descriptions.\n        remove.update(t.start() for t in targets if _vi_sound_note(t))\n    clean = _ANNOTATION.sub(lambda m: \"\" if m.start() in remove else m.group(), translated)\n    clean = \"\\n\".join(line.strip() for line in clean.splitlines()\n                      if _STYLE.sub(\"\", line).strip())\n    # Never erase a mixed cue if the translation did not retain dialogue.\n    return clean if _STYLE.sub(\"\", clean).strip() else translated"
+    if hashlib.sha256(candidate_projection.encode("utf-8")).hexdigest() != "d569e0a59aba262fd28ba32978931e6c6d69b4310dc5983ebb18fbfdecaf458a":
+        raise ValueError("R2_PROJECTION_HASH_DRIFT")
+    exec(compile(candidate_projection,"<verified-r2-projection>","exec"), vars(sdh_module))
     clean=clean_embedded_display(saved,raw)
     if clean is None: raise ValueError("CLEAN_NOT_READY")
+    emit("R2_PROJECTION_EXACT",True)
+    emit("R1_VISIBLE",len(r1.ordinals))
+    emit("R2_VISIBLE",len(clean.ordinals))
+    emit("R2_EXTRA_REMOVED",len(set(r1.ordinals)-set(clean.ordinals)))
+    r1_by=dict(zip(r1.ordinals,parse_cues(r1.payload,"srt")))
+    r2_by=dict(zip(clean.ordinals,parse_cues(clean.payload,"srt")))
+    emit("R2_EXTRA_MIXED_CLEANED",sum(r1_by[o].text!=c.text for o,c in r2_by.items() if o in r1_by))
+    emit("R2_NO_REINTRODUCED",not (set(clean.ordinals)-set(r1.ordinals)))
     original=dict(zip(raw.ordinals,parse_cues(raw.payload,"srt")))
     display=dict(zip(clean.ordinals,parse_cues(clean.payload,"srt")))
     removed=set(original)-set(display)
@@ -102,7 +119,8 @@ def main():
     def source_id(schema):
         return hashlib.sha256(json.dumps(dict(source_doc,schema=schema),sort_keys=True,separators=(",",":")).encode("ascii")).hexdigest()
     old_id=source_id("TTV-P4-EMBEDDED-INDEX-V1")
-    new_id=source_id("TTV-P4-EMBEDDED-INDEX-SDH-CLEAN-V1")
+    r1_id=source_id("TTV-P4-EMBEDDED-INDEX-SDH-CLEAN-V1")
+    new_id=source_id("TTV-P4-EMBEDDED-INDEX-SDH-CLEAN-V2")
     for key in ("activate_ok","activate_rejected","revision_ready","revision_empty","revision_hold","last_delivery","status"):
         value=snap.get("p4",{}).get(key,"UNKNOWN")
         if re.fullmatch("[A-Z0-9_]+",str(value)): emit("P4_"+key.upper(),value)
@@ -124,6 +142,19 @@ def main():
         pid=tv("shell","pidof",pkg).strip().decode("ascii")
         if not re.fullmatch(r"\d+",pid): raise ValueError("TV_APP_NOT_RUNNING")
         emit("TV_DEVICE_MATCH",True)
+        try:
+            data=tv("exec-out","run-as",pkg,"cat","shared_prefs/p1-production-subtitles.xml")
+            if len(data)>262144: raise ValueError("PREFS_OVERSIZE")
+            prefs={x.get("name"):x.text for x in ET.fromstring(data)}
+            keys=[k[9:] for k,v in prefs.items() if k and k.startswith("embedded.") and v in (old_id,r1_id,new_id)]
+            emit("TV_EXACT_MUTINY_SAVED_MATCHES",len(keys))
+            for key in keys:
+                src=prefs.get("embedded."+key)
+                digest=prefs.get("sha."+key,"")
+                emit("TV_SAVED_SOURCE","OLD_RAW" if src==old_id else "SDH_R1" if src==r1_id else "SDH_R2")
+                emit("TV_SAVED_PAYLOAD","RAW_FULL" if digest==raw.sha256 else "CLEAN_FULL" if digest==clean.sha256 else "OTHER_REVISION")
+                emit("TV_SAVED_CHOICE",prefs.get("selection."+key,"UNKNOWN") if prefs.get("selection."+key) in ("ON","OFF","OTHER") else "UNKNOWN")
+        except Exception: emit("TV_SAVED_PREFS","READ_UNAVAILABLE")
         log=tv("logcat","-d","-v","epoch","-t","4000","--pid="+pid,"-s","TorrentTV-Vietsub:I").decode("utf-8","replace")
         events=[]
         for line in log.splitlines():
@@ -132,19 +163,7 @@ def main():
         for code in ("SESSION_ACCEPTED","OFFER_RECEIVED_UNVERIFIED","OVERLAY_INSTALLED","SAVED_OVERLAY_RESTORED","ACTIVATE_NOT_READY"):
             emit("TV_"+code,events.count("P4_TV_"+code))
         emit("TV_LAST_EVENT",events[-1] if events else "NONE")
-        try:
-            data=tv("exec-out","run-as",pkg,"cat","shared_prefs/p1-production-subtitles.xml")
-            if len(data)>262144: raise ValueError("PREFS_OVERSIZE")
-            prefs={x.get("name"):x.text for x in ET.fromstring(data)}
-            keys=[k[9:] for k,v in prefs.items() if k and k.startswith("embedded.") and v in (old_id,new_id)]
-            emit("TV_EXACT_MUTINY_SAVED_MATCHES",len(keys))
-            for key in keys:
-                src=prefs.get("embedded."+key)
-                digest=prefs.get("sha."+key,"")
-                emit("TV_SAVED_SOURCE","OLD_RAW" if src==old_id else "SDH_CLEAN")
-                emit("TV_SAVED_PAYLOAD","RAW_FULL" if digest==raw.sha256 else "CLEAN_FULL" if digest==clean.sha256 else "OTHER_REVISION")
-                emit("TV_SAVED_CHOICE",prefs.get("selection."+key,"UNKNOWN") if prefs.get("selection."+key) in ("ON","OFF","OTHER") else "UNKNOWN")
-        except Exception: emit("TV_SAVED_PREFS","READ_UNAVAILABLE")
+
     except Exception as exc:
         emit("TV_READ","UNAVAILABLE_"+type(exc).__name__)
 
