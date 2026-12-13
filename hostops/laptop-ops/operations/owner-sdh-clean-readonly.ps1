@@ -120,6 +120,60 @@ def main():
     emit("R3_TIMESTAMPS_UNCHANGED",all((c.start_ms,c.end_ms)==(rawby[o].start_ms,rawby[o].end_ms) for o,c in r3by.items()))
     emit("R3_REMAINING_BRACKET_CUES",sum(bool(candidate._ANNOTATION.search(c.text)) for c in r3by.values()))
     emit("R3_REMAINING_NUMBERED_EN",sum(any(candidate._numbered_stage(m,candidate._NUMBERED_EN_STAGE) for m in candidate._ANNOTATION.finditer(src[o])) for o,c in r3by.items() if candidate._ANNOTATION.search(c.text)))
+    # Emit anonymized syntactic categories, not words or subtitle text.
+    from collections import Counter
+    residual=Counter()
+    for o,c in r3by.items():
+        if not candidate._ANNOTATION.search(c.text): continue
+        es=list(candidate._ANNOTATION.finditer(src[o]))
+        vs=list(candidate._ANNOTATION.finditer(c.text))
+        residual["NO_EN_NOTE"]+=not es
+        residual["COUNT_DIFFERENT"]+=len(es)!=len(vs)
+        for e in es:
+            note=e.group(1) or e.group(2)
+            if candidate._sound_note(e):
+                residual["EN_KNOWN_SDH"]+=1
+                continue
+            if not re.search(r"\d",note): 
+                residual["EN_NOT_NUMERIC"]+=1
+                continue
+            residual["EN_UNMATCHED_NUMERIC"]+=1
+            role=bool(re.search(r"\b"+candidate._NUMBERED_EN_ROLE+r"\b",note,re.I))
+            act=bool(re.search(r"\b"+candidate._NUMBERED_EN_ACTION+r"\b",note,re.I))
+            residual["ROLE_PRESENT"]+=role
+            residual["ACTION_PRESENT"]+=act
+            residual["ROLE_PREFIX"]+=bool(re.match(candidate._NUMBERED_EN_ROLE+r"\b",note,re.I))
+            residual["ROLE_LABEL_PREFIX"]+=bool(re.match(candidate._NUMBERED_EN_LABEL+r"\b",note,re.I))
+            residual["DIGIT_FIRST"]+=bool(re.match(r"\s*#?\d",note))
+            residual["DIGIT_LAST"]+=bool(re.search(r"\d\s*$",note))
+            residual["HASH"]+="#" in note
+            residual["HYPHEN"]+="-" in note
+            residual["COMMA"]+="," in note
+            residual["AMPERSAND"]+="&" in note
+            residual["AND"]+=bool(re.search(r"\band\b",note,re.I))
+            residual["MULTIPLE_NUMBERS"]+=len(re.findall(r"\d+",note))>1
+            residual["NUMBER_THREE_DIGITS"]+=bool(re.search(r"\d{3,}",note))
+            residual["SLASH"]+="/" in note
+            residual["OTHER_SYMBOL"]+=bool(re.search(r"[^A-Za-z0-9\s#,&'/.-]",note))
+            residual["ROLE_NUM_ANYWHERE"]+=bool(re.search(candidate._NUMBERED_EN_LABEL+r"\b",note,re.I))
+            residual["NUM_ROLE_ANYWHERE"]+=bool(re.search(r"\d+\s+"+candidate._NUMBERED_EN_ROLE+r"\b",note,re.I))
+            # Controlled vocabulary structure, no original lexical text.
+            tokens=re.findall(r"[A-Za-z]+|\d+|[#&,/.-]",note)
+            shape=[]
+            for t in tokens:
+                if re.fullmatch(candidate._NUMBERED_EN_ROLE,t,re.I): shape.append("ROLE")
+                elif re.fullmatch(candidate._NUMBERED_EN_ACTION,t,re.I): shape.append("ACT")
+                elif t.isdigit(): shape.append("N")
+                elif t.lower() in ("and","in","the","a","of","at","on","to","with","from"): shape.append("LINK")
+                elif t=="#": shape.append("HASH")
+                elif t in "#&,/.-": shape.append("PUNCT")
+                else: shape.append("WORD")
+            if 0<len(shape)<=12: residual["SHAPE_"+"_".join(shape)]+=1
+        for v in vs:
+            residual["VI_KNOWN_SDH"]+=candidate._vi_sound_note(v)
+            residual["VI_NUMERIC"]+=bool(re.search(r"\d",v.group()))
+            residual["VI_NUMBERED_ROLE"]+=candidate._numbered_stage(v,candidate._NUMBERED_VI_STAGE)
+    for k,v in residual.items(): emit("R3_RES_"+k,v)
     emit("R3_SOURCE_DIALOGUE_COUNT",sum(candidate._source_dialogue(t) is not None for t in src.values()))
     emit("R3_CHECKPOINT_HASHES_UNCHANGED",hashes=={p:hashlib.sha256(p.read_bytes()).hexdigest() for p in hashes})
     emit("R3_CHECKPOINT_FILES",len(hashes))
