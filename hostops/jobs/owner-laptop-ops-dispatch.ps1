@@ -105,7 +105,7 @@ if (@($parseErrors).Count -ne 0) { throw 'HOSTOPS_OWNER_OPS_OPERATION_PARSE_FAIL
 Write-Output 'HOSTOPS_OWNER_OPS_OPERATION_PARSE=PASS'
 if($manifest.operation -ceq 'owner-pr319-install'){
     & git -C $env:GITHUB_WORKSPACE -c credential.helper= fetch --no-tags --depth 1 origin refs/heads/main
-    if($LASTEXITCODE -ne 0 -or ((& git -C $env:GITHUB_WORKSPACE rev-parse FETCH_HEAD)|Out-String).Trim() -cne 'c23bb4fd04a27cb6be01c6e94c528c8a3f144953'){throw 'PR319_MAIN_DRIFT_NO_OWNER_CHANGE'}
+    if($LASTEXITCODE -ne 0 -or ((& git -C $env:GITHUB_WORKSPACE rev-parse FETCH_HEAD)|Out-String).Trim() -cne '724784d868ec5876fc66840cce3af3bb2388fa34'){throw 'PR319_MAIN_DRIFT_NO_OWNER_CHANGE'}
     Write-Output 'PR319_EXACT_MERGED_MAIN_PASS'
 }
 if($manifest.operation -ceq 'owner-pr318-install'){
