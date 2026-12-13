@@ -73,6 +73,49 @@ class VoiceoverRevisionTests(unittest.TestCase):
         self.assertEqual(len({tuple((c.number, c.start_ms, c.end_ms, c.text)
                                     for c in p.new_cues) for p in plans}), 1)
 
+    def test_avd19_r3_changes_only_selected_single_and_group_cache_keys(self):
+        import hashlib
+        from unittest.mock import patch
+        from voiceover_revision import (AVD19_VOICE_IDS, MA_V1_VOICE_ID,
+            HM_V1_VOICE_ID, HR01_VOICE_ID, HR03_VOICE_ID,
+            CINEMATIC_MASTERING_PROFILES, SYNTHESIS_RECIPE_IDS)
+        rows = (Cue(1, 0, 1000, "Xin chào."),
+                Cue(2, 1100, 2400, "Nếu có thể,"),
+                Cue(3, 2450, 4000, "hãy chờ tôi."))
+        payload = render(rows, "srt")
+        rev = replace(revision(3), total_count=3, last_end_ms=4000,
+                      payload=payload, sha256=hashlib.sha256(payload).hexdigest())
+        def plans():
+            return {v: plan_voiceover(rev, voice_id=v).new_cues for v in AVD19_VOICE_IDS}
+        with patch.dict(SYNTHESIS_RECIPE_IDS, {}, clear=True), patch.dict(
+                CINEMATIC_MASTERING_PROFILES, {HR03_VOICE_ID: "reference_cinematic_v1"}):
+            old = plans()
+        new = plans()
+        self.assertEqual(old[MA_V1_VOICE_ID], new[MA_V1_VOICE_ID])
+        for v in (HM_V1_VOICE_ID, HR01_VOICE_ID, HR03_VOICE_ID):
+            self.assertEqual(len(new[v]), 2)
+            self.assertEqual(new[v][1].covered_count, 2)
+            self.assertEqual([(c.number, c.last_number, c.start_ms, c.end_ms, c.text)
+                              for c in old[v]],
+                             [(c.number, c.last_number, c.start_ms, c.end_ms, c.text)
+                              for c in new[v]])
+            self.assertTrue({c.tts_key for c in old[v]}.isdisjoint(
+                            c.tts_key for c in new[v]))
+        self.assertEqual(new[HR03_VOICE_ID][0].mastering_profile, "mc_avd19_r3_e")
+
+    def test_avd19_r3_mc_mastering_preserves_pcm_length(self):
+        import math, struct
+        from voiceover_audio_store import _EQ, _master_pcm
+        self.assertEqual(_EQ["mc_avd19_r3_e"],
+                         ((180, 1.6, .6), (330, 1.4, -.6), (3000, 1.5, .8)))
+        raw = b"".join(struct.pack("<h", round(5000 * math.sin(i * .13)))
+                       for i in range(4800))
+        chosen = _master_pcm(raw, "mc_avd19_r3_e", 48000)
+        baseline = _master_pcm(raw, "reference_cinematic_v1", 48000)
+        self.assertEqual(len(chosen), len(raw))
+        self.assertNotEqual(chosen, baseline)
+        self.assertEqual(chosen, _master_pcm(raw, "mc_avd19_r3_e", 48000))
+
     def test_first_batch_and_next_batch_only_new_cues(self):
         first = plan_voiceover(revision(50), voice_id="viet_nam_voice")
         self.assertEqual(len(first.new_cues), 50)
