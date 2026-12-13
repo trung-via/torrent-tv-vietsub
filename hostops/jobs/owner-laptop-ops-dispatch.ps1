@@ -678,6 +678,17 @@ for ($i=0; $i -lt $waitSeconds; $i++) {
         if($v.schema -cne 'TTV-NATIVE-RETRY-V1' -or $v.nonce -cne $nonce -or $v.source_commit -cne $commit -or $v.status -cnotmatch '^[A-Z_]{3,80}$'){throw 'NATIVE_RETRY_RECEIPT_UNBOUND'}
         Write-Output ('NATIVE_RETRY_STATUS='+$v.status)
     }
+    if ($receipt.operation -ceq 'owner-pr316-install') {
+        if($receipt.result -cne 'SUCCESS'){throw 'PR316_OWNER_OPERATION_FAILED'}
+        $v=Get-Content -LiteralPath (Join-Path $outbox ('pr316-install-'+$nonce+'.json')) -Raw|ConvertFrom-Json
+        if($v.schema -cne 'TTV-PR316-INSTALL-V1' -or $v.nonce -cne $nonce -or $v.source_commit -cne $commit -or $v.status -cnotmatch '^[A-Z_0-9]{3,140}$' -or $v.installed -lt 0 -or $v.installed -gt 3 -or $v.external_idle -cnotin @('NOT_RUN','IDLE','BUSY_OR_UNVERIFIED')){throw 'PR316_INSTALL_RECEIPT_UNBOUND'}
+        Write-Output ('PR316_INSTALL_STATUS='+$v.status)
+        Write-Output ('PR316_INSTALL_MODULES='+$v.installed)
+        Write-Output ('PR316_EXTERNAL_IDLE_PROBE='+$v.external_idle)
+        if($v.installed -ne 3 -or $v.status -cnotin @('PASS_THREE_MODULES_FRESH_OWNER','PASS_THREE_MODULES_FRESH_OWNER_PRIOR_CLAIMS_PRESERVED')){throw 'PR316_OWNER_HOLD'}
+        Write-Output 'PR316_OWNER_ONLY_EXISTING_APK_UNCHANGED'
+        return
+    }
     if ($receipt.operation -ceq 'owner-mutiny-reset-readonly') {
         if($receipt.result -cne 'SUCCESS'){throw 'MUTINY_READ_FAILED'}
         $v=Get-Content -LiteralPath (Join-Path $outbox ('mutiny-reset-'+$nonce+'.json')) -Raw|ConvertFrom-Json
