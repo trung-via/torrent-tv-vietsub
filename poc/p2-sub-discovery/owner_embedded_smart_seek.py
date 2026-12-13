@@ -1294,17 +1294,26 @@ def _square_stage_note(match, protected):
     return _SDH_SQUARE_NOTE.fullmatch(raw.rstrip("., ")) is not None
 
 
-# Numbers are not intrinsically dialogue. A numbered speaker/stage label
-# is metadata when its role and shape identify it as such. Never strip
-# arbitrary numerical strings (chapter headings, addresses, quantities).
-_NUMBERED_EN_ROLE = r"(?:man|men|woman|women|boy|girl|guy|person|voice|speaker|guard|soldier|officer|policeman|policewoman|cop|henchman|thug|fighter|driver|worker|passenger|crewman|crew|doctor|nurse|reporter|agent|attacker|customer|bystander|male|female|inmate|prisoner|sailor|mercenary|character|announcer|operator|voiceover)"
-_NUMBERED_EN_ACTION = r"(?:grunt\w*|groan\w*|breath\w*|pant\w*|gasp\w*|sigh\w*|cough\w*|laugh\w*|chuckl\w*|sniff\w*|sob\w*|cry\w*|whisper\w*|scream\w*|shout\w*|yell\w*|mutter\w*|murmur\w*|speak\w*|talk\w*|chatter\w*|sing\w*|humm\w*|whistl\w*|snarl\w*|growl\w*|struggl\w*|chok\w*|moan\w*|whimper\w*|exclaim\w*|curs\w*|respond\w*|say\w*|call\w*|retort\w*|answer\w*|react\w*|gurg\w*)"
+# Numbers are not intrinsically dialogue. Classify caption labels by
+# actor + ordinal + optional stage action, not by the mere presence of a
+# digit. A descriptor before a known role is allowed for stage actions;
+# unqualified numbers, signage and quoted/actual speech stay protected.
+_NUMBERED_EN_ROLE = r"(?:man|men|woman|women|boy|girl|guy|person|voice|speaker|guard|soldier|officer|policeman|policewoman|cop|henchman|henchmen|thug|fighter|driver|worker|passenger|crewman|crew|doctor|nurse|reporter|agent|attacker|customer|bystander|male|female|inmate|prisoner|sailor|mercenary|character|announcer|operator|voiceover|bodyguard|gunman|gunmen|goon|gangster|sentry|pilot|narrator|assistant|captain|sergeant|merc|bouncer)"
+_NUMBERED_EN_ACTION = r"(?:grunt\w*|groan\w*|breath\w*|pant\w*|gasp\w*|sigh\w*|cough\w*|laugh\w*|chuckl\w*|sniff\w*|sob\w*|cry\w*|whisper\w*|scream\w*|shout\w*|yell\w*|mutter\w*|murmur\w*|speak\w*|talk\w*|chatter\w*|sing\w*|humm\w*|whistl\w*|snarl\w*|growl\w*|struggl\w*|chok\w*|moan\w*|whimper\w*|exclaim\w*|curs\w*|react\w*|gurg\w*|retch\w*|scoff\w*|inhale\w*|exhale\w*|spit\w*|clear(?:s|ing)?\s+(?:his|her|their)?\s*throat)"
 _NUMBERED_EN_LABEL = _NUMBERED_EN_ROLE + r"\s*#?\s*\d{1,2}"
+# A descriptor is bounded and permitted only where the role/ordinal and
+# stage action or language qualifier provide positive evidence.
+_NUMBERED_EN_DESC = r"(?:[a-z][a-z'-]*\s+){0,2}"
+_NUMBERED_EN_LANGUAGE = r"(?:english|spanish|french|russian|arabic|german|hindi|urdu|mandarin|chinese|cantonese|japanese|korean|italian|portuguese|polish|foreign|language|dialect|background|distance|unison)"
 _NUMBERED_EN_STAGE = re.compile(
     r"(?:" + _NUMBERED_EN_LABEL + r")(?:\s*(?:,|&|and)\s*" +
-    _NUMBERED_EN_LABEL + r")*(?:\s+(?:" + _NUMBERED_EN_ACTION +
-    r")(?:\s+(?:[a-z][a-z'-]*)){0,8})?", re.I)
-_NUMBERED_VI_ROLE = r"(?:người đàn ông|người phụ nữ|người nói|giọng nói|giọng nam|giọng nữ|nam|nữ|người|anh chàng|cô gái|chàng trai|lính|binh sĩ|cảnh sát|bảo vệ|tay súng|tên côn đồ|tên lính|người lính|tài xế|nhân viên|đặc vụ|nhân vật|giọng|phát thanh viên)"
+    _NUMBERED_EN_LABEL + r")*|" +
+    _NUMBERED_EN_DESC + _NUMBERED_EN_LABEL +
+    r"(?:\s+(?:" + _NUMBERED_EN_ACTION +
+    r")(?:\s+[a-z][a-z'-]*){0,6}(?:\s*[,;&]\s*(?:" +
+    _NUMBERED_EN_ACTION + r")(?:\s+[a-z][a-z'-]*){0,4})*"
+    r"|\s+in\s+" + _NUMBERED_EN_LANGUAGE + r")", re.I)
+_NUMBERED_VI_ROLE = r"(?:người đàn ông|người phụ nữ|người nói|giọng nói|giọng nam|giọng nữ|nam|nữ|người|anh chàng|cô gái|chàng trai|lính|binh sĩ|cảnh sát|bảo vệ|tay súng|tên côn đồ|tên lính|người lính|tài xế|nhân viên|đặc vụ|nhân vật|giọng|phát thanh viên|vệ sĩ|lính đánh thuê|kẻ tấn công|tên lưu manh)"
 _NUMBERED_VI_LABEL = _NUMBERED_VI_ROLE + r"\s*(?:số\s*)?#?\s*\d{1,2}"
 _NUMBERED_VI_STAGE = re.compile(
     r"(?:" + _NUMBERED_VI_LABEL + r")(?:\s*(?:,|&|và)\s*" +
@@ -1315,7 +1324,28 @@ def _numbered_stage(match, grammar):
     if match.group(1) is None:
         return False
     text = " ".join(_STYLE.sub("", match.group(1)).split()).rstrip("., ")
-    return grammar.fullmatch(text) is not None
+    # Retain real dialogue cues even when a label and a stage verb occur.
+    guard = _SDH_EN_PROTECTED if grammar is _NUMBERED_EN_STAGE else _SDH_VI_PROTECTED
+    without_digits = re.sub(r"#?\d+", "", text)
+    return (grammar.fullmatch(text) is not None and
+            not guard.search(without_digits))
+
+
+def _numbered_source_target(source_note, target_note):
+    """Source-proven role ordinal can align translated metadata despite
+    localized actor labels. Never treat a free-standing number as SDH.
+    """
+    if not _numbered_stage(source_note, _NUMBERED_EN_STAGE) or target_note.group(1) is None:
+        return False
+    en = source_note.group(1)
+    vi = " ".join(_STYLE.sub("", target_note.group(1)).split())
+    ids = re.findall(r"\d+", en)
+    if not ids or re.findall(r"\d+", vi) != ids:
+        return False
+    # The exact EN caption role and equal ordinals are positive evidence;
+    # still keep quotes, questions, visible text and protected speech.
+    return not _SDH_VI_PROTECTED.search(re.sub(r"#?\d+", "", vi)) and \
+        _SDH_SQUARE_NOTE.fullmatch(vi.rstrip("., ").replace("#", "")) is not None
 
 
 def _sound_note(match):
@@ -1383,12 +1413,13 @@ def _sdh_projection_text(source, translated):
     remove = set()
     if len(targets) == len(annotations):
         remove.update(t.start() for a, t in zip(annotations, targets)
-                      if _sound_note(a) and _vi_sound_note(t))
+                      if _sound_note(a) and (_vi_sound_note(t) or _numbered_source_target(a, t)))
     elif len(notes) == len(annotations):
         # Translation may split one sound annotation into several, or omit
         # some of them. All EN annotations are known SDH; remove only
         # independently recognizable VI sound descriptions.
-        remove.update(t.start() for t in targets if _vi_sound_note(t))
+        remove.update(t.start() for t in targets if _vi_sound_note(t) or
+                      any(_numbered_source_target(a, t) for a in notes))
     if not remove:
         return translated
     clean = _ANNOTATION.sub(lambda m: "" if m.start() in remove else m.group(), translated)
