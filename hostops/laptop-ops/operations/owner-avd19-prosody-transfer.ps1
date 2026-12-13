@@ -208,10 +208,10 @@ def main():
                         eqrow=metrics(np.frombuffer(eqpcm,dtype="<i2").astype(np.float32)/32768)
                         eqrow.update(index=i,sha256=write_wav(out/(target+"-E-demo-%d.wav"%i),eqpcm))
                         eqclips.append(eqrow);eqparts.append(eqpcm)
-                digest=write_wav(out/(label+"-Audition.wav"),(b"\\0\\0"*24000).join(parts))
+                digest=write_wav(out/(label+"-Audition.wav"),(b"\0\0"*24000).join(parts))
                 result["voices"][label]={"status":"PASS","donor":donor,"temperature":temp,"mastering":current_eq[target],"demo_sha256":digest,"clips":clips,"total_ms":round((time.perf_counter()-t0)*1000)}
                 if eqparts:
-                    digest=write_wav(out/(target+"-E-Audition.wav"),(b"\\0\\0"*24000).join(eqparts))
+                    digest=write_wav(out/(target+"-E-Audition.wav"),(b"\0\0"*24000).join(eqparts))
                     result["voices"][target+"-E"]={"status":"PASS","donor":donor,"temperature":temp,"mastering":trial_eq[target],"demo_sha256":digest,"clips":eqclips,"same_pcm_as":label}
                 (out/"partial.json").write_text(json.dumps(result,ensure_ascii=True),encoding="utf-8")
         assert sha(hm_path)==hm_hash
@@ -223,7 +223,7 @@ def main():
             parts=[]
             for arm in arms:
                 with wave.open(str(out/(target+"-"+arm+"-Audition.wav")),"rb") as w:parts.append(w.readframes(w.getnframes()))
-            write_wav(out/(target+"-Blind.wav"),(b"\\0\\0"*72000).join(parts))
+            write_wav(out/(target+"-Blind.wav"),(b"\0\0"*72000).join(parts))
         (out/"Blind-key.json").write_text(json.dumps(order),encoding="utf-8")
         result.update(status="PASS",stage="DONE",sdk=version("vieneu"),subjective_listening="UNVERIFIED",source_profiles_unchanged=True)
     finally:
