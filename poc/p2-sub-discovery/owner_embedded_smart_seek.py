@@ -1400,6 +1400,14 @@ def _vi_sound_note(match):
         return True
     return _square_stage_note(match, _SDH_VI_PROTECTED)
 
+def _aligned_sdh_target(source_note, target_note):
+    # A target number can carry meaning. Require source-proven equal
+    # actor ordinals rather than treating any numbered VI label as noise.
+    if re.search(r"\d", target_note.group()):
+        return _numbered_source_target(source_note, target_note)
+    return _vi_sound_note(target_note)
+
+
 def _sdh_projection_text(source, translated):
     """Project paired EN/VI cues; never rewrite the stored translation."""
     source = _STYLE.sub("", source)
@@ -1413,13 +1421,13 @@ def _sdh_projection_text(source, translated):
     remove = set()
     if len(targets) == len(annotations):
         remove.update(t.start() for a, t in zip(annotations, targets)
-                      if _sound_note(a) and (_vi_sound_note(t) or _numbered_source_target(a, t)))
+                      if _sound_note(a) and _aligned_sdh_target(a, t))
     elif len(notes) == len(annotations):
         # Translation may split one sound annotation into several, or omit
         # some of them. All EN annotations are known SDH; remove only
         # independently recognizable VI sound descriptions.
-        remove.update(t.start() for t in targets if _vi_sound_note(t) or
-                      any(_numbered_source_target(a, t) for a in notes))
+        remove.update(t.start() for t in targets if
+                      any(_aligned_sdh_target(a, t) for a in notes))
     if not remove:
         return translated
     clean = _ANNOTATION.sub(lambda m: "" if m.start() in remove else m.group(), translated)
