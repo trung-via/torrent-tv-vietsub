@@ -6,7 +6,7 @@ $q=Get-Content -LiteralPath (Join-Path $sp 'Requests\request.json') -Raw|Convert
 $code=@'
 import sys,pathlib,json,re,sqlite3,time,collections
 base=pathlib.Path(sys.argv[1]); owner=base/"OwnerBridge"; root=base/"subtitle-trials/.native-v13"; profile=base/"NativeBrowserTest/CDP9555Profile"
-sys.path.insert(0,str(owner/"app/poc/p2-sub-discovery"))
+sys.path[:0]=[str(owner/"app/poc"/p) for p in ("p2-sub-discovery","p2-aisub","p3-vietsub-trigger","p4-auto-sub")]
 def emit(k,v): print("SDH_WW_"+k+"="+re.sub(r"[^A-Za-z0-9_]","_",str(v)))
 def main():
     from agy_v13_native_producer import _download_destination,_download_refs,_terminal_no_source,_completed_download_failure_idle,_explicit_reset_browser_idle
@@ -27,6 +27,7 @@ def main():
                 counts[tool]+=1
                 if info.get("error"): counts["error"]+=1
         result=row.get("result")
+        if not isinstance(result,dict) and row.get("type")=="result": result=row
         if isinstance(result,dict):
             finals+=1
             response=result.get("response")
@@ -52,7 +53,9 @@ def main():
             prefix="ROW_"+str(i)+"_";emit(prefix+"STATE",state);emit(prefix+"BYTES",received);emit(prefix+"TOTAL",total);emit(prefix+"SITE",bool(refs));emit(prefix+"IN_DEST",f.parent.resolve()==dest.resolve());emit(prefix+"EXISTS",f.is_file());emit(prefix+"SUPPORTED_SUFFIX",f.suffix.lower() in (".zip",".srt"));emit(prefix+"FRESH",f.is_file() and f.stat().st_mtime>=wall-1)
     emit("EXTERNAL_IDLE",reset_external_idle());emit("KNOWN_NO_ARTIFACT_IDLE",_completed_download_failure_idle(profile,run));emit("EXPLICIT_IDLE",_explicit_reset_browser_idle(profile,run))
 try: main()
-except Exception as e: emit("DIAG_ERROR",type(e).__name__)
+except Exception as e:
+    emit("DIAG_ERROR",type(e).__name__)
+    if isinstance(e,ModuleNotFoundError): emit("MISSING_MODULE",e.name or "UNKNOWN")
 '@
 $lines=@(& py -3 -I -B -c $code $base 2>$null)
 if($LASTEXITCODE -ne 0 -or $lines.Count -eq 0){throw 'WW_OWNER_READ_FAILED'}
