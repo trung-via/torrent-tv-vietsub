@@ -742,6 +742,49 @@ class NativeProducerTests(unittest.TestCase):
                         execute.assert_not_called()
                         self.assertTrue(pending.exists())
 
+    def test_navigation_error_is_distinct_and_not_no_source(self):
+        import agy_v13_native_producer as native
+        with TemporaryDirectory() as temp, ExitStack() as stack:
+            root=Path(temp)
+            profile, dest=root/"profile", root/"downloads"
+            profile.mkdir()
+            dest.mkdir()
+            def patch(name, **kwargs):
+                return stack.enter_context(mock.patch.object(native,name,**kwargs))
+            def fake_run(args, **kwargs):
+                def event(tool, output, error=None):
+                    return {"step_update":{"tool_name":"call_mcp_tool","tool_info":{
+                        "parameters":{"ServerName":"ttv-browser","ToolName":tool},
+                        "output":output,"error":error}}}
+                rows=[event("list_pages","0: https://www.opensubtitles.org/"),
+                      event("navigate_page","","Failed target")]
+                rows.append({"event":"result","result":{"status":"SUCCESS",
+                    "response":'{"status":"NAVIGATION_FAILED"}'}})
+                kwargs["stdout"].write("\n".join(json.dumps(row) for row in rows).encode())
+                return SimpleNamespace(returncode=0)
+            fake_os=mock.Mock(wraps=os)
+            fake_os.name="nt"
+            fake_os.environ={}
+            patch("os",new=fake_os)
+            patch("preflight_antigravity",return_value="agy")
+            patch("_validated_antigravity_alias",return_value="gemini")
+            patch("_verify_browser",return_value="www.opensubtitles.org")
+            patch("_session_settings",return_value=root/"session-settings.json")
+            patch("_download_destination",return_value=dest)
+            patch("_download_observation",return_value=None)
+            patch("_fresh_downloads",return_value=[])
+            patch("run_observed_cli",side_effect=fake_run)
+            stack.enter_context(mock.patch.object(native.shutil,"which",return_value="pwsh"))
+            stack.enter_context(mock.patch.object(native.time,"sleep"))
+            producer=NativeBrowserProducer(profile=profile,probe=lambda _: (7200,24))
+            with self.assertRaisesRegex(AgyEnglishUnavailable,"NAVIGATION_FAILED"):
+                producer(BrowserRequest(MEDIA),root)
+            job=_job(root,MEDIA)
+            self.assertEqual(native._json(job/"terminal.json")["reason"],"AGY_EN_NATIVE_NAVIGATION_FAILED")
+            self.assertEqual(native._json(job/"terminal.json")["status"],"RESULT_UNKNOWN_REVIEW_REQUIRED")
+            self.assertTrue((job.parent/"browser.pending").exists())
+            self.assertFalse((job/"no-source-observation.json").exists())
+
     def test_closed_failed_search_releases_only_browser_for_other_media(self):
         import agy_v13_native_producer as native
         import time
@@ -769,8 +812,7 @@ class NativeProducerTests(unittest.TestCase):
                     with self.assertRaisesRegex(AgyEnglishUnavailable, "PRIOR_ATTEMPT_REVIEW_REQUIRED"):
                         producer(BrowserRequest(MEDIA),root)
                     b = replace(MEDIA,file_index=3)
-                    # Exercise the consumer without a real browser: proof for
-                    # another media is rejected by normal evidence validation.
+                    # Stub artifact verification to focus on custody of the two jobs.
                     with mock.patch.object(native, "verify_evidence", return_value=SimpleNamespace(
                             sha256="a"*64, cues=1, language="en")):
                         if absent:
