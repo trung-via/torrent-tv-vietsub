@@ -797,6 +797,59 @@ class NativeProducerTests(unittest.TestCase):
             self.assertTrue((job.parent/"browser.pending").exists())
             self.assertFalse((job/"no-source-observation.json").exists())
 
+    def test_tool_permission_denial_retains_claim_and_reports_safe_reason(self):
+        import agy_v13_native_producer as native
+        with TemporaryDirectory() as temp, ExitStack() as stack:
+            root=Path(temp)
+            profile, dest=root/"profile", root/"downloads"
+            profile.mkdir()
+            dest.mkdir()
+            def patch(name, **kwargs):
+                return stack.enter_context(mock.patch.object(native,name,**kwargs))
+            def fake_run(args, **kwargs):
+                def event(tool, output, error=None):
+                    return {"step_update":{"tool_name":"call_mcp_tool","tool_info":{
+                        "parameters":{"ServerName":"ttv-browser","ToolName":tool},
+                        "output":output,"error":error}}}
+                rows=[event("list_pages","0: https://www.opensubtitles.org/"),
+                      event("navigate_page","","Permission check failed / User denied permission")]
+                rows.append({"event":"result","result":{"status":"SUCCESS",
+                    "response":'{"status":"NAVIGATION_FAILED"}'}})
+                kwargs["stdout"].write("\n".join(json.dumps(row) for row in rows).encode())
+                return SimpleNamespace(returncode=0)
+            fake_os=mock.Mock(wraps=os)
+            fake_os.name="nt"
+            fake_os.environ={}
+            patch("os",new=fake_os)
+            patch("preflight_antigravity",return_value="agy")
+            patch("_validated_antigravity_alias",return_value="gemini")
+            patch("_verify_browser",return_value="www.opensubtitles.org")
+            patch("_session_settings",return_value=root/"session-settings.json")
+            patch("_download_destination",return_value=dest)
+            patch("_download_observation",return_value=None)
+            downloads = patch("_fresh_downloads",side_effect=AssertionError("no download observation after permission denial"))
+            cli = patch("run_observed_cli",side_effect=fake_run)
+            stack.enter_context(mock.patch.object(native.shutil,"which",return_value="pwsh"))
+            stack.enter_context(mock.patch.object(native.time,"sleep"))
+            producer=NativeBrowserProducer(profile=profile,probe=lambda _: (7200,24))
+            with self.assertRaisesRegex(AgyEnglishUnavailable,"TOOL_PERMISSION_ACCESS_BLOCKED") as caught:
+                producer(BrowserRequest(MEDIA),root)
+            job=_job(root,MEDIA)
+            self.assertEqual(native._json(job/"terminal.json")["reason"],"AGY_EN_NATIVE_TOOL_PERMISSION_ACCESS_BLOCKED")
+            self.assertEqual(native._json(job/"terminal.json")["status"],"RESULT_UNKNOWN_REVIEW_REQUIRED")
+            self.assertTrue((job.parent/"browser.pending").exists())
+            self.assertFalse((job/"no-source-observation.json").exists())
+            self.assertIsNone(native._completed_search_failure(job))
+            from owner_session_bridge import _safe_block_reason
+            self.assertEqual(_safe_block_reason(caught.exception),
+                             "AGY_EN_NATIVE_TOOL_PERMISSION_ACCESS_BLOCKED")
+            downloads.assert_not_called()
+            with self.assertRaisesRegex(AgyEnglishUnavailable,"PRIOR_ATTEMPT_REVIEW_REQUIRED"):
+                producer(BrowserRequest(MEDIA),root)
+            with self.assertRaisesRegex(AgyEnglishUnavailable,"BROWSER_BUSY_OR_UNKNOWN"):
+                producer(BrowserRequest(replace(MEDIA,file_index=3)),root)
+            cli.assert_called_once()
+
     def test_closed_failed_search_releases_only_browser_for_other_media(self):
         import agy_v13_native_producer as native
         import time
