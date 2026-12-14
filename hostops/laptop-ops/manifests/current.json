@@ -1,9 +1,9 @@
 {
   "schema": "TTV-LAPTOP-HOSTOPS-OPERATION-V1",
-  "operation": "owner-pr319-install",
-  "category": "owner-maintenance",
+  "operation": "owner-sdh-clean-readonly",
+  "category": "diagnostics",
   "risk": "ROUTINE",
-  "script_path": "hostops/laptop-ops/operations/owner-pr319-install.ps1",
-  "script_sha256": "e49a6a5335fb60407bdf9def77f66c61e74842ecc490a26070875aafc4e88198",
+  "script_path": "hostops/laptop-ops/operations/owner-sdh-clean-readonly.ps1",
+  "script_sha256": "763275c7acc3918af943b53fdf1cc36878449c6fd7f0fdb2a3206945bb7036cd",
   "arguments": []
 }
