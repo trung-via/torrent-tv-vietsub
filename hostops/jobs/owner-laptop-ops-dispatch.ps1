@@ -1876,6 +1876,15 @@ for ($i=0; $i -lt $waitSeconds; $i++) {
             Write-Output ('HOSTOPS_G1_RCA_INFLIGHT_PRESERVED='+$v.inflight_preserved)
         }
         Write-Output ('HOSTOPS_G1_RCA_PID_CHANGED='+([long]$v.new_pid -gt 0 -and [long]$v.new_pid -ne [long]$v.old_pid))
+        if($expectedSource -ceq '7ac50fe4ad8b6495d7e3f8b547efcff6afcae2ba'){
+            if($v.p3_state -cnotmatch '^[A-Z_]{1,60}$' -or $v.g1_recovery_import -isnot [bool] -or $v.historical_claims_preserved -isnot [bool]){throw 'PR321_RECEIPT_INVALID'}
+            Write-Output ('PR321_P3_STATE='+$v.p3_state)
+            Write-Output ('PR321_HISTORICAL_EVENTS='+[int]$v.historical_event_count)
+            Write-Output ('PR321_HISTORICAL_CLAIMS_PRESERVED='+$v.historical_claims_preserved)
+            Write-Output ('PR321_RECOVERY_IMPORT_PASS='+$v.g1_recovery_import)
+            if(!$installed){throw 'PR321_OWNER_INSTALL_HOLD'}
+            if(!$v.g1_recovery_import -or ($v.result -ceq 'INSTALLED_OWNER_READY' -and (!$v.historical_claims_preserved -or !$v.inflight_preserved -or ($v.native_claim_class -ceq 'HISTORICAL_UNKNOWN_IDLE' -and !$v.native_claim_preserved)))){throw 'PR321_OWNER_RECEIPT_INVALID'}
+        }
         if($expectedSource -ceq '724784d868ec5876fc66840cce3af3bb2388fa34'){
             Write-Output ('AVD19_R3_HISTORICAL_EVENTS='+[int]$v.historical_event_count)
             Write-Output ('AVD19_R3_HISTORICAL_CLAIMS_PRESERVED='+$v.historical_claims_preserved)
