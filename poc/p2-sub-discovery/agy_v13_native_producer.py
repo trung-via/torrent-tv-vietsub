@@ -385,8 +385,9 @@ def _observed_outcomes(stdout, host):
     if (names != {"ttv-browser"} or len(pages) != 1
             or not re.search(r"https://" + re.escape(host) + r"(?:/|[)\s]|$)", pages[0], re.I)):
         _hold("MCP_TAB_UNBOUND")
-    if re.search(r"making sure you.re not a bot|/\.within\.website/|anti.bot challenge|captcha",
-                 "\n".join(str(row["output"]) for row in outcomes), re.I):
+    if re.search(r"making sure you.re not a bot|/\.within\.website/|anti.bot challenge|captcha|access denied",
+                 "\n".join(str(row["output"]) + "\n" + str(row["error"] or "")
+                           for row in outcomes), re.I):
         _hold("ACCESS_BLOCKED")
     return tuple(outcomes)
 
@@ -660,6 +661,12 @@ def run_windows(request, run, profile, duration, fps):
         if not fresh and _finish_no_source(stdout, profile, dest, baseline, run):
             raise NativeTerminalNoSource("AGY_EN_NATIVE_NO_SOURCE")
         if len(fresh) != 1:
+            # Classify a completed failed navigation separately from no-source.
+            # A real download, even an ambiguous one, still uses the existing
+            # artifact verification and unknown-effect rules.
+            if not fresh and any(row["tool"] == "navigate_page" and row["error"]
+                                 for row in outcomes):
+                _hold("NAVIGATION_FAILED")
             _hold("DOWNLOAD_UNVERIFIED")
         data, artifact = fresh[0]
         timing["artifact_observation_ms"]=round((time.monotonic()-download_observation_started)*1000)
@@ -678,6 +685,79 @@ def run_windows(request, run, profile, duration, fps):
 
 
 
+def _completed_search_failure(run):
+    """Read the existing terminal and synchronous CLI completion receipts."""
+    terminal = _json(run / "terminal.json", 4096)
+    if (terminal.get("status") != "RESULT_UNKNOWN_REVIEW_REQUIRED"
+            or terminal.get("reason") not in (
+                "AGY_EN_NATIVE_DOWNLOAD_UNVERIFIED", "AGY_EN_NATIVE_NAVIGATION_FAILED")
+            or any((run / name).exists() or (run / name).is_symlink()
+                   for name in ("download.bin", "evidence.json", "verified.json"))):
+        return None
+    timing = _json(run / "cli-timing.json", 4096)
+    wall = _json(run / "provider.started.json", 4096).get("started")
+    if (timing.get("schema") != "TTV-CLI-PHASE-TIMING-V1"
+            or type(timing.get("cli_ms")) is not int or timing["cli_ms"] < 0
+            or type(wall) not in (int, float) or not 0 < wall <= time.time()):
+        return None
+    return wall
+
+
+def _closed_subtitle_browser(profile):
+    """Read-only observation of the dedicated browser's physical absence.
+
+    This does not establish a provider result or allow same-film replay.
+    Unbound AGY processes remain ambiguous; unrelated Chrome ports are not
+    considered subtitle browser ownership.
+    """
+    if os.name != "nt":
+        return False
+    ps = shutil.which("pwsh")
+    if not ps:
+        return False
+    env = dict(os.environ, TTV_NATIVE_PROFILE=str(profile))
+    script = r"""
+$ErrorActionPreference='Stop'
+$profile=$env:TTV_NATIVE_PROFILE
+$listen=@(Get-NetTCPConnection -State Listen -ErrorAction Stop | Where-Object {$_.LocalPort -eq 9555})
+$active=@(Get-CimInstance Win32_Process -ErrorAction Stop | Where-Object {
+    $_.ProcessId -ne $PID -and (
+      $_.Name -match '^(agy|agy-cli)(\.exe)?$' -or
+      ($_.Name -eq 'chrome.exe' -and $_.CommandLine -and
+       $_.CommandLine.IndexOf($profile,[StringComparison]::OrdinalIgnoreCase) -ge 0) -or
+      ([string]$_.CommandLine -match '(?i)TTV_AGY_PROMPT|TTV_SESSION_SETTINGS|--output-format\s+stream-json|chrome-devtools-mcp.*9555')
+    )
+})
+if($listen.Count -eq 0 -and $active.Count -eq 0){'ABSENT'}else{'BUSY'}
+"""
+    try:
+        result = subprocess.run([ps, "-NoProfile", "-NonInteractive", "-Command", script],
+                                env=env, capture_output=True, text=True, timeout=10)
+        return result.returncode == 0 and result.stdout.strip() == "ABSENT"
+    except (OSError, subprocess.SubprocessError):
+        return False
+
+
+def _closed_failed_search(profile, run):
+    """Separate physical browser custody from an unresolved film result.
+
+    Only a completed CLI search failure, absent dedicated browser/AGY and
+    no observed partial download permits release for a different film.
+    Keep the original job intact, including late artifacts and terminal.
+    Never use a locked History DB as proof of NO_SOURCE or no download.
+    """
+    try:
+        if _completed_search_failure(run) is None or not _closed_subtitle_browser(profile):
+            return False
+        dest = _download_destination(profile)
+        if any(p.is_symlink() or p.suffix.lower() in (".crdownload", ".part", ".tmp", ".download")
+               for p in dest.iterdir()):
+            return False
+        return _closed_subtitle_browser(profile)
+    except (OSError, ValueError, TypeError, AttributeError, AgyEnglishUnavailable):
+        return False
+
+
 def _completed_download_failure_idle(profile, run):
     """A completed failed invocation can be retried on a new Owner request.
 
@@ -686,17 +766,8 @@ def _completed_download_failure_idle(profile, run):
     preserve active downloads or completed provider downloads for review.
     """
     try:
-        terminal = _json(run / "terminal.json", 4096)
-        if (terminal.get("status") != "RESULT_UNKNOWN_REVIEW_REQUIRED"
-                or terminal.get("reason") != "AGY_EN_NATIVE_DOWNLOAD_UNVERIFIED"
-                or any((run / name).exists() or (run / name).is_symlink()
-                       for name in ("download.bin", "evidence.json", "verified.json"))):
-            return False
-        timing = _json(run / "cli-timing.json", 4096)
-        wall = _json(run / "provider.started.json", 4096).get("started")
-        if (timing.get("schema") != "TTV-CLI-PHASE-TIMING-V1"
-                or type(timing.get("cli_ms")) is not int or timing["cli_ms"] < 0
-                or type(wall) not in (int, float) or not 0 < wall <= time.time()):
+        wall = _completed_search_failure(run)
+        if wall is None:
             return False
         cutoff = int((wall + 11644473600) * 1000000)
         history = profile / "Default/History"
@@ -825,11 +896,17 @@ class NativeBrowserProducer:
             prior_key = pending.read_text("utf-8").strip()
             if re.fullmatch(r"[0-9a-f]{64}", prior_key):
                 prior = parent / prior_key
-                if (prior.is_dir() and not prior.is_symlink()
-                        and _completed_download_failure_idle(self.profile, prior)):
-                    if pending.read_text("utf-8").strip() == prior_key:
-                        prior.rename(parent / (prior_key + ".download-failed-" + uuid.uuid4().hex))
-                        pending.unlink()
+                if prior.is_dir() and not prior.is_symlink():
+                    if _completed_download_failure_idle(self.profile, prior):
+                        if pending.read_text("utf-8").strip() == prior_key:
+                            prior.rename(parent / (prior_key + ".download-failed-" + uuid.uuid4().hex))
+                            pending.unlink()
+                    elif prior_key != run.name and _closed_failed_search(self.profile, prior):
+                        # The previous result is still unknown; retain the
+                        # whole job in its original namespace. Only release
+                        # physical browser custody for a different request.
+                        if pending.read_text("utf-8").strip() == prior_key:
+                            pending.unlink()
         # Recover only a known no-call attempt and preserve its audit.
         recover = False
         legacy_no_source = False
@@ -926,6 +1003,8 @@ class NativeBrowserProducer:
             if isinstance(exc, AgyEnglishUnavailable) and str(exc) == "AGY_EN_NATIVE_ACCESS_BLOCKED":
                 # Keep the unknown-effect claim, but expose the actual failed boundary.
                 raise AgyEnglishUnavailable("AGY_EN_NATIVE_ACCESS_BLOCKED_RESULT_UNKNOWN") from None
+            if isinstance(exc, AgyEnglishUnavailable) and str(exc) == "AGY_EN_NATIVE_NAVIGATION_FAILED":
+                raise AgyEnglishUnavailable("AGY_EN_NATIVE_NAVIGATION_FAILED") from None
             raise AgyEnglishUnavailable("AGY_EN_NATIVE_RESULT_UNKNOWN") from None
 
 

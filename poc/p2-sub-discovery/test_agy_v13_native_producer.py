@@ -742,6 +742,130 @@ class NativeProducerTests(unittest.TestCase):
                         execute.assert_not_called()
                         self.assertTrue(pending.exists())
 
+    def test_navigation_access_denial_in_tool_error_is_not_recoverable_failure(self):
+        import agy_v13_native_producer as native
+        def event(tool, output, error=None):
+            return {"step_update":{"tool_name":"call_mcp_tool","tool_info":{
+                "parameters":{"ServerName":"ttv-browser","ToolName":tool},
+                "output":output,"error":error}}}
+        stream="\n".join(json.dumps(row) for row in (
+            event("list_pages","0: https://www.opensubtitles.org/"),
+            event("navigate_page","","Access denied")))
+        with self.assertRaisesRegex(AgyEnglishUnavailable,"ACCESS_BLOCKED"):
+            native._observed_outcomes(stream,"www.opensubtitles.org")
+
+    def test_navigation_error_is_distinct_and_not_no_source(self):
+        import agy_v13_native_producer as native
+        with TemporaryDirectory() as temp, ExitStack() as stack:
+            root=Path(temp)
+            profile, dest=root/"profile", root/"downloads"
+            profile.mkdir()
+            dest.mkdir()
+            def patch(name, **kwargs):
+                return stack.enter_context(mock.patch.object(native,name,**kwargs))
+            def fake_run(args, **kwargs):
+                def event(tool, output, error=None):
+                    return {"step_update":{"tool_name":"call_mcp_tool","tool_info":{
+                        "parameters":{"ServerName":"ttv-browser","ToolName":tool},
+                        "output":output,"error":error}}}
+                rows=[event("list_pages","0: https://www.opensubtitles.org/"),
+                      event("navigate_page","","Failed target")]
+                rows.append({"event":"result","result":{"status":"SUCCESS",
+                    "response":'{"status":"NAVIGATION_FAILED"}'}})
+                kwargs["stdout"].write("\n".join(json.dumps(row) for row in rows).encode())
+                return SimpleNamespace(returncode=0)
+            fake_os=mock.Mock(wraps=os)
+            fake_os.name="nt"
+            fake_os.environ={}
+            patch("os",new=fake_os)
+            patch("preflight_antigravity",return_value="agy")
+            patch("_validated_antigravity_alias",return_value="gemini")
+            patch("_verify_browser",return_value="www.opensubtitles.org")
+            patch("_session_settings",return_value=root/"session-settings.json")
+            patch("_download_destination",return_value=dest)
+            patch("_download_observation",return_value=None)
+            patch("_fresh_downloads",return_value=[])
+            patch("run_observed_cli",side_effect=fake_run)
+            stack.enter_context(mock.patch.object(native.shutil,"which",return_value="pwsh"))
+            stack.enter_context(mock.patch.object(native.time,"sleep"))
+            producer=NativeBrowserProducer(profile=profile,probe=lambda _: (7200,24))
+            with self.assertRaisesRegex(AgyEnglishUnavailable,"NAVIGATION_FAILED"):
+                producer(BrowserRequest(MEDIA),root)
+            job=_job(root,MEDIA)
+            self.assertEqual(native._json(job/"terminal.json")["reason"],"AGY_EN_NATIVE_NAVIGATION_FAILED")
+            self.assertEqual(native._json(job/"terminal.json")["status"],"RESULT_UNKNOWN_REVIEW_REQUIRED")
+            self.assertTrue((job.parent/"browser.pending").exists())
+            self.assertFalse((job/"no-source-observation.json").exists())
+
+    def test_closed_failed_search_releases_only_browser_for_other_media(self):
+        import agy_v13_native_producer as native
+        import time
+        for absent in (False, True):
+            with self.subTest(absent=absent), TemporaryDirectory() as temp:
+                root = Path(temp)
+                job = _job(root, MEDIA)
+                job.mkdir(parents=True)
+                pending = job.parent / "browser.pending"
+                pending.write_text(job.name)
+                terminal = {"status": "RESULT_UNKNOWN_REVIEW_REQUIRED",
+                            "reason": "AGY_EN_NATIVE_DOWNLOAD_UNVERIFIED"}
+                _write(job/"terminal.json", terminal)
+                _write(job/"provider.started.json", {"started": time.time()-5})
+                _write(job/"cli-timing.json", {"schema":"TTV-CLI-PHASE-TIMING-V1","cli_ms":5})
+                dest = root/"downloads"
+                dest.mkdir()
+                execute = mock.Mock(side_effect=lambda req, run, *args: replace(proof(), media=req.media))
+                with mock.patch.object(native, "run_windows", execute), \
+                     mock.patch.object(native, "_download_destination", return_value=dest), \
+                     mock.patch.object(native, "_closed_subtitle_browser", return_value=absent), \
+                     mock.patch.object(native, "close_completed_browser"):
+                    producer = NativeBrowserProducer(profile=root,
+                        probe=lambda _: (7200,24), execute=execute)
+                    with self.assertRaisesRegex(AgyEnglishUnavailable, "PRIOR_ATTEMPT_REVIEW_REQUIRED"):
+                        producer(BrowserRequest(MEDIA),root)
+                    b = replace(MEDIA,file_index=3)
+                    # Stub artifact verification to focus on custody of the two jobs.
+                    with mock.patch.object(native, "verify_evidence", return_value=SimpleNamespace(
+                            sha256="a"*64, cues=1, language="en")):
+                        if absent:
+                            with mock.patch.object(native, "_receipt", return_value={"test":True}):
+                                producer(BrowserRequest(b),root)
+                            execute.assert_called_once()
+                            self.assertFalse(pending.exists())
+                        else:
+                            with self.assertRaisesRegex(AgyEnglishUnavailable,"BROWSER_BUSY_OR_UNKNOWN"):
+                                producer(BrowserRequest(b),root)
+                            execute.assert_not_called()
+                            self.assertTrue(pending.exists())
+                    self.assertEqual(native._json(job/"terminal.json"),terminal)
+                    with self.assertRaisesRegex(AgyEnglishUnavailable,"PRIOR_ATTEMPT_REVIEW_REQUIRED"):
+                        producer(BrowserRequest(MEDIA),root)
+
+    def test_closed_search_requires_completed_receipt_and_no_partials(self):
+        import agy_v13_native_producer as native
+        import time
+        with TemporaryDirectory() as temp:
+            root=Path(temp)
+            job=_job(root,MEDIA)
+            job.mkdir(parents=True)
+            dest=root/"downloads"
+            dest.mkdir()
+            _write(job/"provider.started.json",{"started":time.time()-5})
+            _write(job/"terminal.json",{"status":"RESULT_UNKNOWN_REVIEW_REQUIRED",
+                                        "reason":"AGY_EN_NATIVE_NAVIGATION_FAILED"})
+            with mock.patch.object(native,"_download_destination",return_value=dest), \
+                 mock.patch.object(native,"_closed_subtitle_browser",return_value=True):
+                self.assertFalse(native._closed_failed_search(root,job))
+                _write(job/"cli-timing.json",{"schema":"TTV-CLI-PHASE-TIMING-V1","cli_ms":1})
+                self.assertTrue(native._closed_failed_search(root,job))
+                partial=dest/"new.crdownload"
+                partial.write_bytes(b"x")
+                self.assertFalse(native._closed_failed_search(root,job))
+                partial.unlink()
+                _write(job/"terminal.json",{"status":"RESULT_UNKNOWN_REVIEW_REQUIRED",
+                                            "reason":"AGY_EN_NATIVE_ACCESS_BLOCKED"})
+                self.assertFalse(native._closed_failed_search(root,job))
+
     def test_reset_reconciles_only_exact_idle_browser_claim(self):
         import agy_v13_native_producer as native
         with TemporaryDirectory() as temp:
