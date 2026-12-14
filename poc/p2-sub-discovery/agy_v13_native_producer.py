@@ -385,8 +385,9 @@ def _observed_outcomes(stdout, host):
     if (names != {"ttv-browser"} or len(pages) != 1
             or not re.search(r"https://" + re.escape(host) + r"(?:/|[)\s]|$)", pages[0], re.I)):
         _hold("MCP_TAB_UNBOUND")
-    if re.search(r"making sure you.re not a bot|/\.within\.website/|anti.bot challenge|captcha",
-                 "\n".join(str(row["output"]) for row in outcomes), re.I):
+    if re.search(r"making sure you.re not a bot|/\.within\.website/|anti.bot challenge|captcha|access denied",
+                 "\n".join(str(row["output"]) + "\n" + str(row["error"] or "")
+                           for row in outcomes), re.I):
         _hold("ACCESS_BLOCKED")
     return tuple(outcomes)
 
