@@ -742,6 +742,18 @@ class NativeProducerTests(unittest.TestCase):
                         execute.assert_not_called()
                         self.assertTrue(pending.exists())
 
+    def test_navigation_access_denial_in_tool_error_is_not_recoverable_failure(self):
+        import agy_v13_native_producer as native
+        def event(tool, output, error=None):
+            return {"step_update":{"tool_name":"call_mcp_tool","tool_info":{
+                "parameters":{"ServerName":"ttv-browser","ToolName":tool},
+                "output":output,"error":error}}}
+        stream="\n".join(json.dumps(row) for row in (
+            event("list_pages","0: https://www.opensubtitles.org/"),
+            event("navigate_page","","Access denied")))
+        with self.assertRaisesRegex(AgyEnglishUnavailable,"ACCESS_BLOCKED"):
+            native._observed_outcomes(stream,"www.opensubtitles.org")
+
     def test_navigation_error_is_distinct_and_not_no_source(self):
         import agy_v13_native_producer as native
         with TemporaryDirectory() as temp, ExitStack() as stack:
