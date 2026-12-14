@@ -385,6 +385,11 @@ def _observed_outcomes(stdout, host):
     if (names != {"ttv-browser"} or len(pages) != 1
             or not re.search(r"https://" + re.escape(host) + r"(?:/|[)\s]|$)", pages[0], re.I)):
         _hold("MCP_TAB_UNBOUND")
+    # AGY permission denial is a tool error, not provider absence or navigation failure.
+    # Keep it in the existing ACCESS_BLOCKED custody family, without retry.
+    if any(re.search(r"\b(?:permission check failed|user denied permission)\b",
+                     str(row["error"] or ""), re.I) for row in outcomes):
+        _hold("TOOL_PERMISSION_ACCESS_BLOCKED")
     if re.search(r"making sure you.re not a bot|/\.within\.website/|anti.bot challenge|captcha|access denied",
                  "\n".join(str(row["output"]) + "\n" + str(row["error"] or "")
                            for row in outcomes), re.I):
@@ -1003,6 +1008,9 @@ class NativeBrowserProducer:
             if isinstance(exc, AgyEnglishUnavailable) and str(exc) == "AGY_EN_NATIVE_ACCESS_BLOCKED":
                 # Keep the unknown-effect claim, but expose the actual failed boundary.
                 raise AgyEnglishUnavailable("AGY_EN_NATIVE_ACCESS_BLOCKED_RESULT_UNKNOWN") from None
+            if isinstance(exc, AgyEnglishUnavailable) and str(exc) == "AGY_EN_NATIVE_TOOL_PERMISSION_ACCESS_BLOCKED":
+                # Do not reclassify a denied tool as recoverable navigation.
+                raise AgyEnglishUnavailable("AGY_EN_NATIVE_TOOL_PERMISSION_ACCESS_BLOCKED") from None
             if isinstance(exc, AgyEnglishUnavailable) and str(exc) == "AGY_EN_NATIVE_NAVIGATION_FAILED":
                 raise AgyEnglishUnavailable("AGY_EN_NATIVE_NAVIGATION_FAILED") from None
             raise AgyEnglishUnavailable("AGY_EN_NATIVE_RESULT_UNKNOWN") from None
