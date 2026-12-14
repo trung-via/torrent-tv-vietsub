@@ -61,7 +61,18 @@ def main():
     settings('JOB',run/'session-settings.json')
     settings('GLOBAL',pathlib.Path.home()/'.gemini/antigravity-cli/settings.json')
     settings('SHARED',pathlib.Path.home()/'.gemini/config/config.json')
-    emit('CLI_RESOLVED',bool(shutil.which('agy') or shutil.which('agy.exe') or shutil.which('agy.cmd')))
+    cli=shutil.which('agy') or shutil.which('agy.exe') or shutil.which('agy.cmd')
+    emit('CLI_RESOLVED',bool(cli))
+    if cli:
+        import subprocess,datetime
+        p=pathlib.Path(cli)
+        emit('CLI_FILE_MTIME_UTC',datetime.datetime.fromtimestamp(p.stat().st_mtime,datetime.timezone.utc).strftime('%Y%m%dT%H%M%SZ'))
+        try:
+            result=subprocess.run([cli,'--version'],capture_output=True,text=True,errors='replace',timeout=15,check=False)
+            match=re.search(r'\b\d+\.\d+\.\d+\b',result.stdout+'\n'+result.stderr)
+            emit('CLI_VERSION',match.group(0) if match else 'UNVERIFIED')
+            emit('CLI_VERSION_EXIT',result.returncode)
+        except (OSError,subprocess.SubprocessError):emit('CLI_VERSION','UNVERIFIED')
     emit('CLAIM_PRESERVED',read(root/'browser.pending',256).strip()==key)
     emit('READ_COMPLETE',True)
 try:main()
