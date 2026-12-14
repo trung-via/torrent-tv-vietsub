@@ -4,71 +4,46 @@ $base=Join-Path $env:LOCALAPPDATA 'TorrentTVVietsub'
 $sp=Join-Path $env:ProgramData 'TorrentTVVietsub\LaptopHostOps'
 $q=Get-Content -LiteralPath (Join-Path $sp 'Requests\request.json') -Raw|ConvertFrom-Json
 $code=@'
-import sys,pathlib,json,re,collections,os,sqlite3
-from urllib.parse import urlsplit
-base=pathlib.Path(sys.argv[1]); root=base/"subtitle-trials/.native-v13"; profile=base/"NativeBrowserTest/CDP9555Profile"
-def emit(k,v): print("SDH_WW_"+k+"="+re.sub("[^A-Za-z0-9_]","_",str(v))[:220])
+import sys,pathlib,json,re,collections,os
+base=pathlib.Path(sys.argv[1]);root=base/"subtitle-trials/.native-v13"
+def emit(k,v):print("SDH_WW_"+k+"="+re.sub("[^A-Za-z0-9_]","_",str(v))[:235])
+words=set(("type error message name code failed failure execution tool mcp call server navigate_page navigate navigation target page url denied permission permissions policy sandbox security safety user approval allow allowed allowlist deny denylist ask confirmation authorization authorized unauthorized restricted restriction blocked block forbidden captcha cloudflare challenge site website domain origin cross origin browser chrome devtools request response network connection protocol invalid not cannot refused rejected rejected_by_user access denied for from to by on with the this a an is was has been or and in of because requires require required must explicitly configured config settings rule rules match matching no found unknown untrusted content data source destination external prompt injection guard protection context model agent session action operation arguments argument value accepted supported unsupported available unavailable permission_denied access_denied target_url navigation_failed failed_precondition error_type reason details internal exception tool_execution_failed blocked_by_client blocked_by_policy net err http https status success cancelled canceled human policy violation insufficient read only restricted_url navigate_page tool_call failed due cannot proceed denied_by_policy not_allowed action denied sensitive public allowlisted shell command path access_control classified local remote host ip cannot be used it you your use using requested current within could attempt requested trusted private unsafe dangerous restricted mode policy reason does do enable disabled check denied by the system antigravity agy ttv browser").split())
+def tokens(value):
+    return "_".join(x if x in words else "X" for x in re.findall(r"[a-z_]+",str(value).lower()))
+def obj(p):
+    try:return json.loads(p.read_bytes())
+    except (OSError,ValueError):return {}
 def main():
     key=(root/"browser.pending").read_text().strip()
     assert re.fullmatch("[a-f0-9]{64}",key)
     run=root/key
-    t=json.loads((run/"terminal.json").read_bytes())
-    assert t.get("reason")=="AGY_EN_NATIVE_NAVIGATION_FAILED"
-    words=set("failed fail failure to navigate navigation target page url invalid missing required unknown unexpected timeout timed out exceeded protocol error net err aborted closed crashed detached destroyed frame execution context cannot find not found session disconnected connection refused reset dns certificate ssl access denied forbidden captcha blocked unsupported schema validation arguments argument type string number integer id pageid tab selector wrong request method server tool call received response unavailable no such waiting for load reload back forward history browser open was is has been the a an this of on at in with from by or and did able could can undefined null empty must expected provided object parameter parameters value valid http https".split())
-    count=collections.Counter()
+    assert obj(run/"terminal.json").get("reason")=="AGY_EN_NATIVE_NAVIGATION_FAILED"
     for line in (run/"agy-stdout.jsonl").read_text("utf-8").splitlines():
-        try: row=json.loads(line)
-        except ValueError: continue
-        if not isinstance(row,dict): continue
-        step=row.get("step_update")
-        if isinstance(step,dict) and step.get("tool_name")=="call_mcp_tool":
-            info=step.get("tool_info") or {}; params=info.get("parameters") or {}; tool=params.get("ToolName")
-            if "output" not in info and "error" not in info:continue
-            if isinstance(tool,str) and re.fullmatch("[a-z_]{1,40}",tool):count[tool]+=1
-            if tool=="navigate_page":
-                err=str(info.get("error") or "").lower()
-                emit("NAV_ERROR_WORDS","_".join(x if x in words else "X" for x in re.findall("[a-z_]+",err))[:180])
-                def fields(o):
-                    if isinstance(o,dict):
-                        for k,v in o.items():
-                            if k.lower() in ("pageid","page_id","url","type","timeout","timeoutms","ignorecache"):
-                                if k.lower()=="url" and isinstance(v,str):
-                                    u=urlsplit(v);emit("NAV_URL_HTTPS",u.scheme=="https");emit("NAV_URL_SITE",u.hostname in ("opensubtitles.org","www.opensubtitles.org"));emit("NAV_URL_ROOT",u.path in ("","/"))
-                                elif k.lower()=="type":emit("NAV_TYPE",v if v in ("url","back","forward","reload") else "OTHER")
-                                else:emit("NAV_"+k.upper()+"_TYPE",type(v).__name__)
-                            elif isinstance(v,(dict,list)):fields(v)
-                    elif isinstance(o,list):
-                        for v in o:fields(v)
-                fields(params)
-            if tool=="list_pages":
-                output=str(info.get("output",""));emit("LIST_PAGE_COUNT",len(re.findall(r"(?m)^\s*\d+:",output)))
-            if tool=="evaluate_script":
-                emit("EVAL_ERROR",bool(info.get("error")))
-        if row.get("event")=="result":
-            result=row.get("result") or {};emit("FINAL_STATUS",result.get("status","OTHER") if result.get("status") in ("SUCCESS","ERROR","FAILURE") else "OTHER")
-            payload=result.get("structured_output")
-            if not isinstance(payload,dict):
-                try:payload=json.loads(result.get("response",""))
-                except (ValueError,TypeError):payload={}
-            status=payload.get("status") if isinstance(payload,dict) else None
-            emit("FINAL_RECIPE_STATUS",status if status in ("DOWNLOAD_INITIATED","NO_PLAUSIBLE_CANDIDATE","ACCESS_BLOCKED","AUTH_REQUIRED","DOWNLOAD_FAILED","TOOL_UNAVAILABLE","UNKNOWN") else "OTHER")
-    for k,v in count.items():emit("TOOL_"+k.upper(),v)
-    npm=pathlib.Path(os.environ["LOCALAPPDATA"])/"npm-cache/_npx"
-    candidates=list(npm.glob("*/node_modules/chrome-devtools-mcp/package.json"))
-    emit("MCP_CACHE_COUNT",len(candidates))
-    for pkg in candidates[:12]:
-        doc=json.loads(pkg.read_bytes())
-        if doc.get("version")!="1.14.0":continue
-        emit("MCP_114_FOUND",True)
-        for f in (pkg.parent/"build/src/tools").glob("*.js"):
-            if f.stat().st_size>1000000:continue
-            s=f.read_text("utf-8",errors="replace");i=s.find("navigate_page")
-            if i<0:continue
-            part=s[max(0,i-150):i+5000]
-            emit("MCP_NAV_PAGEID",bool(re.search(r"\bpageId\s*:",part)))
-            emit("MCP_NAV_TYPE",bool(re.search(r"\btype\s*:",part)))
-            emit("MCP_NAV_URL",bool(re.search(r"\burl\s*:",part)))
-            emit("MCP_ERROR_LITERAL", "Failed to navigate" in part)
+        try:row=json.loads(line)
+        except ValueError:continue
+        if not isinstance(row,dict):continue
+        s=row.get("step_update") or {}; info=s.get("tool_info") or {}; params=info.get("parameters") or {}
+        if params.get("ToolName")=="navigate_page" and info.get("error"):
+            err=info["error"];emit("ERR_SHAPE",type(err).__name__)
+            raw=str(err).lower()
+            for n,phrase in enumerate(("permission denied","access denied","denied by","denied for","not allowed","not authorized","denied by user","user denied","permission check","tool execution failed","sandbox","policy","approval","allowlist","security","safety","prompt injection","blocked by client","blocked by policy","external url","target url","tool permission","permission_denied","user rejected","requires confirmation","not permitted","not in the","not authorized to","not permitted to","navigate to","denied by the","not approved","untrusted","domain","permission denied by","denied by policy","denied by the user","denied by security")):
+                if phrase in raw:emit("MATCH_"+phrase.upper(),True)
+            if isinstance(err,dict):
+                for k,v in err.items():
+                    if k in ("type","code","message","error","details","reason","status"):
+                        tt=tokens(v)
+                        for i in range(0,min(len(tt),600),180):emit("ERR_"+k.upper()+"_"+str(i//180),tt[i:i+180])
+            else:
+                tt=tokens(err)
+                for i in range(0,min(len(tt),800),180):emit("ERR_TEXT_"+str(i//180),tt[i:i+180])
+    for label,p in (("JOB",run/"session-settings.json"),("GLOBAL",pathlib.Path.home()/".gemini/antigravity-cli/settings.json"),("SHARED",pathlib.Path.home()/".gemini/config/config.json")):
+        settings=obj(p);perm=settings.get("permissions",{})
+        for kind in ("allow","deny","ask"):
+            vals=perm.get(kind,[])
+            if not isinstance(vals,list):emit(label+"_"+kind.upper()+"_INVALID",True);continue
+            for rule in ("mcp(ttv-browser/navigate_page)","mcp(ttv-browser/*)","mcp(*)"):
+                if rule in vals:emit(label+"_"+kind.upper()+"_"+("NAV" if "navigate_page" in rule else "BROWSER" if "ttv-browser" in rule else "ALL_MCP"),True)
+            emit(label+"_"+kind.upper()+"_BROWSER_RULE_COUNT",sum(isinstance(x,str) and "ttv-browser" in x for x in vals))
     emit("TRACE_COMPLETE",True)
 try:main()
 except Exception as e:emit("DIAG_ERROR",type(e).__name__)
