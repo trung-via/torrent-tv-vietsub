@@ -4,74 +4,55 @@ $base=Join-Path $env:LOCALAPPDATA 'TorrentTVVietsub'
 $sp=Join-Path $env:ProgramData 'TorrentTVVietsub\LaptopHostOps'
 $q=Get-Content -LiteralPath (Join-Path $sp 'Requests\request.json') -Raw|ConvertFrom-Json
 $code=@'
-import pathlib,sys,json,re,time,hashlib
-base=pathlib.Path(sys.argv[1]); owner=base/"OwnerBridge"; inbox=owner/"inbox"; cache=base/"subtitle-trials"; native=cache/".native-v13"
-def out(k,v): print("SDH_WW_"+k+"="+re.sub(r"[^A-Za-z0-9_]","_",str(v)))
-def obj(p):
-    if p.is_symlink() or not p.is_file() or p.stat().st_size>1000000: return {}
-    try: return json.loads(p.read_bytes())
-    except (ValueError,OSError): return {}
-def token(v): return v if isinstance(v,str) and re.fullmatch(r"[A-Z][A-Z0-9_]{0,100}",v) else "OTHER"
-health=obj(owner/"agent-health.json")
-out("OWNER_READY",health.get("state")=="READY")
-out("HEALTH_AGE",round(time.time()-health.get("observed_utc_epoch",0)))
-events=[]
-for p in inbox.glob("event-*"):
-    if not re.fullmatch(r"event-[a-f0-9]{32}\.(json|done|review|blocked|reset)",p.name): continue
-    e=obj(p)
-    if "wildwood" not in str(e.get("selected_video_filename","")).casefold(): continue
-    events.append((p.stat().st_mtime,p,e))
-events.sort(key=lambda x:x[0],reverse=True)
-out("EVENT_COUNT",len(events))
-ids=set()
+import sys,pathlib,json,re,sqlite3,time,collections
+base=pathlib.Path(sys.argv[1]); owner=base/"OwnerBridge"; root=base/"subtitle-trials/.native-v13"; profile=base/"NativeBrowserTest/CDP9555Profile"
 sys.path.insert(0,str(owner/"app/poc/p2-sub-discovery"))
-for i,(mt,p,e) in enumerate(events[:2]):
-    ident=p.stem[6:]; ids.add(ident)
-    claim=inbox/("claim-"+ident); retry=obj(inbox/("preprovider-retry-"+ident+".json"))
-    fp=e.get("source_fingerprint","")
-    out("EVENT_"+str(i)+"_STATE",p.suffix[1:].upper())
-    out("EVENT_"+str(i)+"_AGE",round(time.time()-mt))
-    out("EVENT_"+str(i)+"_MODE",str((e.get("authorized_selection") or {}).get("source_mode","ordinary")).upper())
-    out("EVENT_"+str(i)+"_CLAIM",claim.is_file())
-    out("EVENT_"+str(i)+"_RETRY",retry.get("attempts",0))
-    if re.fullmatch(r"[a-f0-9]{64}",fp):
-        try:
-            from owner_selected_file_resolver import history_key
-            run=native/history_key(cache,fp)
-            terminal=obj(run/"terminal.json"); out("EVENT_"+str(i)+"_NATIVE_TERMINAL",token(terminal.get("status")))
-            out("EVENT_"+str(i)+"_NATIVE_REASON",token(terminal.get("reason")))
-            out("EVENT_"+str(i)+"_PROVIDER_STARTED",(run/"provider.started.json").is_file())
-            out("EVENT_"+str(i)+"_VERIFIED",(run/"verified.json").is_file())
-            out("EVENT_"+str(i)+"_BROWSER_CLAIM_MATCH",(native/"browser.pending").is_file() and (native/"browser.pending").read_text().strip()==run.name)
-        except Exception as ex: out("EVENT_"+str(i)+"_NATIVE_READ_ERROR",type(ex).__name__)
-pending=native/"browser.pending"
-out("GLOBAL_BROWSER_PENDING",pending.is_file())
-if pending.is_file() and not pending.is_symlink():
-    k=pending.read_text().strip()
-    if re.fullmatch(r"[a-f0-9]{64}",k):
-        run=native/k; t=obj(run/"terminal.json"); timing=obj(run/"cli-timing.json")
-        out("GLOBAL_TERMINAL",token(t.get("status")));out("GLOBAL_REASON",token(t.get("reason")))
-        out("GLOBAL_PROVIDER_STARTED",(run/"provider.started.json").is_file())
-        out("GLOBAL_CLI_COMPLETED",type(timing.get("cli_ms")) is int)
-        out("GLOBAL_ARTIFACT",(run/"download.bin").is_file())
-        out("GLOBAL_PENDING_AGE",round(time.time()-pending.stat().st_mtime))
-log=owner/"diagnostics/owner-full.log"
-if log.is_file() and not log.is_symlink():
-    with log.open("rb") as f:
-        f.seek(max(0,log.stat().st_size-2_000_000)); data=f.read().decode("utf-8","replace").splitlines()
-    found=[]
-    for i,line in enumerate(data):
-        if not ("wildwood" in line.casefold() or any(x in line for x in ids)): continue
-        stage=re.search(r"OWNER_FULL_TRACE ['\"]([A-Z_0-9]+)['\"]",line)
-        if stage:
-            codes=[]
-            for l in data[i:min(i+16,len(data))]:
-                if l!=line and "OWNER_FULL_TRACE" in l: break
-                codes+=re.findall(r"\b(?:AGY_EN_NATIVE|SMART_SEEK|AUTO_LEAN120|RESOLVER|V3|OWNER_BRIDGE|P4|F3)_[A-Z0-9_]{2,90}\b",l)
-            found.append(stage.group(1)+":"+(",".join(dict.fromkeys(codes)) or "NONE"))
-    for row in found[-12:]: out("TRACE",row)
-else: out("LOG_AVAILABLE",False)
-out("READ_ONLY",True)
+def emit(k,v): print("SDH_WW_"+k+"="+re.sub(r"[^A-Za-z0-9_]","_",str(v)))
+def main():
+    from agy_v13_native_producer import _download_destination,_download_refs,_terminal_no_source,_completed_download_failure_idle,_explicit_reset_browser_idle
+    from owner_session_bridge import reset_external_idle
+    key=(root/"browser.pending").read_text().strip()
+    assert re.fullmatch(r"[a-f0-9]{64}",key)
+    run=root/key; t=json.loads((run/"terminal.json").read_bytes()); wall=json.loads((run/"provider.started.json").read_bytes())["started"]
+    if t.get("reason")!="AGY_EN_NATIVE_DOWNLOAD_UNVERIFIED": emit("CHANGED",True); return
+    stream=(run/"agy-stdout.jsonl").read_text(encoding="utf-8"); counts=collections.Counter(); statuses=collections.Counter(); finals=0
+    for line in stream.splitlines():
+        try: row=json.loads(line)
+        except ValueError: continue
+        if not isinstance(row,dict): continue
+        step=row.get("step_update")
+        if isinstance(step,dict) and step.get("tool_name")=="call_mcp_tool":
+            info=step.get("tool_info") or {}; params=info.get("parameters") or {}; tool=params.get("ToolName")
+            if isinstance(tool,str) and re.fullmatch("[a-z_]{1,40}",tool) and ("output" in info or "error" in info):
+                counts[tool]+=1
+                if info.get("error"): counts["error"]+=1
+        result=row.get("result")
+        if isinstance(result,dict):
+            finals+=1
+            response=result.get("response")
+            try: val=json.loads(response) if isinstance(response,str) else {}
+            except ValueError: val={}
+            status=val.get("status") if isinstance(val,dict) else None
+            statuses[status if isinstance(status,str) and re.fullmatch("[A-Z_]{1,60}",status) else "OTHER"]+=1
+    for k,v in counts.items(): emit("TOOL_"+k.upper(),v)
+    for k,v in statuses.items(): emit("FINAL_"+k,v)
+    emit("FINAL_RECORDS",finals);emit("NO_SOURCE_TRACE",_terminal_no_source(stream));emit("ACCESS_BLOCKED_TRACE",_terminal_no_source(stream,expected="ACCESS_BLOCKED"))
+    timing=json.loads((run/"cli-timing.json").read_bytes());emit("CLI_MS",timing.get("cli_ms",-1))
+    dest=_download_destination(profile)
+    emit("DEST_FILES_FRESH",sum(p.is_file() and not p.is_symlink() and p.stat().st_mtime>=wall-1 for p in dest.iterdir()))
+    emit("DEST_SUB_FRESH",sum(p.is_file() and not p.is_symlink() and p.suffix.lower() in (".zip",".srt") and p.stat().st_mtime>=wall-1 for p in dest.iterdir()))
+    emit("DEST_PARTIAL",sum(p.suffix.lower() in (".crdownload",".part",".tmp",".download") for p in dest.iterdir()))
+    history=profile/"Default/History"; cutoff=int((wall+11644473600)*1000000)
+    with sqlite3.connect(history.resolve().as_uri()+"?mode=ro",uri=True,timeout=3) as con:
+        rows=con.execute("select id,state,received_bytes,total_bytes,target_path,current_path from downloads where start_time>=?",(cutoff,)).fetchall()
+        emit("DOWNLOAD_ROWS",len(rows))
+        for i,(did,state,received,total,target,current) in enumerate(rows[-8:]):
+            f=pathlib.Path(target)
+            refs=_download_refs(v[0] for v in con.execute("select url from downloads_url_chains where id=? order by chain_index",(did,)))
+            prefix="ROW_"+str(i)+"_";emit(prefix+"STATE",state);emit(prefix+"BYTES",received);emit(prefix+"TOTAL",total);emit(prefix+"SITE",bool(refs));emit(prefix+"IN_DEST",f.parent.resolve()==dest.resolve());emit(prefix+"EXISTS",f.is_file());emit(prefix+"SUPPORTED_SUFFIX",f.suffix.lower() in (".zip",".srt"));emit(prefix+"FRESH",f.is_file() and f.stat().st_mtime>=wall-1)
+    emit("EXTERNAL_IDLE",reset_external_idle());emit("KNOWN_NO_ARTIFACT_IDLE",_completed_download_failure_idle(profile,run));emit("EXPLICIT_IDLE",_explicit_reset_browser_idle(profile,run))
+try: main()
+except Exception as e: emit("DIAG_ERROR",type(e).__name__)
 '@
 $lines=@(& py -3 -I -B -c $code $base 2>$null)
 if($LASTEXITCODE -ne 0 -or $lines.Count -eq 0){throw 'WW_OWNER_READ_FAILED'}
