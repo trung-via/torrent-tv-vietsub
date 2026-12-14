@@ -27,6 +27,9 @@ def settings(label,p):
             emit(label+'_'+kind.upper()+'_NAV', 'mcp(ttv-browser/navigate_page)' in vals)
             emit(label+'_'+kind.upper()+'_BROWSER','mcp(ttv-browser/*)' in vals)
             emit(label+'_'+kind.upper()+'_ALL_MCP','mcp(*)' in vals)
+            for action in ('execute_url','read_url'):
+                matches=[v for v in vals if isinstance(v,str) and v in (action+'(*)',action+'(opensubtitles.org)',action+'(www.opensubtitles.org)')]
+                emit(label+'_'+kind.upper()+'_'+action.upper()+'_MATCH',bool(matches))
     except (ValueError,OSError,AssertionError,TypeError,AttributeError):emit(label+'_PARSE_OK',False)
 def main():
     key=read(root/'browser.pending',256).strip();assert re.fullmatch('[a-f0-9]{64}',key)
@@ -44,6 +47,9 @@ def main():
     emit('DENIAL_OBSERVED','permission check failed' in error or 'user denied permission' in error)
     emit('DENIED_TARGET_MCP','mcp(' in error or 'ttv-browser/navigate_page' in error or 'ttv-browser__navigate_page' in error)
     emit('DENIED_TARGET_URL','execute_url(' in error or 'read_url(' in error)
+    emit('DENIED_EXECUTE_URL','execute_url(' in error)
+    emit('DENIED_READ_URL','read_url(' in error)
+    emit('DENIED_TARGET_OPENSUBTITLES',bool(re.search(r'(?:execute_url|read_url)\((?:https?://)?(?:www\.)?opensubtitles\.org(?:[/:)]|$)',error)))
     emit('DENIAL_EXPLICIT_POLICY','denied by policy' in error or 'blocked by policy' in error)
     emit('DENIAL_USER_MESSAGE','user denied permission' in error)
     stderr=run/'agy-stderr.txt';emit('STDERR_EXISTS',stderr.is_file())
