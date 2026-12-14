@@ -742,6 +742,76 @@ class NativeProducerTests(unittest.TestCase):
                         execute.assert_not_called()
                         self.assertTrue(pending.exists())
 
+    def test_closed_failed_search_releases_only_browser_for_other_media(self):
+        import agy_v13_native_producer as native
+        import time
+        for absent in (False, True):
+            with self.subTest(absent=absent), TemporaryDirectory() as temp:
+                root = Path(temp)
+                job = _job(root, MEDIA)
+                job.mkdir(parents=True)
+                pending = job.parent / "browser.pending"
+                pending.write_text(job.name)
+                terminal = {"status": "RESULT_UNKNOWN_REVIEW_REQUIRED",
+                            "reason": "AGY_EN_NATIVE_DOWNLOAD_UNVERIFIED"}
+                _write(job/"terminal.json", terminal)
+                _write(job/"provider.started.json", {"started": time.time()-5})
+                _write(job/"cli-timing.json", {"schema":"TTV-CLI-PHASE-TIMING-V1","cli_ms":5})
+                dest = root/"downloads"
+                dest.mkdir()
+                execute = mock.Mock(side_effect=lambda req, run, *args: replace(proof(), media=req.media))
+                with mock.patch.object(native, "run_windows", execute), \
+                     mock.patch.object(native, "_download_destination", return_value=dest), \
+                     mock.patch.object(native, "_closed_subtitle_browser", return_value=absent), \
+                     mock.patch.object(native, "close_completed_browser"):
+                    producer = NativeBrowserProducer(profile=root,
+                        probe=lambda _: (7200,24), execute=execute)
+                    with self.assertRaisesRegex(AgyEnglishUnavailable, "PRIOR_ATTEMPT_REVIEW_REQUIRED"):
+                        producer(BrowserRequest(MEDIA),root)
+                    b = replace(MEDIA,file_index=3)
+                    # Exercise the consumer without a real browser: proof for
+                    # another media is rejected by normal evidence validation.
+                    with mock.patch.object(native, "verify_evidence", return_value=SimpleNamespace(
+                            sha256="a"*64, cues=1, language="en")):
+                        if absent:
+                            with mock.patch.object(native, "_receipt", return_value={"test":True}):
+                                producer(BrowserRequest(b),root)
+                            execute.assert_called_once()
+                            self.assertFalse(pending.exists())
+                        else:
+                            with self.assertRaisesRegex(AgyEnglishUnavailable,"BROWSER_BUSY_OR_UNKNOWN"):
+                                producer(BrowserRequest(b),root)
+                            execute.assert_not_called()
+                            self.assertTrue(pending.exists())
+                    self.assertEqual(native._json(job/"terminal.json"),terminal)
+                    with self.assertRaisesRegex(AgyEnglishUnavailable,"PRIOR_ATTEMPT_REVIEW_REQUIRED"):
+                        producer(BrowserRequest(MEDIA),root)
+
+    def test_closed_search_requires_completed_receipt_and_no_partials(self):
+        import agy_v13_native_producer as native
+        import time
+        with TemporaryDirectory() as temp:
+            root=Path(temp)
+            job=_job(root,MEDIA)
+            job.mkdir(parents=True)
+            dest=root/"downloads"
+            dest.mkdir()
+            _write(job/"provider.started.json",{"started":time.time()-5})
+            _write(job/"terminal.json",{"status":"RESULT_UNKNOWN_REVIEW_REQUIRED",
+                                        "reason":"AGY_EN_NATIVE_NAVIGATION_FAILED"})
+            with mock.patch.object(native,"_download_destination",return_value=dest), \
+                 mock.patch.object(native,"_closed_subtitle_browser",return_value=True):
+                self.assertFalse(native._closed_failed_search(root,job))
+                _write(job/"cli-timing.json",{"schema":"TTV-CLI-PHASE-TIMING-V1","cli_ms":1})
+                self.assertTrue(native._closed_failed_search(root,job))
+                partial=dest/"new.crdownload"
+                partial.write_bytes(b"x")
+                self.assertFalse(native._closed_failed_search(root,job))
+                partial.unlink()
+                _write(job/"terminal.json",{"status":"RESULT_UNKNOWN_REVIEW_REQUIRED",
+                                            "reason":"AGY_EN_NATIVE_ACCESS_BLOCKED"})
+                self.assertFalse(native._closed_failed_search(root,job))
+
     def test_reset_reconciles_only_exact_idle_browser_claim(self):
         import agy_v13_native_producer as native
         with TemporaryDirectory() as temp:
