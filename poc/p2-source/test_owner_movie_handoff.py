@@ -116,6 +116,37 @@ class HandoffTests(unittest.TestCase):
             self.assertEqual(b.file_id, 2)
             self.assertFalse(b.added_now)
 
+    def test_multi_video_unique_title_match_uses_basename_and_original_receipt(self):
+        title = "Licensed Fixture Part 2: Quest"
+        selected = replace(S, title=title)
+        rows = [{"id": 1, "path": title + "/Licensed.Fixture.Part.I.Beginning.mkv"},
+                {"id": 2, "path": title + "/Licensed.Fixture.Part.II.Quest.1080p.mkv"},
+                {"id": 3, "path": title + "/Licensed.Fixture.Part.III.End.mkv"}]
+        meta = {"hash": H, "file_stats": rows}
+        with TemporaryDirectory() as d:
+            root = Path(d)
+            rid = "e"*32
+            src = root/("g2-"+rid+".selected.json")
+            src.write_text(json.dumps({"schema": "TTV-G2-SELECTED-RELEASE-V1",
+                "request_id": rid, "selection": asdict(selected), "play": True}), encoding="utf-8")
+            original = src.read_bytes()
+            p = Mock(side_effect=[[{"hash": H}], meta])
+            self.assertEqual(handoff_private_request(root, rid, post=p), "LIBRARY_READY")
+            receipt = json.loads((root/("g2-"+rid+".library.json")).read_text())
+            self.assertEqual(receipt["file_id"], 2)
+            self.assertEqual(src.read_bytes(), original)
+            self.assertEqual([c.args[0]["action"] for c in p.call_args_list], ["list", "get"])
+        p = Mock(side_effect=[[{"hash": H}], meta])
+        self.assertEqual(resolve_existing_file(H, title=title, post=p).file_id, 2)
+        duplicate = {"hash": H, "file_stats": rows + [
+            {"id": 4, "path": "Licensed.Fixture.Part.02.Quest.720p.mp4"}]}
+        p = Mock(side_effect=[[{"hash": H}], duplicate])
+        self.assertEqual(resolve_existing_file(H, title=title, post=p).status, "FILE_SELECTION_PENDING")
+        p = Mock(side_effect=[[{"hash": H}], meta])
+        self.assertEqual(resolve_existing_file(H, 3, title=title, post=p).file_id, 3)
+        p = Mock(side_effect=[[{"hash": H}], meta])
+        self.assertEqual(resolve_existing_file(H, title="different title", post=p).status, "FILE_SELECTION_PENDING")
+
     def test_delayed_metadata_reuses_exact_hash_without_readding(self):
         with TemporaryDirectory() as d:
             clock = [0.0]

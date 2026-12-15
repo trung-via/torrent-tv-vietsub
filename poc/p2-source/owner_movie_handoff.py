@@ -136,9 +136,21 @@ def _file_rows(meta, target):
     return rows
 
 
-def _select_file(rows, expected_file):
+def _title_tokens(value):
+    tokens = re.findall(r"[^\W_]+", value.casefold())
+    # Part numbers may be spelled as Roman numerals or zero-padded.
+    aliases = {"i": "1", "01": "1", "ii": "2", "02": "2",
+               "iii": "3", "03": "3", "iv": "4", "04": "4"}
+    for i in range(1, len(tokens)):
+        if tokens[i-1] == "part":
+            tokens[i] = aliases.get(tokens[i], tokens[i])
+    return tokens
+
+
+def _select_file(rows, expected_file, title=None):
     ids = set()
     primary = []
+    paths = {}
     for row in rows:
         if not isinstance(row, dict) or type(row.get("id")) is not int or row["id"] < 0 or not isinstance(row.get("path"), str):
             raise HandoffHold("TS_FILE_SCHEMA")
@@ -148,19 +160,36 @@ def _select_file(rows, expected_file):
         ids.add(i)
         if _VIDEO.search(path) and not _EXTRA.search(path):
             primary.append(i)
+            paths[i] = path
     if expected_file is not None:
         if expected_file not in primary:
             raise HandoffHold("TS_SELECTED_FILE_MISMATCH")
         return expected_file
-    return primary[0] if len(primary) == 1 else None
+    if len(primary) == 1:
+        return primary[0]
+    if not isinstance(title, str) or not title.strip():
+        return None
+    wanted = _title_tokens(title)
+    if not wanted:
+        return None
+    matches = []
+    for i in primary:
+        # A collection directory may contain the same title for every video.
+        # Match only the basename and the complete ordered title token span.
+        basename = paths[i].replace(chr(92), "/").rsplit("/", 1)[-1]
+        name = _title_tokens(basename.rsplit(".", 1)[0])
+        if any(name[j:j+len(wanted)] == wanted
+               for j in range(len(name)-len(wanted)+1)):
+            matches.append(i)
+    return matches[0] if len(matches) == 1 else None
 
 
-def _file(meta, target, expected_file):
+def _file(meta, target, expected_file, title=None):
     rows = _file_rows(meta, target)
-    return None if rows is None else _select_file(rows, expected_file)
+    return None if rows is None else _select_file(rows, expected_file, title)
 
 
-def _wait_for_file(post, target, expected_file):
+def _wait_for_file(post, target, expected_file, title=None):
     """Wait only for missing metadata; never re-add or guess ambiguous files."""
     deadline = time.monotonic() + 120.0
     while True:
@@ -169,14 +198,14 @@ def _wait_for_file(post, target, expected_file):
             return None
         rows = _file_rows(post({"action": "get", "hash": target}, min(5.0, remaining)), target)
         if rows:
-            return _select_file(rows, expected_file)
+            return _select_file(rows, expected_file, title)
         remaining = deadline - time.monotonic()
         if remaining <= 0:
             return None
         time.sleep(min(2.0, remaining))
 
 
-def resolve_existing_file(torrent_hash: str, file_id: int | None = None, *, post=_post):
+def resolve_existing_file(torrent_hash: str, file_id: int | None = None, *, title=None, post=_post):
     """Read back an already-authorized Library selection without adding or playing.
 
     The trusted caller supplies the exact private media identity, not a title
@@ -192,7 +221,7 @@ def resolve_existing_file(torrent_hash: str, file_id: int | None = None, *, post
     target = torrent_hash.lower()
     if not _listed(post({"action": "list"}, 5), target):
         return LibraryResult("LIBRARY_NOT_FOUND", target, None, False)
-    selected = _file(post({"action": "get", "hash": target}, 5), target, file_id)
+    selected = _file(post({"action": "get", "hash": target}, 5), target, file_id, title)
     return LibraryResult("LIBRARY_READY" if selected is not None else "FILE_SELECTION_PENDING",
                          target, selected, False)
 
@@ -245,7 +274,7 @@ def add_selected_release(selection: SelectedRelease, private_root: Path, *, post
             added = True
         if not _listed(post({"action": "list"}, 5), target):
             raise HandoffHold("TS_LIBRARY_READBACK_PENDING")
-    file_id = _wait_for_file(post, target, selection.file_id)
+    file_id = _wait_for_file(post, target, selection.file_id, selection.title)
     return LibraryResult("LIBRARY_READY" if file_id is not None else "FILE_SELECTION_PENDING",
                          target, file_id, added)
 
