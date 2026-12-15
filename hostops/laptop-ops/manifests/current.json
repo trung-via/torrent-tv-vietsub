@@ -1,9 +1,9 @@
 {
   "schema": "TTV-LAPTOP-HOSTOPS-OPERATION-V1",
-  "operation": "owner-flow3-attempt-readonly",
+  "operation": "owner-e2-existing-receipt",
   "category": "diagnostics",
   "risk": "ROUTINE",
-  "script_path": "hostops/laptop-ops/operations/owner-flow3-year-regression.ps1",
-  "script_sha256": "f369507a7ec7285223c09c5cc456e6e83c29e59f0c60aae7637ac85d795386f8",
+  "script_path": "hostops/laptop-ops/operations/owner-e2-batman-metadata-audit.ps1",
+  "script_sha256": "ac38305670c57f84a1136ed0b8e603a236be7885efda2532b339e866bc48bced",
   "arguments": []
 }
