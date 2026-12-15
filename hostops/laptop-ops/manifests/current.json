@@ -1,9 +1,9 @@
 {
   "schema": "TTV-LAPTOP-HOSTOPS-OPERATION-V1",
-  "operation": "owner-agy-url-permission",
-  "category": "owner-maintenance",
+  "operation": "owner-flow3-attempt-readonly",
+  "category": "diagnostics",
   "risk": "ROUTINE",
-  "script_path": "hostops/laptop-ops/operations/owner-agy-f3-url-permission.ps1",
-  "script_sha256": "acd6b8179ed3e19a870f93075daadd68c5c63f7ece6b08265aaf7a63d3dbe378",
+  "script_path": "hostops/laptop-ops/operations/owner-flow3-site-readonly.ps1",
+  "script_sha256": "8aa43c952576eb53eadc5f51453f0152468e2560ba4ac2cc34725214ef468757",
   "arguments": []
 }
