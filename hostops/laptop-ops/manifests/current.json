@@ -3,7 +3,7 @@
   "operation": "owner-e2-existing-receipt",
   "category": "diagnostics",
   "risk": "ROUTINE",
-  "script_path": "hostops/laptop-ops/operations/owner-e2-batman-file-identity-audit.ps1",
-  "script_sha256": "bb718dfce6d387a5e4b11150f80cf7ef8767181aa8c5ec6d2c1eb5818b5b3503",
+  "script_path": "hostops/laptop-ops/operations/owner-e2-file-audit-r2.ps1",
+  "script_sha256": "4c319c12c7f7801d83b727b5e9d4342292bc7af18db8c8aa8e45d74f28a0119d",
   "arguments": []
 }
