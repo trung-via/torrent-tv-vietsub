@@ -3,7 +3,7 @@
   "operation": "owner-flow3-attempt-readonly",
   "category": "diagnostics",
   "risk": "ROUTINE",
-  "script_path": "hostops/laptop-ops/operations/owner-flow3-bind-readonly.ps1",
-  "script_sha256": "59b3c9eb7c5cbb91746c75d40e11529f075dd2a7c3d39774398d2e32d54629fb",
+  "script_path": "hostops/laptop-ops/operations/owner-flow3-schema-readonly.ps1",
+  "script_sha256": "e79a2bd8aee8422e35c55d8becff8f32e0361d9bd68e19b3742505e61fd6a200",
   "arguments": []
 }
