@@ -7,6 +7,8 @@ on:
       - 'poc/p2-source/**'
       - 'poc/omp-direct-browser/**'
       - 'hostops/jobs/omp-u5-p4-cursor.ps1'
+      - 'hostops/lib/receipt-binding.ps1'
+      - 'hostops/jobs/receipt-binding-test.ps1'
       - '.github/workflows/tv-p2-source-ci.yml'
 
 permissions:
@@ -29,6 +31,10 @@ jobs:
         run: |
           set -euo pipefail
           python3 -m unittest discover -s poc/p2-source -p 'test_*.py' -v
+      - name: HostOps receipt binding offline regression
+        shell: pwsh
+        run: ./hostops/jobs/receipt-binding-test.ps1
+
       - name: Checkout pinned upstream OMP for S05 source regression
         if: ${{ hashFiles('poc/omp-direct-browser/test_overlay.py') != '' }}
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
