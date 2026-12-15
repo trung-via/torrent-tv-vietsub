@@ -1,9 +1,9 @@
 {
   "schema": "TTV-LAPTOP-HOSTOPS-OPERATION-V1",
   "operation": "owner-e2-existing-receipt",
-  "category": "diagnostics",
+  "category": "owner-maintenance",
   "risk": "ROUTINE",
-  "script_path": "hostops/laptop-ops/operations/owner-e2-file-audit-r2.ps1",
-  "script_sha256": "4c319c12c7f7801d83b727b5e9d4342292bc7af18db8c8aa8e45d74f28a0119d",
+  "script_path": "hostops/laptop-ops/operations/owner-e2-unique-file-sync.ps1",
+  "script_sha256": "e4925fb6bb54fe0d3188d3d0990ba1934ffabffaaba042da4924627013e294be",
   "arguments": []
 }
