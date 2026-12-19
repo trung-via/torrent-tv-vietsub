@@ -2,10 +2,14 @@
 from dataclasses import replace
 import hashlib
 import io
+import shutil
+import subprocess
+import sys
 import tempfile
 from pathlib import Path
 import unittest
 from unittest import mock
+from types import SimpleNamespace
 import zipfile
 
 from agy_opensubtitles_acquisition import AgyEnglishUnavailable
@@ -13,7 +17,16 @@ from agy_v13_browser_evidence import (
     BrowserEvidence, BrowserRequest, make_v13_acquirer, verify_evidence, timeline_observation,
     RECIPE, RECIPE_V13_1, RECIPE_V13_4, RECIPE_VERSION, VERIFICATION_REVISION,
 )
+from automatic_lean120_worker import AutomaticLean120Worker
 from automatic_vietsub_flow import build_owner_auto_flow
+from lean120_api import ModelProfile
+from owner_r2_progressive_worker import R2ProgressiveWorker
+from owner_r2_verified_processor import R2VerifiedV3Processor
+from owner_p3_p4_runtime import _native_owner_factory, _serve_and_consume
+from p3_owner_state_wiring_r2 import R2OwnerP3StatusComposition
+from p3_signed_signal_to_owner import SignedP3ToOwner
+from test_automatic_lean120_worker import handoff
+from verified_v3_processor import VerifiedV3Processor
 from brain_english_inbox import acquire_brain_english
 from matcher import Media
 from test_agy_opensubtitles_acquisition import NAME, MATCH, srt
@@ -524,6 +537,135 @@ class V13EvidenceTests(unittest.TestCase):
                 self.assertEqual(len(calls), 1)
                 self.assertIsNone(select().embedded_state)
                 read.assert_not_called()
+
+
+NEON = ModelProfile("antigravity", "gemini-4-neon-low", "low")
+SONNET = ModelProfile("antigravity", "claude-sonnet-5-5-medium", "medium")
+
+
+class OwnerEnQuotaWiringTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.root = Path(self.tmp.name).resolve()
+
+    def plain_worker(self, profile=NEON):
+        return AutomaticLean120Worker(state_root=self.root / "p2",
+                                      profile=profile, glossary={})
+
+    def test_runtime_native_only_opt_in_and_legacy_explicit_hold(self):
+        for enabled, native in ((False, True), (True, True), (True, False)):
+            with self.subTest(enabled=enabled, native=native), \
+                    mock.patch.dict("os.environ", {"TTV_NATIVE_V13": str(int(native))}, clear=True), \
+                    mock.patch("owner_p3_p4_runtime._validate_wiring"), \
+                    mock.patch("owner_p3_p4_runtime.Thread") as thread, \
+                    mock.patch("owner_p3_p4_runtime._native_owner_factory") as factory:
+                wiring = mock.Mock(spec=R2OwnerP3StatusComposition)
+                wiring.signal = mock.Mock(spec=SignedP3ToOwner)
+                thread.return_value.is_alive.return_value = False
+                agent = mock.Mock()
+                kwargs = {"server": mock.Mock(), "wiring": wiring,
+                          "owner_root": self.root, "cache_root": self.root / "cache",
+                          "state_root": self.root / "state", "interval_seconds": 2,
+                          "agent": agent, "en_quota_route_enabled": enabled}
+                if enabled and not native:
+                    with self.assertRaisesRegex(ValueError, "EN_QUOTA_NATIVE_R2_REQUIRED"):
+                        _serve_and_consume(**kwargs)
+                    agent.assert_not_called()
+                    factory.assert_not_called()
+                    thread.return_value.start.assert_not_called()
+                else:
+                    _serve_and_consume(**kwargs)
+                    factory.assert_called_once_with(
+                        wiring, **({"en_quota_route_enabled": True} if enabled else {}))
+                    self.assertIs(agent.call_args.kwargs["trusted_v3_factory"], factory.return_value)
+
+    def test_factory_refuses_non_signed_transport_or_changed_profile(self):
+        wiring = mock.Mock(spec=R2OwnerP3StatusComposition)
+        wiring.current = SimpleNamespace(_ts=object())
+        with mock.patch("agy_v13_native_producer.owner_native_runner") as native, \
+                mock.patch("agy_v13_browser_evidence.make_v13_acquirer") as acquirer, \
+                mock.patch("automatic_lean120_worker.quota_process_context") as quota:
+            with self.assertRaisesRegex(ValueError, "EN_QUOTA_SIGNED_OWNER_REQUIRED"):
+                _native_owner_factory(wiring, en_quota_route_enabled=True)
+            native.assert_not_called()
+            wiring.signal = mock.Mock(spec=SignedP3ToOwner)
+            factory = _native_owner_factory(wiring, en_quota_route_enabled=True)
+            bad = SimpleNamespace(worker=self.plain_worker(SONNET))
+            with self.assertRaisesRegex(ValueError, "EN_QUOTA_NEON_PROFILE_REQUIRED"):
+                factory(bad)
+            acquirer.assert_not_called()
+            wiring.trusted_v3_factory.assert_not_called()
+            good = SimpleNamespace(worker=self.plain_worker())
+            self.assertFalse(good.worker.quota_route_enabled)
+            self.assertIs(factory(good), wiring.trusted_v3_factory.return_value)
+            self.assertTrue(good.worker.quota_route_enabled)
+            wiring.trusted_v3_factory.assert_called_once_with(good)
+            quota.assert_not_called()
+
+    def test_quota_scope_requires_signed_selection_and_english_handoff(self):
+        worker = R2ProgressiveWorker(existing=self.plain_worker())
+        worker.quota_route_enabled = True
+        processor = object.__new__(R2VerifiedV3Processor)
+        processor.flow = SimpleNamespace(worker=worker)
+        source = handoff(4)
+        cases = [(None, False, source, False),
+                 ({"source_mode": "embedded"}, False, source, False),
+                 ({"source_mode": "f3"}, True, source, False),
+                 ({"source_mode": "f3"}, False, replace(source, source_language="ja"), False),
+                 ({}, False, source, True),
+                 ({"source_mode": "f3"}, False, source, True)]
+        with mock.patch.object(AutomaticLean120Worker, "run", autospec=True) as call:
+            for coords, resume, sent, expected in cases:
+                with self.subTest(coords=coords, resume=resume, lang=sent.source_language), \
+                        mock.patch.object(VerifiedV3Processor, "selected_media",
+                                          side_effect=lambda *_a, **_k: worker.run(sent)):
+                    processor.selected_media("fixture.mkv", authorized_selection=coords,
+                                             embedded_resume_only=resume)
+                    self.assertIs(call.call_args.kwargs["_quota_route_for_run"], expected)
+            worker.run(source)  # Scope cannot leak into later unsigned work.
+            self.assertIs(call.call_args.kwargs["_quota_route_for_run"], False)
+
+    def test_malformed_signed_snapshot_cannot_reach_worker_or_quota(self):
+        worker = R2ProgressiveWorker(existing=self.plain_worker())
+        worker.quota_route_enabled = True
+        processor = object.__new__(R2VerifiedV3Processor)
+        processor.flow = SimpleNamespace(worker=worker)
+        with mock.patch.object(worker, "run") as run:
+            with self.assertRaisesRegex(ValueError, "BACKGROUND_SELECTION_INVALID"):
+                processor.selected_media("fixture.mkv", source_fingerprint="a"*64,
+                                         tv_session_id="1"*32, authorized_selection={"source_mode": "f3"})
+            run.assert_not_called()
+        self.assertFalse(hasattr(worker._scoped, "signed_en_quota"))
+
+    def test_clean_owner_layout_starts_arg_parser_with_no_quota_or_provider(self):
+        source = Path(__file__).resolve().parent.parent
+        package = self.root / "app" / "poc"
+        folders = ("p2-aisub", "p2-sub-discovery", "p3-vietsub-trigger")
+        for folder in folders:
+            shutil.copytree(source / folder, package / folder,
+                ignore=shutil.ignore_patterns("test_*", "__pycache__", ".pytest_cache"))
+        modules = ("p2-aisub/automatic_lean120_worker.py",
+                   "p2-aisub/translator_gateway.py", "p2-aisub/antigravity_quota.py",
+                   "p2-sub-discovery/owner_p3_p4_entrypoint.py",
+                   "p2-sub-discovery/owner_p3_p4_runtime.py",
+                   "p2-sub-discovery/owner_r2_progressive_worker.py",
+                   "p2-sub-discovery/owner_r2_verified_processor.py")
+        for relative in modules:
+            self.assertEqual((source / relative).read_bytes(), (package / relative).read_bytes())
+        entry = package / modules[3]
+        # The real launcher uses normal script-directory imports, not Python
+        # isolated mode. Ignore external PYTHONPATH; exercise only argparse.
+        command = [sys.executable, "-B", "-E", "-s", str(entry)]
+        help_result = subprocess.run(command + ["--help"], cwd=self.root,
+                                     capture_output=True, text=True, check=True, timeout=15)
+        self.assertIn("--enable-en-quota-route", help_result.stdout)
+        invalid = subprocess.run(command + ["--owner-root", "not-a-root", "--cache-root",
+            "not-a-cache", "--state-root", "not-a-state", "--preflight-only",
+            "--enable-en-quota-route"], cwd=self.root, capture_output=True,
+            text=True, check=False, timeout=15)
+        self.assertEqual(invalid.returncode, 2)
+        self.assertIn("--enable-en-quota-route requires --start-lan", invalid.stderr)
 
 
 if __name__ == "__main__":
