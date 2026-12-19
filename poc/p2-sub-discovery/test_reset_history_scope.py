@@ -9,7 +9,7 @@ from owner_selected_file_resolver import (
     _fingerprint, advance_history_after_idle, history_key, history_scope,
     SelectedFileResolveError,
 )
-from opensubtitles import Asset, write_private_cache
+from opensubtitles import Asset, SubtitleApiError, write_private_cache
 from dual_subtitle_catalog import DualSubtitleCatalog
 from agy_v13_native_producer import _job
 
@@ -206,6 +206,46 @@ class ResetHistoryScopeTests(unittest.TestCase):
             self.assertNotEqual(advance_history_after_idle(root, fa, expected_scope=scope), scope)
             self.assertIsNone(cat.read(a, fa, "downloaded_vi"))
             self.assertEqual(cat.read(b, fb, "downloaded_vi").file, old_b)
+
+
+    def test_rejected_native_receipt_rotates_only_its_exact_catalog_pointer(self):
+        from unittest.mock import patch
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            a = Media("server", "a" * 40, 1, "synthetic.mkv")
+            b = Media("server", "b" * 40, 1, "synthetic.mkv")
+            fa, fb = _fingerprint(*a.key), _fingerprint(*b.key)
+            def subtitle(line):
+                raw = b"1\n00:00:00,000 --> 00:00:01,000\n" + line + b"\n\n"
+                return Asset(1, "en", "srt", raw, hashlib.sha256(raw).hexdigest(), 1)
+            old, new = subtitle(b"previous"), subtitle(b"replacement")
+            prior, other = write_private_cache(root, a, old), write_private_cache(root, b, old)
+            replacement = write_private_cache(root, a, new)
+            cat = DualSubtitleCatalog(root, native=True)
+            excluded = False
+            with patch("agy_v13_native_producer.native_cache_verified", return_value=True), \
+                 patch("agy_v13_native_producer.owner_excluded_source",
+                       side_effect=lambda root, media, sha: excluded and media.key == a.key and sha == old.sha256), \
+                 patch("agy_v13_native_producer.rejected_source_namespace", return_value="c" * 64):
+                cat.record(a, fa, "ai_en", old, prior, release_matched=True)
+                cat.record(a, fa, "f3_en", old, prior, release_matched=True)
+                cat.record(b, fb, "ai_en", old, other, release_matched=True)
+                pointer = cat._index(fa, "ai_en")
+                pointer_before = pointer.read_bytes()
+                self.assertEqual(cat.read(a, fa, "ai_en").sha256, old.sha256)
+                excluded = True
+                self.assertIsNone(cat.read(a, fa, "ai_en"))
+                self.assertIsNone(cat.read(a, fa, "f3_en"))
+                self.assertEqual(cat.read(b, fb, "ai_en").sha256, old.sha256)
+                with self.assertRaisesRegex(SubtitleApiError, "DUAL_NATIVE_SOURCE_REJECTED"):
+                    cat.record(a, fa, "ai_en", old, prior, release_matched=True)
+                for kind in ("ai_en", "f3_en"):
+                    receipt = cat.record(a, fa, kind, new, replacement, release_matched=True)
+                    self.assertEqual(cat.read(a, fa, kind), receipt)
+                    self.assertEqual(cat.record(a, fa, kind, new, replacement, release_matched=True), receipt)
+                self.assertEqual(pointer.read_bytes(), pointer_before)
+                self.assertEqual(prior.read_bytes(), old.contents)
 
 
 if __name__ == "__main__":

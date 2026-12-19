@@ -275,18 +275,45 @@ def filter_gate(outputs,artifacts):
     download_ok=bool(click_ok and ids=={chosen})
     return {"accepted":download_ok,"reason":("SELECTED_ENGLISH_AND_DOWNLOAD_BOUND" if chosen_language=="en" else "SELECTED_LANGUAGE_AND_DOWNLOAD_BOUND") if download_ok else "DOWNLOAD_UNVERIFIED" if click_ok else "SELECTED_CANDIDATE_UNBOUND","chosen_candidate":chosen,"chosen_language":chosen_language,"chosen_release":chosen_release,"chosen_page":chosen_page,"selected_list_verified":selected_list_ok,"english_list_verified":list_ok,"scoped_count_matches_unique_rows":count_ok,"pagination_terminal_verified":list_ok,"english_candidates":len(complete[0]["ids"]) if list_ok else 0,"english_rows_observed":len(next(iter(groups.values()))["ids"]) if len(groups)==1 else 0,"ordinary_click_bound":click_ok,"download_verified":download_ok,"detail_candidates":len(details),"distinct_release_groups_compared":compared_groups,"candidate_details_compared_before_click":compared_details,"distinct_observed_release_labels_compared":compared_labels,"compared_candidates_missing_group":missing_group,"release_compatibility_verified":False,"chosen_detail_texts":chosen_details,"release_rows":release_rows,"compared_candidate_ids":sorted(compared_ids)}
 
+class ConfirmedCandidateMismatch(AgyEnglishUnavailable):
+    """A completed, independently bound candidate with conflicting evidence."""
+
+    def __init__(self, candidate_id, source_sha256):
+        super().__init__("AGY_EN_CONFIRMED_CANDIDATE_MISMATCH")
+        self.candidate_id = candidate_id
+        self.source_sha256 = source_sha256
+
+
 @dataclass(frozen=True)
 class BrowserRequest:
     media: Media
     model: str = MODEL
     thinking_level: str = THINKING_LEVEL
+    excluded_candidate_id: str | None = None
+    excluded_source_sha256: str | None = None
+
+    def __post_init__(self):
+        if self.excluded_candidate_id is not None and (
+                type(self.excluded_candidate_id) is not str
+                or re.fullmatch(r"[0-9]{1,18}", self.excluded_candidate_id) is None):
+            raise ValueError("AGY_EN_EXCLUDED_CANDIDATE_INVALID")
+        if (self.excluded_source_sha256 is not None and (
+                self.excluded_candidate_id is None or type(self.excluded_source_sha256) is not str
+                or re.fullmatch(r"[0-9a-f]{64}", self.excluded_source_sha256) is None)):
+            raise ValueError("AGY_EN_EXCLUDED_SOURCE_INVALID")
 
     def prompt(self, *, duration_seconds: float | None, fps: float | None) -> str:
         if not _valid_probe(duration_seconds, fps) and (duration_seconds, fps) != (None, None):
             raise AgyEnglishUnavailable("AGY_EN_VIDEO_PROBE_REQUIRED")
         release = preferred_media_release(self.media)
         # Exact identity remains local. Only release hints reach AGY.
-        return RECIPE + json.dumps({
+        recipe = RECIPE
+        if self.excluded_candidate_id is not None:
+            recipe = ("Start a fresh search. The following observed OpenSubtitles candidate ID was "
+                      "rejected for this exact film: " + self.excluded_candidate_id
+                      + ". Exclude it before ranking; never reopen or click it. If no other "
+                      "plausible candidate exists, report NO_PLAUSIBLE_CANDIDATE.\n" + recipe)
+        return recipe + json.dumps({
             "title": release.title, "year": release.year,
             "release": self.media.torrent_title or self.media.filename,
             "release_origin": "TORRSERVER_VERIFIED",
@@ -475,7 +502,7 @@ def timeline_observation(contents, duration):
             "dialogue_completeness":"UNVERIFIED","sync":"UNVERIFIED"}
 
 
-def verify_evidence(request: BrowserRequest, proof: BrowserEvidence, *, observation=None) -> Asset:
+def verify_evidence(request: BrowserRequest, proof: BrowserEvidence, *, observation=None, reject_bound_conflict=False) -> Asset:
     if not isinstance(proof, BrowserEvidence) or proof.media != request.media:
         raise AgyEnglishUnavailable("AGY_EN_MEDIA_BINDING_MISMATCH")
     measured_probe = _valid_probe(proof.duration_seconds, proof.fps)
@@ -497,6 +524,8 @@ def verify_evidence(request: BrowserRequest, proof: BrowserEvidence, *, observat
     if not gate["accepted"] or not gate["chosen_release"]:
         raise AgyEnglishUnavailable("AGY_EN_" + gate["reason"]
                                     if not gate["accepted"] else "AGY_EN_RELEASE_UNOBSERVED")
+    if gate["chosen_candidate"] == request.excluded_candidate_id:
+        raise AgyEnglishUnavailable("AGY_EN_EXCLUDED_CANDIDATE_SELECTED")
     # AGY owns selection. The independently bound English download remains
     # required; local metadata heuristics no longer veto the chosen artifact.
     raw_srt = _subtitle_bytes(proof.download_bytes)
@@ -529,8 +558,19 @@ def verify_evidence(request: BrowserRequest, proof: BrowserEvidence, *, observat
     measured["encoding_normalized"] = contents != raw_srt
     measured["raw_srt_sha256"] = hashlib.sha256(raw_srt).hexdigest()
     measured["normalized_srt_sha256"] = hashlib.sha256(contents).hexdigest()
+    if measured["normalized_srt_sha256"] == request.excluded_source_sha256:
+        raise AgyEnglishUnavailable("AGY_EN_EXCLUDED_SOURCE_SELECTED")
     if observation is not None:
         observation.update(measured)
+    if reject_bound_conflict:
+        selected = parse_release(gate["chosen_release"])
+        target = preferred_media_release(request.media)
+        explicit_wrong_year = (selected.year is not None and target.year is not None
+            and selected.year != target.year
+            and selected.title.removeprefix("the ") == target.title.removeprefix("the "))
+        if explicit_wrong_year or "AGY_EN_EXPLICIT_RUNTIME_CONFLICT" in warnings:
+            raise ConfirmedCandidateMismatch(gate["chosen_candidate"],
+                                             measured["normalized_srt_sha256"])
     # Preserve all cues and timings. A valid bound SRT is not sync proof.
     return Asset(0, gate["chosen_language"], "srt", contents, hashlib.sha256(contents).hexdigest(), count)
 

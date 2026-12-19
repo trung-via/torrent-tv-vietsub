@@ -88,11 +88,36 @@ class DualSubtitleCatalog:
             raise SubtitleApiError("DUAL_SOURCE_CONTENT_CHANGED")
         return SourceReceipt(kind, file, row["sha256"], row["cues"], row["release_matched"], row["language"])
 
+    def _read_index(self, index: Path, kind: str) -> SourceReceipt:
+        if index.is_symlink() or not index.is_file() or not 0 < index.stat().st_size <= 512:
+            raise SubtitleApiError("DUAL_SOURCE_INDEX_INVALID")
+        try:
+            row = json.loads(index.read_text("utf-8"))
+        except (OSError, UnicodeError, ValueError):
+            raise SubtitleApiError("DUAL_SOURCE_INDEX_INVALID") from None
+        return self._file(row, kind)
+
+    def _active_index(self, media: Media, fingerprint: str, kind: str) -> Path:
+        index = self._index(fingerprint, kind)
+        if not self.native or kind not in ("ai_en", "f3_en"):
+            return index
+        if not index.exists() and not index.is_symlink():
+            return index
+        from agy_v13_native_producer import owner_excluded_source, rejected_source_namespace
+        receipt = self._read_index(index, kind)
+        if not owner_excluded_source(self.root, media, receipt.sha256):
+            return index
+        namespace = rejected_source_namespace(self.root, media)
+        if not isinstance(namespace, str) or not _HEX.fullmatch(namespace):
+            raise SubtitleApiError("DUAL_NATIVE_REPLACEMENT_NAMESPACE_INVALID")
+        # Retire only the rejected pointer; prior bytes and history remain intact.
+        return index.with_name(index.stem + "-" + namespace + index.suffix)
+
     def read(self, media: Media, fingerprint: str, kind: str) -> SourceReceipt | None:
         self._verify_binding(media, fingerprint)
         if kind not in _KIND_LANGUAGE or (kind == "f3_en" and not self.native):
             raise SubtitleApiError("DUAL_SOURCE_KIND_INVALID")
-        index = self._index(fingerprint, kind)
+        index = self._active_index(media, fingerprint, kind)
         if not index.exists() and not index.is_symlink():
             if self.native and kind == "ai_en":
                 # Reuse old EN only with independent proof; do not change it.
@@ -101,17 +126,16 @@ class DualSubtitleCatalog:
                 except SubtitleApiError:
                     return None
                 if legacy is not None and legacy.release_matched:
-                    from agy_v13_native_producer import native_cache_verified
-                    if native_cache_verified(self.root, media, legacy.sha256, legacy.cues, language=legacy.language):
+                    from agy_v13_native_producer import native_cache_verified, owner_excluded_source
+                    if (not owner_excluded_source(self.root, media, legacy.sha256)
+                            and native_cache_verified(self.root, media, legacy.sha256, legacy.cues, language=legacy.language)):
                         return legacy
             return None
-        if index.is_symlink() or not index.is_file() or not 0 < index.stat().st_size <= 512:
-            raise SubtitleApiError("DUAL_SOURCE_INDEX_INVALID")
-        try:
-            row = json.loads(index.read_text("utf-8"))
-        except (OSError, UnicodeError, ValueError):
-            raise SubtitleApiError("DUAL_SOURCE_INDEX_INVALID") from None
-        receipt = self._file(row, kind)
+        receipt = self._read_index(index, kind)
+        if self.native and kind in ("ai_en", "f3_en"):
+            from agy_v13_native_producer import owner_excluded_source
+            if owner_excluded_source(self.root, media, receipt.sha256):
+                return None
         if self.native and (kind == "ai_en" or (kind == "f3_en" and receipt.release_matched)):
             from agy_v13_native_producer import native_cache_verified
             if not receipt.release_matched or not native_cache_verified(self.root, media, receipt.sha256, receipt.cues, language=receipt.language):
@@ -138,9 +162,12 @@ class DualSubtitleCatalog:
                "cues": asset.cues, "release_matched": release_matched}
         # Verify a caller-supplied file before writing a trusted index.
         receipt = self._file(row, kind)
-        index = self._index(fingerprint, kind)
+        index = self._active_index(media, fingerprint, kind)
         raw = json.dumps(row, separators=(",", ":"), sort_keys=True).encode()
         if self.native and kind in ("ai_en", "f3_en"):
+            from agy_v13_native_producer import owner_excluded_source
+            if owner_excluded_source(self.root, media, receipt.sha256):
+                raise SubtitleApiError("DUAL_NATIVE_SOURCE_REJECTED")
             # F3 uses the same immutable receipt schema. release_matched=True
             # denotes the independently verified external release; False
             # denotes exact-media local EN, never an external release claim.

@@ -4,7 +4,7 @@ One dedicated existing Chrome 9555 profile, one AGY prompt, no retry.
 """
 from __future__ import annotations
 
-from dataclasses import asdict
+from dataclasses import asdict, replace
 from datetime import datetime, timezone
 from fractions import Fraction
 import hashlib
@@ -24,7 +24,7 @@ from urllib.request import build_opener, ProxyHandler
 
 from agy_opensubtitles_acquisition import AgyEnglishUnavailable
 from agy_v13_browser_evidence import (
-    BrowserEvidence, BrowserRequest, MAX_DOWNLOAD_BYTES, _valid_probe,
+    BrowserEvidence, BrowserRequest, ConfirmedCandidateMismatch, MAX_DOWNLOAD_BYTES, _valid_probe, filter_gate,
     verify_evidence, VERIFICATION_REVISION, LEGACY_VERIFICATION_REVISION,
 )
 from matcher import Media
@@ -83,12 +83,62 @@ def _write(path, obj):
     os.replace(tmp, path)
 
 
-def _job(root, media):
+def _base_job(root, media):
     key = hashlib.sha256("\0".join((
         media.server_profile_id, media.torrent_hash.lower(),
         str(media.file_index))).encode()).hexdigest()
     from owner_selected_file_resolver import history_key
     return root / ".native-v13" / history_key(root, key)
+
+
+
+def _rejection_path(base):
+    return base.with_name(base.name + ".owner-rejected.json")
+
+
+def _read_rejection(root, media):
+    base = _base_job(root, media)
+    path = _rejection_path(base)
+    if not path.exists() and not path.is_symlink():
+        return None
+    if root.is_symlink() or base.parent.is_symlink() or base.is_symlink() or path.is_symlink():
+        _hold("REJECTION_RECORD_INVALID")
+    row = _json(path, 4096)
+    if (not isinstance(row, dict) or set(row) != {"schema", "filename", "candidate_id", "source_sha256"}
+            or row["schema"] != "TTV-NATIVE-OWNER-REJECTION-V1"
+            or row["filename"] != media.filename
+            or type(row["candidate_id"]) is not str
+            or re.fullmatch(r"[0-9]{1,18}", row["candidate_id"]) is None
+            or type(row["source_sha256"]) is not str
+            or re.fullmatch(r"[0-9a-f]{64}", row["source_sha256"]) is None):
+        _hold("REJECTION_RECORD_INVALID")
+    proof, asset = _retained_proof(base, media)
+    gate = filter_gate(proof.outcomes, proof.artifacts)
+    if gate["chosen_candidate"] != row["candidate_id"] or asset.sha256 != row["source_sha256"]:
+        _hold("REJECTION_RECORD_INVALID")
+    return row
+
+
+def owner_excluded_source(root, media, sha):
+    """Exact source exclusion only; malformed owner records fail closed."""
+    row = _read_rejection(root, media)
+    return row is not None and row["source_sha256"] == sha
+
+
+def rejected_source_namespace(root, media):
+    """One stable replacement namespace; the original remains immutable."""
+    row = _read_rejection(root, media)
+    if row is None:
+        return None
+    base = _base_job(root, media)
+    return hashlib.sha256(("TTV-NATIVE-REPLACEMENT-V1\0" + base.name
+                           + "\0" + row["candidate_id"] + "\0" + row["source_sha256"]).encode()).hexdigest()
+
+
+def _job(root, media):
+    base = _base_job(root, media)
+    replacement = rejected_source_namespace(root, media)
+    return base.with_name(replacement) if replacement is not None else base
 
 
 def retained_native_no_source(cache_root, media, *, multilingual=False):
@@ -978,7 +1028,21 @@ class NativeBrowserProducer:
             self._g1_waiting += 1
         try:
             with self._browser_lock:
-                return self._acquire(request, cache_root)
+                rejection = _read_rejection(cache_root, request.media)
+                if rejection is not None:
+                    request = replace(request, excluded_candidate_id=rejection["candidate_id"],
+                                      excluded_source_sha256=rejection["source_sha256"])
+                try:
+                    return self._acquire(request, cache_root)
+                except ConfirmedCandidateMismatch:
+                    if rejection is not None:
+                        raise
+                    rejection = _read_rejection(cache_root, request.media)
+                    if rejection is None:
+                        raise
+                    retry = replace(request, excluded_candidate_id=rejection["candidate_id"],
+                                      excluded_source_sha256=rejection["source_sha256"])
+                    return self._acquire(retry, cache_root)
         finally:
             with self._priority_lock:
                 self._g1_waiting -= 1
@@ -1106,7 +1170,7 @@ class NativeBrowserProducer:
                 "fps": fps, "outcomes": proof.outcomes, "artifacts": proof.artifacts}
             _write(run / "evidence.json", evidence)
             observation = {}
-            asset = verify_evidence(request, proof, observation=observation)
+            asset = verify_evidence(request, proof, observation=observation, reject_bound_conflict=True)
             evidence["timeline_observation"] = observation
             _write(run / "evidence.json", evidence)
             _write(run / "verified.json", _receipt(request.media, asset))
@@ -1136,7 +1200,14 @@ class NativeBrowserProducer:
             if known:
                 if self.execute is run_windows and (completed_artifact or terminal_no_source or terminal_access_blocked):
                     close_completed_browser(shutil.which("pwsh"), self.profile, 9555, run)
+                if isinstance(exc, ConfirmedCandidateMismatch) and request.excluded_candidate_id is None:
+                    _write(_rejection_path(run), {
+                        "schema": "TTV-NATIVE-OWNER-REJECTION-V1", "filename": request.media.filename,
+                        "candidate_id": exc.candidate_id, "source_sha256": exc.source_sha256,
+                    })
                 pending.unlink()
+                if isinstance(exc, ConfirmedCandidateMismatch):
+                    raise
                 if quota_blocked:
                     raise NativeTerminalQuotaBlocked("AGY_EN_NATIVE_QUOTA_EXHAUSTED") from None
                 if pre_provider:
