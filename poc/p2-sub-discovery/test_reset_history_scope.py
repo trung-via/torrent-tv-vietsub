@@ -9,7 +9,7 @@ from owner_selected_file_resolver import (
     _fingerprint, advance_history_after_idle, history_key, history_scope,
     SelectedFileResolveError,
 )
-from opensubtitles import Asset, write_private_cache
+from opensubtitles import Asset, SubtitleApiError, write_private_cache
 from dual_subtitle_catalog import DualSubtitleCatalog
 from agy_v13_native_producer import _job
 
@@ -238,7 +238,7 @@ class ResetHistoryScopeTests(unittest.TestCase):
                 self.assertIsNone(cat.read(a, fa, "ai_en"))
                 self.assertIsNone(cat.read(a, fa, "f3_en"))
                 self.assertEqual(cat.read(b, fb, "ai_en").sha256, old.sha256)
-                with self.assertRaisesRegex(ValueError, "DUAL_NATIVE_SOURCE_REJECTED"):
+                with self.assertRaisesRegex(SubtitleApiError, "DUAL_NATIVE_SOURCE_REJECTED"):
                     cat.record(a, fa, "ai_en", old, prior, release_matched=True)
                 for kind in ("ai_en", "f3_en"):
                     receipt = cat.record(a, fa, kind, new, replacement, release_matched=True)
