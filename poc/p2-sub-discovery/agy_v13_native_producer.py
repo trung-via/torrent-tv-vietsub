@@ -1,10 +1,11 @@
 """Native V13.1 producer, adapted from BT26 f42af2a2 (no fixture IDs).
 No startup effects: constructed only for the explicit Owner native candidate.
-One dedicated existing Chrome 9555 profile, one AGY call, no fallback.
+One dedicated existing Chrome 9555 profile, one AGY prompt, no retry.
 """
 from __future__ import annotations
 
 from dataclasses import asdict
+from datetime import datetime, timezone
 from fractions import Fraction
 import hashlib
 import json
@@ -38,6 +39,9 @@ from owner_g2_support import (
     _session_settings as _shared_session_settings,
 )
 
+NEON = "gemini-4-neon-low"
+SONNET = "claude-sonnet-5-5-medium"
+
 SITE = {"opensubtitles.org", "www.opensubtitles.org"}
 TOOLS = ("list_pages", "select_page", "navigate_page", "take_snapshot",
          "click", "fill", "press_key", "wait_for", "evaluate_script")
@@ -46,6 +50,10 @@ MAX_JSON = 16 * 1024 * 1024
 
 class NativeNoCall(AgyEnglishUnavailable):
     """Only a proven pre-provider failure may be retried by Owner."""
+
+
+class NativeTerminalQuotaBlocked(AgyEnglishUnavailable):
+    """Both exact model groups are blocked; not retryable and not NO_SOURCE."""
 
 
 class NativeTerminalNoSource(AgyEnglishUnavailable):
@@ -600,6 +608,109 @@ def _fresh_downloads(profile, dest, before, wall):
     return fresh
 
 
+# Same current CLI metadata proof as the cold movie launcher. Keep this installed
+# Owner provider self-contained until both independently shipped entries can
+# share one pinned helper without breaking older OwnerBridge installs.
+def _quota_json(raw):
+    def unique(pairs):
+        obj = dict(pairs)
+        if len(obj) != len(pairs):
+            raise ValueError
+        return obj
+    return json.loads(raw, object_pairs_hook=unique)
+
+
+def _quota_exhaustion(models, usage, now):
+    """Only the observed personal-CLI groups and exact aliases can route."""
+    expected = {
+        NEON: ("Gemini Neon (Low)", "Gemini Neon",
+                              "Gemini Models", "gemini"),
+        SONNET: ("Claude Sonnet 5.5 (Medium)", "Claude Sonnet 5.5",
+                               "Claude and GPT models", "3p"),
+    }
+    model_rows = [line.split("\t") for line in models.splitlines()]
+    if usage["status"] != "SUCCESS" or usage["command"]["name"] != "usage":
+        return False, False
+    groups = usage["command"]["data"]["groups"]
+    if type(groups) is not list:
+        return False, False
+    fractions = {}
+    for alias, (label, display, name, prefix) in expected.items():
+        if [row for row in model_rows if row[0] == alias] != [[alias, label]]:
+            return False, False
+        matched = []
+        for group in groups:
+            description = group["description"]
+            heading = "Models within this group: "
+            if not isinstance(description, str) or not description.startswith(heading):
+                return False, False
+            if display in description[len(heading):].split(", "):
+                matched.append(group)
+        if len(matched) != 1 or matched[0]["name"] != name:
+            return False, False
+        bucket_keys = {prefix+"-weekly":"weekly", prefix+"-5h":"5h"}
+        bucket_rows = matched[0]["buckets"]
+        if (type(bucket_rows) is not list or len(bucket_rows) != 2
+                or {row["id"]:row["window"] for row in bucket_rows} != bucket_keys):
+            return False, False
+        values = []
+        for bucket in bucket_rows:
+            value = bucket["remaining_fraction"]
+            if type(value) not in (int, float) or not 0 <= value <= 1:
+                return False, False
+            reset = bucket.get("reset_time")
+            if reset is not None or value == 0:
+                if type(reset) is not str:
+                    return False, False
+                reset_at = datetime.fromisoformat(reset.replace("Z", "+00:00"))
+                if reset_at.tzinfo is None or reset_at <= now:
+                    return False, False
+            values.append(value)
+        fractions[alias] = values
+    return 0 in fractions[NEON], 0 in fractions[SONNET]
+
+
+def choose_neon_or_sonnet(cli, run, settings, env, *, write_settings):
+    """Read metadata with no model prompt; uncertain proof keeps the default."""
+    # Session settings are generated in the newly owned nonce directory.
+    # Do not override an explicit credits/account route, or a custom CLI shim.
+    if Path(cli).suffix.lower() != ".exe":
+        return NEON, "QUOTA_UNPROVEN"
+    try:
+        config = _quota_json(settings.read_bytes())
+        if config.get("useG1Credits", False) is not False:
+            return NEON, "CREDITS_NOT_DISABLED"
+        # Explicitly bind the documented false default in this session only.
+        # The metadata calls and eventual model call consume the same file.
+        config["useG1Credits"] = False
+        write_settings(settings, config)
+    except (OSError, ValueError, TypeError, AttributeError, RecursionError):
+        raise ValueError("AGY_EN_NATIVE_SESSION_SETTINGS_INVALID") from None
+
+    def metadata(*args):
+        out = subprocess.run([cli, "--settings", str(settings), *args],
+                             cwd=run, env=env, stdin=subprocess.DEVNULL,
+                             stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                             timeout=8, check=False)
+        if out.returncode != 0 or not 0 < len(out.stdout) <= 65536:
+            raise ValueError
+        return out.stdout.decode("utf-8-sig")
+
+    try:
+        models = metadata("models")
+        usage = _quota_json(metadata("usage", "--json"))
+        primary_blocked, alternate_blocked = _quota_exhaustion(
+            models, usage, datetime.now(timezone.utc))
+        if primary_blocked:
+            if alternate_blocked:
+                return None, "BOTH_MODEL_GROUPS_QUOTA_EXHAUSTED"
+            return SONNET, "GEMINI_QUOTA_EXHAUSTED"
+    except (OSError, subprocess.TimeoutExpired, ValueError, TypeError,
+            KeyError, AttributeError, RecursionError):
+        return NEON, "QUOTA_UNPROVEN"
+    return NEON, "NO_VERIFIED_QUOTA_SWITCH"
+
+
 def run_windows(request, run, profile, duration, fps):
     """Execute one bounded CLI call; never retry or infer file from final JSON."""
     task_started=time.monotonic()
@@ -610,17 +721,38 @@ def run_windows(request, run, profile, duration, fps):
     if not ps or not profile.is_dir() or profile.is_symlink():
         _hold("PROFILE_REQUIRED")
     cli = preflight_antigravity()
-    host = _verify_browser(ps, profile)
     env = dict(os.environ)
     for k in ("GEMINI_API_KEY", "GOOGLE_API_KEY", "GOOGLE_GEMINI_BASE_URL",
               "AGY_ADC_AUTH", "GOOGLE_CLOUD_PROJECT", "GOOGLE_CLOUD_QUOTA_PROJECT"):
         env.pop(k, None)
-    env.update(TTV_AGY_CLI=str(cli), TTV_AGY_MODEL=_validated_antigravity_alias(request.model, request.thinking_level))
-    # Do not parse human-oriented help output for each film: AGY 1.5.17
-    # writes --settings to stderr (HostOps 45833062581). Keep the actual
-    # session-local settings argument and existing unknown-effect handling.
-    override = _session_settings(run, Path.home())
+    model = _validated_antigravity_alias(request.model, request.thinking_level)
+    override = None
     try:
+        if model == NEON:
+            # _acquire has already claimed and exclusively created this run.
+            # Never turn retained/unknown trials into a second acquisition.
+            selection = run / "model-selection.json"
+            if selection.exists() or selection.is_symlink():
+                _hold("MODEL_ROUTE_ALREADY_PINNED")
+            override = _session_settings(run, Path.home())
+            model, reason = choose_neon_or_sonnet(
+                cli, run, override, env, write_settings=_write)
+            if model == SONNET:
+                model = _validated_antigravity_alias(SONNET, "medium")
+            with selection.open("x", encoding="utf-8") as f:
+                json.dump({"schema":"TTV-AGY-EN-MODEL-SELECTION-V1",
+                           "requested_model":model,"reason":reason}, f,
+                          separators=(",", ":"))
+                f.flush()
+                os.fsync(f.fileno())
+            if model is None:
+                raise NativeTerminalQuotaBlocked("AGY_EN_NATIVE_QUOTA_EXHAUSTED")
+        host = _verify_browser(ps, profile)
+        # Keep the session-local settings argument and existing unknown-effect
+        # handling. Explicit nondefault models are never quota-routed.
+        if override is None:
+            override = _session_settings(run, Path.home())
+        env.update(TTV_AGY_CLI=str(cli), TTV_AGY_MODEL=model)
         dest = _download_destination(profile)
         before = {f.resolve() for f in dest.iterdir()}
         baseline = _download_observation(profile, dest)
@@ -686,7 +818,8 @@ def run_windows(request, run, profile, duration, fps):
             _write(run/"cli-timing.json",{"schema":"TTV-CLI-PHASE-TIMING-V1",**timing})
         except OSError:
             pass
-        override.unlink(missing_ok=True)
+        if override is not None:
+            override.unlink(missing_ok=True)
 
 
 
@@ -982,11 +1115,17 @@ class NativeBrowserProducer:
             pending.unlink()
             return proof
         except Exception as exc:
-            pre_provider = self.execute is run_windows and not (run / "provider.started.json").exists()
+            quota_blocked = (self.execute is run_windows
+                             and isinstance(exc, NativeTerminalQuotaBlocked)
+                             and not (run / "provider.started.json").exists())
+            pre_provider = (self.execute is run_windows and not quota_blocked
+                            and not (run / "provider.started.json").exists())
             terminal_no_source = isinstance(exc, NativeTerminalNoSource)
             terminal_access_blocked = isinstance(exc, NativeTerminalAccessBlocked)
-            known = completed_artifact or pre_provider or terminal_no_source or terminal_access_blocked
-            status = ("PRE_PROVIDER_BLOCKED" if pre_provider else
+            known = (completed_artifact or quota_blocked or pre_provider
+                     or terminal_no_source or terminal_access_blocked)
+            status = ("QUOTA_BLOCKED" if quota_blocked else
+                      "PRE_PROVIDER_BLOCKED" if pre_provider else
                       "ACCESS_BLOCKED" if terminal_access_blocked else
                       "NO_SOURCE" if terminal_no_source else
                       "SOURCE_REJECTED" if completed_artifact else "RESULT_UNKNOWN_REVIEW_REQUIRED")
@@ -998,6 +1137,8 @@ class NativeBrowserProducer:
                 if self.execute is run_windows and (completed_artifact or terminal_no_source or terminal_access_blocked):
                     close_completed_browser(shutil.which("pwsh"), self.profile, 9555, run)
                 pending.unlink()
+                if quota_blocked:
+                    raise NativeTerminalQuotaBlocked("AGY_EN_NATIVE_QUOTA_EXHAUSTED") from None
                 if pre_provider:
                     raise NativeNoCall("AGY_EN_NATIVE_PRE_PROVIDER_BLOCKED") from None
                 if terminal_no_source:
