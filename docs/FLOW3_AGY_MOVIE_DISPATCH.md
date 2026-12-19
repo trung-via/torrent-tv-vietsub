@@ -9,6 +9,29 @@ The `check` mode requests one AGY selection from available release metadata on E
 Do not submit private media identifiers or credentials in public comments. Keep existing generic maintenance path independent, retain the original receipt and reconcile unknown effects before any repeat.
 
 
+## Owner-local discovery model (source candidate)
+
+The optional Owner-local data file
+`%LOCALAPPDATA%/TorrentTVVietsub/LaptopHostOps/movie-discovery-profile.json`
+allows exactly one field, `model`: `gemini-4-neon-low` (default when absent)
+or `claude-sonnet-5-5-medium`. The launcher pins it for each CHECK/PLAY
+before provider/browser work; an invalid profile stops before those effects.
+No new public command or request field. SMOKE keeps Gemini. The private
+run record reports the requested alias, not independently observed provider
+identity. Sonnet learning is isolated from the existing Gemini record.
+
+Subtitle translation uses the separate Owner bundle profile
+`poc/p2-aisub/translator_profile.json`, loaded at Owner startup. Discovery
+selection does not change that worker, its checkpoint, or the paired TV.
+This source candidate changes neither installed configuration nor TV.
+
+**Automatic fallback is not enabled.** Exit 3, HTTP 429, RESOURCE_EXHAUSTED,
+quota-group availability or incomplete trace cannot prove an exact
+model-specific refusal before effects. Keep the current unknown outcome
+guards. A future one-shot fallback needs an exact final pre-effect denial
+or a proven model-to-quota-group preflight, a durable switch decision,
+and preserved handoff and subtitle checkpoint custody.
+
 ## E2 — same-choice local handoff
 
 The trusted Owner caller may use `publish_observed_selection` in the existing `owner_movie_handoff.py` after a request-bound `SITE_READ` and a single candidate result. Supply an independently established, authorized `SelectedRelease` and its observed release label; the AGY result is not an authorization or a media locator. The helper joins the original request ID and exact release label/title to that trusted input, writes the existing private selected request without replacing an earlier one, and delegates to `publish_library_receipt`. Existing ADD reconciliation, file selection and OMP receipt are reused. No additional ranker or provider call. This is a local callable boundary, not a new production ingress or automatic media retrieval. The `check` command remains read-only.

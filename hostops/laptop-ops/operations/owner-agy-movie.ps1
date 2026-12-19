@@ -16,7 +16,9 @@ $py=@'
 import hashlib, json, os, pathlib, re, secrets, shutil, subprocess, sys, time, urllib.parse, urllib.request
 root, run, spool = map(pathlib.Path, sys.argv[1:4])
 nonce, mode, source_commit = sys.argv[4:7]
-MODEL = "gemini-4-neon-low"
+DEFAULT_MOVIE_MODEL = "gemini-4-neon-low"
+MOVIE_MODELS = frozenset({DEFAULT_MOVIE_MODEL, "claude-sonnet-5-5-medium"})
+MODEL = DEFAULT_MOVIE_MODEL
 PORT = 9556
 PROFILE = root / "NativeBrowserTest" / "CDP9556MovieProfile"
 
@@ -52,8 +54,45 @@ def read_memory(path):
     if not valid_memory(value):raise ValueError("ST02_MEMORY_INVALID")
     return value,hashlib.sha256(raw).hexdigest()
 
+def movie_model(base):
+    """Read the optional private discovery profile, never a request field."""
+    path = base / "movie-discovery-profile.json"
+    try:
+        if path.is_symlink():
+            raise ValueError
+        if not path.exists():
+            return DEFAULT_MOVIE_MODEL
+        if not path.is_file() or not 0 < path.stat().st_size <= 1024:
+            raise ValueError
+
+        def unique(pairs):
+            obj = dict(pairs)
+            if len(obj) != len(pairs):
+                raise ValueError
+            return obj
+
+        with path.open("rb") as stream:
+            raw = stream.read(1025)
+        if len(raw) > 1024:
+            raise ValueError
+        value = json.loads(raw, object_pairs_hook=unique)
+        if (type(value) is not dict or set(value) != {"model"} or
+            type(value["model"]) is not str or value["model"] not in MOVIE_MODELS):
+            raise ValueError
+        return value["model"]
+    except (OSError, ValueError, RecursionError):
+        raise ValueError("E1_MOVIE_PROFILE_INVALID") from None
+
+
+def movie_learning_path(base):
+    # Keep the original Gemini learning record and its history unchanged.
+    if MODEL == DEFAULT_MOVIE_MODEL:
+        return base / "movie-learning.json"
+    return base / ("movie-learning-" + MODEL + ".json")
+
+
 def load_learning(base):
-    path=base/"movie-learning.json"
+    path=movie_learning_path(base)
     if path.exists() or path.is_symlink():
         try:
             value,digest=read_memory(path)
@@ -117,7 +156,7 @@ def update_learning(base, run, memory, expected, state, proposal, nonce, eligibl
            "source_request":nonce,"report":proposal}
     try:
         write(run/"learning-candidate.json",value)
-        return "UPDATED" if save_learning(base/"movie-learning.json",expected,value) else "MEMORY_PRESERVED"
+        return "UPDATED" if save_learning(movie_learning_path(base),expected,value) else "MEMORY_PRESERVED"
     except (OSError,ValueError,TypeError):return "MEMORY_PRESERVED"
 
 
@@ -409,6 +448,7 @@ def handoff_play_result(request, observation, nonce, private_root, handoff):
 
 
 def main():
+    global MODEL
     task_started=time.monotonic()
     timing={}
     # Existing metadata-only CHECK remains isolated from the PLAY branch.
@@ -420,6 +460,11 @@ def main():
         request = movie_request(f.read_text(encoding="utf-8-sig"),nonce,source_commit,allow_play=(mode=="REQUEST_MOVIE"))
     elif mode != "SMOKE":
         return "E1_PRODUCTION_INGRESS_NOT_ENABLED"
+    if request is not None:
+        try:
+            MODEL = movie_model(root / "LaptopHostOps")
+        except ValueError:
+            return "E1_MOVIE_PROFILE_INVALID"
     sys.path.insert(0, str(root / "OwnerBridge/app/poc/p2-aisub"))
     sys.path.insert(0, str(root / "OwnerBridge/app/poc/p2-sub-discovery"))
     from owner_g2_support import preflight_antigravity, _ensure_browser_listener, _session_settings, wait_observed_cli, close_completed_browser
@@ -511,7 +556,7 @@ def main():
         label=final["candidate"]["release"] if status=="CANDIDATE_SELECTED" else None
         link=final["candidate"].get("magnet") if status=="CANDIDATE_SELECTED" and request.get("play") is True else None
         site=site_evidence(records,_source_page,_page_argument,label,link) if request is not None else None
-        observation={"request_id":nonce,"cli_exit":rc,"browser_marker_observed":observed,"site_evidence":site,"model_final":final,"elapsed_seconds":round(time.monotonic()-start,3)}
+        observation={"request_id":nonce,"requested_model":MODEL,"cli_exit":rc,"browser_marker_observed":observed,"site_evidence":site,"model_final":final,"elapsed_seconds":round(time.monotonic()-start,3)}
         diagnostics=terminal_diagnostics(records,(run/"agy-stderr.txt").read_text(encoding="utf-8-sig",errors="replace"),final)
         observation["diagnostics"]=diagnostics
         timing["parse_ms"]=round((time.monotonic()-cli_completed)*1000)

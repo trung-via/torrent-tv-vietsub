@@ -21,9 +21,45 @@ class MovieColdReceiptTests(unittest.TestCase):
         tree = ast.parse(embedded)
         compile(tree, str(SOURCE), "exec")
         functions = ast.Module(body=[n for n in tree.body if isinstance(n, ast.FunctionDef)
-                                      and n.name in {"final_result", "marker_observed", "movie_request", "site_evidence", "selection_prompt", "selection_result", "handoff_play_result", "terminal_diagnostics", "terminal_failure", "compact_experience", "canonical", "valid_learning", "valid_memory", "read_memory", "load_learning", "save_learning", "split_learning", "update_learning", "write"}], type_ignores=[])
-        self.ns = {"json": json, "re": re, "hashlib":hashlib, "secrets":secrets, "os":os, "MODEL":"gemini-4-neon-low", "LEARNING_KEYS":("reuse","omit_or_merge","matrix","uncertainties"), "LEARNING_MISSING":object()}
+                                      and n.name in {"final_result", "marker_observed", "movie_request", "site_evidence", "selection_prompt", "selection_result", "handoff_play_result", "terminal_diagnostics", "terminal_failure", "compact_experience", "canonical", "valid_learning", "valid_memory", "read_memory", "movie_model", "movie_learning_path", "load_learning", "save_learning", "split_learning", "update_learning", "write"}], type_ignores=[])
+        self.ns = {"json": json, "re": re, "hashlib":hashlib, "secrets":secrets, "os":os, "MODEL":"gemini-4-neon-low", "DEFAULT_MOVIE_MODEL":"gemini-4-neon-low", "MOVIE_MODELS":frozenset({"gemini-4-neon-low","claude-sonnet-5-5-medium"}), "LEARNING_KEYS":("reuse","omit_or_merge","matrix","uncertainties"), "LEARNING_MISSING":object()}
         exec(compile(functions, str(SOURCE), "exec"), self.ns)
+
+    def test_private_discovery_profile_is_optional_and_isolates_model_history(self):
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            pick = self.ns["movie_model"]
+            history = self.ns["movie_learning_path"]
+            self.assertEqual(pick(root), "gemini-4-neon-low")
+            self.assertEqual(history(root).name, "movie-learning.json")
+            path = root / "movie-discovery-profile.json"
+            path.write_text('{"model":"claude-sonnet-5-5-medium"}', encoding="utf-8")
+            self.ns["MODEL"] = pick(root)
+            self.assertEqual(self.ns["MODEL"], "claude-sonnet-5-5-medium")
+            self.assertEqual(history(root).name, "movie-learning-claude-sonnet-5-5-medium.json")
+            self.assertEqual(self.ns["load_learning"](root)[2], "MEMORY_ABSENT")
+
+    def test_discovery_profile_rejects_unlisted_models_and_extra_inputs(self):
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            path = root / "movie-discovery-profile.json"
+            for raw in (
+                '{"model":"unlisted-model"}',
+                '{"model":"gemini-4-neon-low","command":"not accepted"}',
+                '{"model":"gemini-4-neon-low","model":"gemini-4-neon-low"}',
+                '{"model":[]}', "null", " " * 1025,
+            ):
+                with self.subTest(raw=raw[:80]):
+                    path.write_text(raw, encoding="utf-8")
+                    with self.assertRaisesRegex(ValueError, "^E1_MOVIE_PROFILE_INVALID$"):
+                        self.ns["movie_model"](root)
+
+    def test_discovery_model_is_pinned_before_launch_and_recorded_as_requested(self):
+        source = SOURCE.read_text(encoding="utf-8")
+        self.assertLess(source.index('MODEL = movie_model(root / "LaptopHostOps")'),
+                        source.index('cli = preflight_antigravity()'))
+        self.assertIn('env["TTV_AGY_MODEL"] = MODEL', source)
+        self.assertIn('"requested_model":MODEL', source)
 
     def test_native_event_timing_uses_existing_wait_and_timeout_cleanup(self):
         source = SOURCE.read_text(encoding="utf-8")
