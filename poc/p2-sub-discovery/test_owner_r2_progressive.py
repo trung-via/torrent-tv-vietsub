@@ -1213,6 +1213,24 @@ class R2RollingTests(unittest.TestCase):
         self.assertFalse(self.p4.refresh_for(feed.session_id))
         self.assertEqual(len(self.provider.calls), 1)
 
+    def test_p4_restores_prefix_while_rollback_worker_refuses_alternate_route(self):
+        partial = self.run_worker(max_new_windows=1)
+        job = self.worker.job_fingerprint(self.handoff)
+        folder = self.worker.state_root / job
+        route = folder / "execution-route.json"
+        route.write_bytes(json.dumps({"schema": "TTV-P2-LEAN120-EXECUTION-ROUTE-V1",
+            "job": job, "provider": "antigravity", "model": "claude-sonnet-5-5-medium",
+            "thinking_level": "medium"}, sort_keys=True, separators=(",", ":")).encode())
+        with self.assertRaisesRegex(ValueError, "EXECUTION_ROUTE_UNSUPPORTED"):
+            self.run_worker()
+        before = {p.name: p.read_bytes() for p in folder.iterdir()}
+        self.registry._rolling.clear()
+        feed = self.activate("a" * 32)
+        self.assertTrue(self.p4.refresh_for(feed.session_id))
+        self.assertEqual(decode_latest_test_only(feed)["version"], partial.version)
+        self.assertEqual(len(self.provider.calls), 1)
+        self.assertEqual({p.name: p.read_bytes() for p in folder.iterdir()}, before)
+
     def test_restored_checkpoint_obeys_off_and_source_integrity(self):
         self.run_worker(max_new_windows=1)
         self.registry._rolling.clear()  # Loss of in-memory delivery pointers.
