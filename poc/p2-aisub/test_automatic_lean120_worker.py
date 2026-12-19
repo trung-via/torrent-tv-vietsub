@@ -136,7 +136,12 @@ class AutoLean120WorkerTests(unittest.TestCase):
                "thinking_level": "medium"}
         row.update(changes)
         route = folder / "execution-route.json"
-        route.write_bytes(json.dumps(row, sort_keys=True, separators=(",", ":")).encode())
+        raw = json.dumps(row, sort_keys=True, separators=(",", ":")).encode()
+        anchor = {"schema": "TTV-P2-LEAN120-EXECUTION-ANCHOR-V1", "job": job,
+                  "route_sha256": hashlib.sha256(raw).hexdigest()}
+        (folder / "execution-route-anchor.json").write_bytes(
+            json.dumps(anchor, sort_keys=True, separators=(",", ":")).encode())
+        route.write_bytes(raw)
         return folder, route
 
     def test_alternate_route_keeps_prefix_but_never_admits_new_provider_work(self):
@@ -175,7 +180,8 @@ class AutoLean120WorkerTests(unittest.TestCase):
         folder, route = self.write_execution_route(worker, source, job="f"*64)
         with self.assertRaisesRegex(ValueError, "EXECUTION_ROUTE_UNVERIFIED"):
             worker.run(source)
-        self.assertEqual([p.name for p in folder.iterdir()], [route.name])
+        self.assertEqual({p.name for p in folder.iterdir()},
+                         {route.name, "execution-route-anchor.json"})
         self.assertEqual(self.provider.calls, [])
 
     def test_route_proof_rejects_malformed_oversized_symlink_and_unknown_model(self):
@@ -198,7 +204,8 @@ class AutoLean120WorkerTests(unittest.TestCase):
                     with self.assertRaisesRegex(ValueError, f"EXECUTION_ROUTE_{reason}"):
                         worker.run(source)
                 preflight.assert_not_called()
-                self.assertEqual([p.name for p in folder.iterdir()], [route.name])
+                self.assertEqual({p.name for p in folder.iterdir()},
+                         {route.name, "execution-route-anchor.json"})
 
     def test_distinct_sonnet_route_holds_before_live_provider_preflight(self):
         worker = self.worker(runner=None, profile=ModelProfile(
@@ -211,7 +218,8 @@ class AutoLean120WorkerTests(unittest.TestCase):
                 worker.run(source)
         preflight.assert_not_called()
         provider.assert_not_called()
-        self.assertEqual([p.name for p in folder.iterdir()], [route.name])
+        self.assertEqual({p.name for p in folder.iterdir()},
+                         {route.name, "execution-route-anchor.json"})
 
     def test_route_never_replays_uncertain_batch_without_result(self):
         worker = self.worker()
@@ -226,6 +234,34 @@ class AutoLean120WorkerTests(unittest.TestCase):
         self.assertEqual(len(self.provider.calls), 1)
         self.assertIn("batch-0001.inflight", before)
         self.assertEqual({p.name: p.read_bytes() for p in folder.iterdir()}, before)
+
+    def test_restart_detects_single_route_record_loss_or_valid_replacement(self):
+        neon = ModelProfile("antigravity", "gemini-4-neon-low", "low")
+        for index, operation in enumerate(("delete-route", "replace-route", "delete-anchor")):
+            with self.subTest(operation=operation):
+                worker = self.worker(profile=neon)
+                source = handoff(n=241 + index)
+                first = worker.run(source, max_new_windows=1)
+                folder, route = self.write_execution_route(worker, source)
+                if operation == "delete-route":
+                    route.unlink()
+                elif operation == "replace-route":
+                    row = json.loads(route.read_bytes())
+                    row.update(model=neon.model, thinking_level=neon.thinking_level)
+                    route.write_bytes(json.dumps(row, sort_keys=True, separators=(",", ":")).encode())
+                else:
+                    (folder / "execution-route-anchor.json").unlink()
+                prior = {p.name: p.read_bytes() for p in folder.iterdir()}
+                calls = len(self.provider.calls)
+                restarted = self.worker(profile=neon, runner=None)
+                stored = []
+                with patch("automatic_lean120_worker.preflight_provider") as preflight:
+                    with self.assertRaisesRegex(ValueError, "EXECUTION_ROUTE_UNVERIFIED"):
+                        restarted.run(source, on_revision=stored.append)
+                preflight.assert_not_called()
+                self.assertEqual(stored, [first])
+                self.assertEqual(len(self.provider.calls), calls)
+                self.assertEqual({p.name: p.read_bytes() for p in folder.iterdir()}, prior)
 
     def test_matching_route_keeps_original_job_and_provider(self):
         worker = self.worker()
