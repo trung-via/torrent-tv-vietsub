@@ -11,6 +11,7 @@ import json
 from pathlib import Path
 import tempfile
 import unittest
+from unittest.mock import patch
 import subprocess
 from threading import Barrier, Event, Lock
 
@@ -125,6 +126,115 @@ class AutoLean120WorkerTests(unittest.TestCase):
 
     def folders(self):
         return list(self.root.iterdir())
+
+    def write_execution_route(self, worker, source, **changes):
+        job = worker.job_fingerprint(source)
+        folder = self.root / job
+        folder.mkdir(parents=True, exist_ok=True)
+        row = {"schema": "TTV-P2-LEAN120-EXECUTION-ROUTE-V1", "job": job,
+               "provider": "antigravity", "model": "claude-sonnet-5-5-medium",
+               "thinking_level": "medium"}
+        row.update(changes)
+        route = folder / "execution-route.json"
+        route.write_bytes(json.dumps(row, sort_keys=True, separators=(",", ":")).encode())
+        return folder, route
+
+    def test_alternate_route_keeps_prefix_but_never_admits_new_provider_work(self):
+        profile = ModelProfile("antigravity", "gemini-4-neon-low", "low")
+        for parallel in (1, 3):
+            with self.subTest(parallel=parallel):
+                worker = self.worker(profile=profile, parallel_batches=parallel)
+                source = handoff(media=MEDIA if parallel == 1 else OTHER)
+                partial = worker.run(source, max_new_windows=1)
+                original_job = worker.job_fingerprint(source)
+                folder, route = self.write_execution_route(worker, source)
+                original = {p.name: p.read_bytes() for p in folder.iterdir()}
+                calls = len(self.provider.calls)
+                cached = []
+                self.assertEqual(worker.job_fingerprint(source), original_job)
+                self.assertEqual(worker.run(source, max_new_windows=1), partial)
+                with self.assertRaisesRegex(ValueError, "EXECUTION_ROUTE_UNSUPPORTED"):
+                    worker.run(source, on_revision=cached.append)
+                self.assertEqual(cached, [partial])
+                self.assertEqual(len(self.provider.calls), calls)
+                self.assertEqual({p.name: p.read_bytes() for p in folder.iterdir()}, original)
+
+    def test_completed_checkpoints_restore_without_route_or_provider_read(self):
+        worker = self.worker()
+        source = handoff(n=4)
+        original = worker.run(source)
+        folder, route = self.write_execution_route(worker, source)
+        route.write_bytes(b'{"unreadable":')
+        self.assertEqual(worker.run(source), original)
+        self.assertEqual(len(self.provider.calls), 1)
+        self.assertEqual(route.read_bytes(), b'{"unreadable":')
+
+    def test_invalid_route_stops_before_first_marker(self):
+        worker = self.worker()
+        source = handoff()
+        folder, route = self.write_execution_route(worker, source, job="f"*64)
+        with self.assertRaisesRegex(ValueError, "EXECUTION_ROUTE_UNVERIFIED"):
+            worker.run(source)
+        self.assertEqual([p.name for p in folder.iterdir()], [route.name])
+        self.assertEqual(self.provider.calls, [])
+
+    def test_route_proof_rejects_malformed_oversized_symlink_and_unknown_model(self):
+        scenarios = (("malformed", b'{"incomplete":', "UNVERIFIED"),
+                     ("oversized", b" " * 1025, "UNVERIFIED"),
+                     ("symlink", None, "UNVERIFIED"),
+                     ("unknown", None, "UNSUPPORTED"))
+        for index, (name, data, reason) in enumerate(scenarios, start=1):
+            with self.subTest(name=name):
+                worker = self.worker(runner=None)
+                source = handoff(n=index)
+                folder, route = self.write_execution_route(worker, source,
+                    model="unknown-model")
+                if data is not None:
+                    route.write_bytes(data)
+                is_symlink = Path.is_symlink
+                with patch.object(Path, "is_symlink", lambda path: (
+                        (name == "symlink" and path == route) or is_symlink(path))), \
+                        patch("automatic_lean120_worker.preflight_provider") as preflight:
+                    with self.assertRaisesRegex(ValueError, f"EXECUTION_ROUTE_{reason}"):
+                        worker.run(source)
+                preflight.assert_not_called()
+                self.assertEqual([p.name for p in folder.iterdir()], [route.name])
+
+    def test_distinct_sonnet_route_holds_before_live_provider_preflight(self):
+        worker = self.worker(runner=None, profile=ModelProfile(
+            "antigravity", "gemini-4-neon-low", "low"))
+        source = handoff(n=4)
+        folder, route = self.write_execution_route(worker, source)
+        with patch("automatic_lean120_worker.preflight_provider") as preflight, \
+                patch("automatic_lean120_worker.translate_window") as provider:
+            with self.assertRaisesRegex(ValueError, "EXECUTION_ROUTE_UNSUPPORTED"):
+                worker.run(source)
+        preflight.assert_not_called()
+        provider.assert_not_called()
+        self.assertEqual([p.name for p in folder.iterdir()], [route.name])
+
+    def test_route_never_replays_uncertain_batch_without_result(self):
+        worker = self.worker()
+        source = handoff(n=4)
+        self.provider.fail_on = 1
+        with self.assertRaisesRegex(ValueError, "RESULT_UNKNOWN"):
+            worker.run(source)
+        folder, _ = self.write_execution_route(worker, source)
+        before = {p.name: p.read_bytes() for p in folder.iterdir()}
+        with self.assertRaisesRegex(ValueError, "UNCERTAIN_BATCH_MANUAL_RECONCILE"):
+            worker.run(source)
+        self.assertEqual(len(self.provider.calls), 1)
+        self.assertIn("batch-0001.inflight", before)
+        self.assertEqual({p.name: p.read_bytes() for p in folder.iterdir()}, before)
+
+    def test_matching_route_keeps_original_job_and_provider(self):
+        worker = self.worker()
+        source = handoff(n=4)
+        folder, _ = self.write_execution_route(worker, source, model=PROFILE.model,
+                                                thinking_level=PROFILE.thinking_level)
+        self.assertTrue(worker.run(source).complete)
+        self.assertEqual(self.provider.calls, [(1, 2, 3, 4)])
+        self.assertTrue((folder / "batch-0001.json").is_file())
 
     def test_multilingual_prompt_identity_and_resume(self):
         seen = []

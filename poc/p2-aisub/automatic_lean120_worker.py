@@ -17,6 +17,7 @@ import os
 from pathlib import Path
 import re
 import secrets
+from stat import S_ISREG
 from time import monotonic
 from threading import Event
 from typing import Callable, Mapping
@@ -71,6 +72,46 @@ def _job_fingerprint(handoff: AssumedEnglishSubtitle,
     if handoff.source_language != "en":
         descriptor["source_language"] = handoff.source_language
     return hashlib.sha256(_json_bytes(descriptor)).hexdigest()
+
+
+_EXECUTION_ROUTE_NAME = "execution-route.json"
+_EXECUTION_ROUTE_SCHEMA = "TTV-P2-LEAN120-EXECUTION-ROUTE-V1"
+
+
+def _require_supported_execution_route(folder: Path, digest: str,
+                                       profile: ModelProfile) -> None:
+    """Read a forward-compatible execution pin only before a new effect.
+
+    Job identity and checkpoint layout continue to bind the original profile.
+    This binary can read cached results but cannot execute an alternate route.
+    An invalid pin is never treated as equivalent to an absent legacy pin.
+    A producer must publish canonical bytes under the same job's active lock.
+    """
+    path = folder / _EXECUTION_ROUTE_NAME
+    try:
+        if path.is_symlink():
+            raise ValueError
+        try:
+            info = path.lstat()
+        except FileNotFoundError:
+            return
+        if not S_ISREG(info.st_mode) or not 0 < info.st_size <= 1024:
+            raise ValueError
+        with path.open("rb") as f:
+            raw = f.read(1025)
+        row = json.loads(raw)
+        if (len(raw) > 1024 or not isinstance(row, dict)
+                or set(row) != {"schema", "job", "provider", "model", "thinking_level"}
+                or row["schema"] != _EXECUTION_ROUTE_SCHEMA or row["job"] != digest
+                or any(type(row[key]) is not str for key in ("provider", "model", "thinking_level"))
+                or raw != _json_bytes(row)):
+            raise ValueError
+    except (OSError, ValueError, TypeError, RecursionError):
+        raise ValueError("AUTO_LEAN120_EXECUTION_ROUTE_UNVERIFIED") from None
+    configured = (profile.provider, profile.model, profile.thinking_level)
+    pinned = (row["provider"], row["model"], row["thinking_level"])
+    if pinned != configured:
+        raise ValueError("AUTO_LEAN120_EXECUTION_ROUTE_UNSUPPORTED")
 
 
 RETRYABLE_PREFLIGHT_REASONS = frozenset({
@@ -310,9 +351,11 @@ class AutomaticLean120Worker:
             # Called only by the ordered coordinator, before any new batch
             # marker or parallel submission. Retained results are read offline.
             nonlocal preflight_done
-            if (self.runner is not None or preflight_done
-                    or (folder / f"batch-{version:04d}.inflight").exists()
+            if ((folder / f"batch-{version:04d}.inflight").exists()
                     or (folder / f"result-{version:04d}.json").exists()):
+                return
+            _require_supported_execution_route(folder, digest, selected_profile)
+            if self.runner is not None or preflight_done:
                 return
             try:
                 preflight_provider(selected_profile)
