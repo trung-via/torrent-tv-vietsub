@@ -3,12 +3,16 @@ import ast
 import hashlib
 import os
 import secrets
+import subprocess
+import sys
+from datetime import datetime, timezone
+from types import SimpleNamespace
 from tempfile import TemporaryDirectory
 import json
 import re
 from pathlib import Path
 import unittest
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
 ROOT = Path(__file__).resolve().parents[2]
 SOURCE = ROOT / "hostops/laptop-ops/operations/owner-agy-movie.ps1"
@@ -21,8 +25,8 @@ class MovieColdReceiptTests(unittest.TestCase):
         tree = ast.parse(embedded)
         compile(tree, str(SOURCE), "exec")
         functions = ast.Module(body=[n for n in tree.body if isinstance(n, ast.FunctionDef)
-                                      and n.name in {"final_result", "marker_observed", "movie_request", "site_evidence", "selection_prompt", "selection_result", "handoff_play_result", "terminal_diagnostics", "terminal_failure", "compact_experience", "canonical", "valid_learning", "valid_memory", "read_memory", "movie_model", "movie_learning_path", "load_learning", "save_learning", "split_learning", "update_learning", "write"}], type_ignores=[])
-        self.ns = {"json": json, "re": re, "hashlib":hashlib, "secrets":secrets, "os":os, "MODEL":"gemini-4-neon-low", "DEFAULT_MOVIE_MODEL":"gemini-4-neon-low", "MOVIE_MODELS":frozenset({"gemini-4-neon-low","claude-sonnet-5-5-medium"}), "LEARNING_KEYS":("reuse","omit_or_merge","matrix","uncertainties"), "LEARNING_MISSING":object()}
+                                      and n.name in {"final_result", "marker_observed", "movie_request", "site_evidence", "selection_prompt", "selection_result", "handoff_play_result", "terminal_diagnostics", "terminal_failure", "compact_experience", "canonical", "valid_learning", "valid_memory", "read_memory", "movie_model", "_movie_quota_json", "_movie_quota_switch", "_movie_quota_model", "_pin_movie_route", "main", "movie_learning_path", "load_learning", "save_learning", "split_learning", "update_learning", "write"}], type_ignores=[])
+        self.ns = {"json": json, "re": re, "hashlib":hashlib, "secrets":secrets, "os":os, "sys":sys, "subprocess":subprocess, "pathlib":__import__("pathlib"), "datetime":datetime, "timezone":timezone, "time":__import__("time"), "MODEL":"gemini-4-neon-low", "DEFAULT_MOVIE_MODEL":"gemini-4-neon-low", "FALLBACK_MOVIE_MODEL":"claude-sonnet-5-5-medium", "MOVIE_MODELS":frozenset({"gemini-4-neon-low","claude-sonnet-5-5-medium"}), "LEARNING_KEYS":("reuse","omit_or_merge","matrix","uncertainties"), "LEARNING_MISSING":object()}
         exec(compile(functions, str(SOURCE), "exec"), self.ns)
 
     def test_private_discovery_profile_is_optional_and_isolates_model_history(self):
@@ -56,11 +60,142 @@ class MovieColdReceiptTests(unittest.TestCase):
 
     def test_discovery_model_is_pinned_before_launch_and_recorded_as_requested(self):
         source = SOURCE.read_text(encoding="utf-8")
-        self.assertLess(source.index('MODEL = movie_model(root / "LaptopHostOps")'),
+        self.assertLess(source.index('configured_model = movie_model(root / "LaptopHostOps", default=None)'),
                         source.index('cli = preflight_antigravity()'))
+        self.assertLess(source.index("_pin_movie_route(run, nonce=nonce"),
+                        source.index("_ensure_browser_listener(ps, PROFILE, browser_port=PORT)"))
         self.assertIn('env["TTV_AGY_MODEL"] = MODEL', source)
         self.assertIn('"requested_model":MODEL', source)
 
+
+    def _quota_fixture(self):
+        return {"status":"SUCCESS","command":{"name":"usage","data":{"groups":[
+            {"name":"Gemini Models","description":"Models within this group: Gemini Neon, Gemini Carbon",
+             "buckets":[{"id":"gemini-weekly","window":"weekly","remaining_fraction":0,
+                         "reset_time":"2032-01-02T12:00:00Z"},
+                        {"id":"gemini-5h","window":"5h","remaining_fraction":1}]},
+            {"name":"Claude and GPT models","description":"Models within this group: Claude Sonnet 5.5, Claude Opus 5.5",
+             "buckets":[{"id":"3p-weekly","window":"weekly","remaining_fraction":1},
+                        {"id":"3p-5h","window":"5h","remaining_fraction":1}]},
+        ]}}}
+
+    def _quota_models(self):
+        return "gemini-4-neon-low\tGemini Neon (Low)\nclaude-sonnet-5-5-medium\tClaude Sonnet 5.5 (Medium)\n"
+
+    def test_quota_requires_exact_binding_and_active_exhaustion(self):
+        models = self._quota_models()
+        at = datetime(2032, 1, 1, tzinfo=timezone.utc)
+        check = self.ns["_movie_quota_switch"]
+        raw = self._quota_fixture()
+        self.assertTrue(check(models, raw, at))
+        self.assertFalse(check(models.replace("Sonnet 5.5 (Medium)", "Sonnet 5.5 (High)"), raw, at))
+        self.assertFalse(check(models + models, raw, at))
+        self.assertFalse(check(models, raw, datetime(2032, 1, 3, tzinfo=timezone.utc)))
+        groups = raw["command"]["data"]["groups"]
+        groups[0]["buckets"][0]["remaining_fraction"] = 0.006176
+        self.assertFalse(check(models, raw, at))
+        groups[0]["buckets"][0]["remaining_fraction"] = 0
+        groups[1]["buckets"][1]["remaining_fraction"] = 0
+        self.assertFalse(check(models, raw, at))
+        groups[1]["buckets"][1]["remaining_fraction"] = 1
+        groups[0]["description"] += ", Claude Sonnet 5.5"
+        self.assertFalse(check(models, raw, at))
+
+    def test_metadata_is_bounded_and_credits_disabled_for_exact_session(self):
+        raw = self._quota_fixture()
+        raw["command"]["data"]["groups"][0]["buckets"][0]["reset_time"] = "2050-01-01T00:00:00Z"
+        with TemporaryDirectory() as tmp:
+            run = Path(tmp)
+            cfg = run / "session-settings.json"
+            cfg.write_text('{"useG1Credits":true}', encoding="utf-8")
+            choose = self.ns["_movie_quota_model"]
+            env = {"NO_SECRETS": "fixture"}
+            with patch.object(subprocess, "run") as invoke:
+                self.assertEqual(choose("agy.exe", run, cfg, env),
+                                 ("gemini-4-neon-low", "CREDITS_NOT_DISABLED"))
+                invoke.assert_not_called()
+            cfg.write_text('{}', encoding="utf-8")
+            with patch.object(subprocess, "run", side_effect=[
+                SimpleNamespace(returncode=0, stdout=self._quota_models().encode()),
+                SimpleNamespace(returncode=0, stdout=json.dumps(raw).encode()),
+            ]) as invoke:
+                self.assertEqual(choose("agy.exe", run, cfg, env),
+                                 ("claude-sonnet-5-5-medium", "GEMINI_QUOTA_EXHAUSTED"))
+                self.assertEqual([call.args[0] for call in invoke.call_args_list],
+                                 [["agy.exe","--settings",str(cfg),"models"],
+                                  ["agy.exe","--settings",str(cfg),"usage","--json"]])
+                for call in invoke.call_args_list:
+                    self.assertIs(call.kwargs["env"], env)
+                    self.assertEqual(call.kwargs["cwd"], run)
+                    self.assertEqual(call.kwargs["timeout"], 8)
+                    self.assertEqual(call.kwargs["stdin"], subprocess.DEVNULL)
+            self.assertIs(json.loads(cfg.read_text())["useG1Credits"], False)
+            with patch.object(subprocess, "run", side_effect=subprocess.TimeoutExpired("agy",8)):
+                self.assertEqual(choose("agy.exe", run, cfg, env),
+                                 ("gemini-4-neon-low", "QUOTA_UNPROVEN"))
+            with patch.object(subprocess, "run", return_value=SimpleNamespace(returncode=0,stdout=b'x'*65537)):
+                self.assertEqual(choose("agy.exe", run, cfg, env),
+                                 ("gemini-4-neon-low", "QUOTA_UNPROVEN"))
+            with patch.object(subprocess, "run", side_effect=[
+                SimpleNamespace(returncode=0, stdout=self._quota_models().encode()),
+                SimpleNamespace(returncode=0, stdout=b'{"status":"SUCCESS","status":"SUCCESS"}'),
+            ]):
+                self.assertEqual(choose("agy.exe", run, cfg, env),
+                                 ("gemini-4-neon-low", "QUOTA_UNPROVEN"))
+
+    def test_movie_entrypoint_pins_exact_nonce_before_first_browser_effect(self):
+        class StopBeforeBrowser(Exception):
+            pass
+
+        for mode, explicit, selected, quota_calls in (
+            ("REQUEST_CHECK", None, "claude-sonnet-5-5-medium", 1),
+            ("REQUEST_MOVIE", "gemini-4-neon-low", "gemini-4-neon-low", 0),
+            ("SMOKE", None, None, 0),
+        ):
+            with self.subTest(mode=mode), TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                run, spool = root/"run", root/"spool"
+                run.mkdir()
+                (spool/"Requests").mkdir(parents=True)
+                (root/"LaptopHostOps").mkdir()
+                if explicit:
+                    (root/"LaptopHostOps"/"movie-discovery-profile.json").write_text(
+                        json.dumps({"model":explicit}),encoding="utf-8")
+                nonce = "a"*32
+                (spool/"Requests"/("agy-movie-"+nonce+".json")).write_text(json.dumps({
+                    "schema":"TTV-AGY-MOVIE-"+("PLAY" if mode=="REQUEST_MOVIE" else "CHECK")+"-V1",
+                    "request_id":nonce,"source_commit":"b"*40,"title":"Synthetic Film A","year":2026,
+                }),encoding="utf-8")
+                route = run / "model-selection.json"
+                def browser(*args, **kwargs):
+                    if selected:
+                        self.assertEqual(json.loads(route.read_text()), {
+                            "schema":"TTV-E1-MOVIE-MODEL-V1","request_id":nonce,"source_commit":"b"*40,
+                            "requested_model":selected,
+                            "reason":"EXPLICIT_PROFILE" if explicit else "GEMINI_QUOTA_EXHAUSTED",
+                        })
+                    else:
+                        self.assertFalse(route.exists())
+                    raise StopBeforeBrowser
+                fake = SimpleNamespace(preflight_antigravity=lambda:"agy.exe",
+                    _ensure_browser_listener=Mock(side_effect=browser),
+                    _session_settings=Mock(return_value=run/"session-settings.json"),
+                    wait_observed_cli=Mock(),close_completed_browser=Mock())
+                self.ns.update(root=root,run=run,spool=spool,nonce=nonce,mode=mode,source_commit="b"*40,
+                    PORT=9556,PROFILE=root/"browser",shutil=SimpleNamespace(which=lambda _: "pwsh"),
+                    _movie_quota_model=Mock(return_value=("claude-sonnet-5-5-medium","GEMINI_QUOTA_EXHAUSTED")))
+                with patch.dict(sys.modules, {
+                    "owner_g2_support":fake,
+                    "agy_owner_warm_session":SimpleNamespace(_source_page=Mock(),_page_argument=Mock()),
+                }), patch.object(sys, "path", list(sys.path)):
+                    with self.assertRaises(StopBeforeBrowser):
+                        self.ns["main"]()
+                    self.assertEqual(self.ns["_movie_quota_model"].call_count,quota_calls)
+                    self.assertEqual(fake._session_settings.call_count,int(mode!="SMOKE"))
+                    if selected:
+                        self.assertEqual(self.ns["main"](),"E1_MOVIE_ROUTE_ALREADY_PINNED_NO_REPLAY")
+                        self.assertEqual(self.ns["_movie_quota_model"].call_count,quota_calls)
+                        fake._ensure_browser_listener.assert_called_once()
     def test_native_event_timing_uses_existing_wait_and_timeout_cleanup(self):
         source = SOURCE.read_text(encoding="utf-8")
         self.assertIn("rc = wait_observed_cli(proc, run=run, started=start, timeout=180)", source)

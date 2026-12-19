@@ -14,10 +14,12 @@ $code='E1_LOCAL_ERROR'
 try {
 $py=@'
 import hashlib, json, os, pathlib, re, secrets, shutil, subprocess, sys, time, urllib.parse, urllib.request
+from datetime import datetime, timezone
 root, run, spool = map(pathlib.Path, sys.argv[1:4])
 nonce, mode, source_commit = sys.argv[4:7]
 DEFAULT_MOVIE_MODEL = "gemini-4-neon-low"
-MOVIE_MODELS = frozenset({DEFAULT_MOVIE_MODEL, "claude-sonnet-5-5-medium"})
+FALLBACK_MOVIE_MODEL = "claude-sonnet-5-5-medium"
+MOVIE_MODELS = frozenset({DEFAULT_MOVIE_MODEL, FALLBACK_MOVIE_MODEL})
 MODEL = DEFAULT_MOVIE_MODEL
 PORT = 9556
 PROFILE = root / "NativeBrowserTest" / "CDP9556MovieProfile"
@@ -54,14 +56,14 @@ def read_memory(path):
     if not valid_memory(value):raise ValueError("ST02_MEMORY_INVALID")
     return value,hashlib.sha256(raw).hexdigest()
 
-def movie_model(base):
+def movie_model(base, *, default=DEFAULT_MOVIE_MODEL):
     """Read the optional private discovery profile, never a request field."""
     path = base / "movie-discovery-profile.json"
     try:
         if path.is_symlink():
             raise ValueError
         if not path.exists():
-            return DEFAULT_MOVIE_MODEL
+            return default
         if not path.is_file() or not 0 < path.stat().st_size <= 1024:
             raise ValueError
 
@@ -83,6 +85,111 @@ def movie_model(base):
     except (OSError, ValueError, RecursionError):
         raise ValueError("E1_MOVIE_PROFILE_INVALID") from None
 
+
+def _movie_quota_json(raw):
+    def unique(pairs):
+        obj = dict(pairs)
+        if len(obj) != len(pairs):
+            raise ValueError
+        return obj
+    return json.loads(raw, object_pairs_hook=unique)
+
+
+def _movie_quota_switch(models, usage, now):
+    """Only the observed personal-CLI groups and exact aliases can route."""
+    expected = {
+        DEFAULT_MOVIE_MODEL: ("Gemini Neon (Low)", "Gemini Neon",
+                              "Gemini Models", "gemini"),
+        FALLBACK_MOVIE_MODEL: ("Claude Sonnet 5.5 (Medium)", "Claude Sonnet 5.5",
+                               "Claude and GPT models", "3p"),
+    }
+    model_rows = [line.split("\t") for line in models.splitlines()]
+    if usage["status"] != "SUCCESS" or usage["command"]["name"] != "usage":
+        return False
+    groups = usage["command"]["data"]["groups"]
+    if type(groups) is not list:
+        return False
+    fractions = {}
+    for alias, (label, display, name, prefix) in expected.items():
+        if [row for row in model_rows if row[0] == alias] != [[alias, label]]:
+            return False
+        matched = []
+        for group in groups:
+            description = group["description"]
+            heading = "Models within this group: "
+            if not isinstance(description, str) or not description.startswith(heading):
+                return False
+            if display in description[len(heading):].split(", "):
+                matched.append(group)
+        if len(matched) != 1 or matched[0]["name"] != name:
+            return False
+        bucket_keys = {prefix+"-weekly":"weekly", prefix+"-5h":"5h"}
+        bucket_rows = matched[0]["buckets"]
+        if (type(bucket_rows) is not list or len(bucket_rows) != 2
+                or {row["id"]:row["window"] for row in bucket_rows} != bucket_keys):
+            return False
+        values = []
+        for bucket in bucket_rows:
+            value = bucket["remaining_fraction"]
+            if type(value) not in (int, float) or not 0 <= value <= 1:
+                return False
+            reset = bucket.get("reset_time")
+            if reset is not None or value == 0:
+                if type(reset) is not str:
+                    return False
+                reset_at = datetime.fromisoformat(reset.replace("Z", "+00:00"))
+                if reset_at.tzinfo is None or reset_at <= now:
+                    return False
+            values.append(value)
+        fractions[alias] = values
+    return 0 in fractions[DEFAULT_MOVIE_MODEL] and min(fractions[FALLBACK_MOVIE_MODEL]) > 0
+
+
+def _movie_quota_model(cli, run, settings, env):
+    """Read metadata with no model prompt; uncertain proof keeps the default."""
+    # Session settings are generated in the newly owned nonce directory.
+    # Do not override an explicit credits/account route, or a custom CLI shim.
+    if pathlib.Path(cli).suffix.lower() != ".exe":
+        return DEFAULT_MOVIE_MODEL, "QUOTA_UNPROVEN"
+    try:
+        config = _movie_quota_json(settings.read_bytes())
+        if config.get("useG1Credits", False) is not False:
+            return DEFAULT_MOVIE_MODEL, "CREDITS_NOT_DISABLED"
+        # Explicitly bind the documented false default in this session only.
+        # The metadata calls and eventual model call consume the same file.
+        config["useG1Credits"] = False
+        write(settings, config)
+    except (OSError, ValueError, TypeError, AttributeError, RecursionError):
+        raise ValueError("E1_MOVIE_SESSION_SETTINGS_INVALID") from None
+
+    def metadata(*args):
+        out = subprocess.run([cli, "--settings", str(settings), *args],
+                             cwd=run, env=env, stdin=subprocess.DEVNULL,
+                             stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                             timeout=8, check=False)
+        if out.returncode != 0 or not 0 < len(out.stdout) <= 65536:
+            raise ValueError
+        return out.stdout.decode("utf-8-sig")
+
+    try:
+        models = metadata("models")
+        usage = _movie_quota_json(metadata("usage", "--json"))
+        if _movie_quota_switch(models, usage, datetime.now(timezone.utc)):
+            return FALLBACK_MOVIE_MODEL, "GEMINI_QUOTA_EXHAUSTED"
+    except (OSError, subprocess.TimeoutExpired, ValueError, TypeError,
+            KeyError, AttributeError, RecursionError):
+        return DEFAULT_MOVIE_MODEL, "QUOTA_UNPROVEN"
+    return DEFAULT_MOVIE_MODEL, "NO_VERIFIED_QUOTA_SWITCH"
+
+
+def _pin_movie_route(run, *, nonce, source_commit, model, reason):
+    # Durable one-shot request selection. A collision is a stop, never retry.
+    with (run / "model-selection.json").open("x", encoding="utf-8") as f:
+        json.dump({"schema":"TTV-E1-MOVIE-MODEL-V1", "request_id":nonce,
+                   "source_commit":source_commit, "requested_model":model,
+                   "reason":reason}, f, separators=(",", ":"))
+        f.flush()
+        os.fsync(f.fileno())
 
 def movie_learning_path(base):
     # Keep the original Gemini learning record and its history unchanged.
@@ -460,9 +567,13 @@ def main():
         request = movie_request(f.read_text(encoding="utf-8-sig"),nonce,source_commit,allow_play=(mode=="REQUEST_MOVIE"))
     elif mode != "SMOKE":
         return "E1_PRODUCTION_INGRESS_NOT_ENABLED"
+    configured_model = None
     if request is not None:
+        route = run / "model-selection.json"
+        if route.is_symlink() or route.exists():
+            return "E1_MOVIE_ROUTE_ALREADY_PINNED_NO_REPLAY"
         try:
-            MODEL = movie_model(root / "LaptopHostOps")
+            configured_model = movie_model(root / "LaptopHostOps", default=None)
         except ValueError:
             return "E1_MOVIE_PROFILE_INVALID"
     sys.path.insert(0, str(root / "OwnerBridge/app/poc/p2-aisub"))
@@ -473,6 +584,17 @@ def main():
     ps = shutil.which("pwsh")
     if not ps:
         return "E1_PWSH_MISSING"
+    env = dict(os.environ)
+    for k in ("GEMINI_API_KEY","GOOGLE_API_KEY","GOOGLE_GEMINI_BASE_URL","AGY_ADC_AUTH","GOOGLE_CLOUD_PROJECT","GOOGLE_CLOUD_QUOTA_PROJECT"):
+        env.pop(k,None)
+    session_settings = None
+    if request is not None:
+        session_settings = _session_settings(run, pathlib.Path.home(), browser_port=PORT)
+        if configured_model is None:
+            MODEL, reason = _movie_quota_model(cli, run, session_settings, env)
+        else:
+            MODEL, reason = configured_model, "EXPLICIT_PROFILE"
+        _pin_movie_route(run, nonce=nonce, source_commit=source_commit, model=MODEL, reason=reason)
     PROFILE.mkdir(parents=True, exist_ok=True)
     _ensure_browser_listener(ps, PROFILE, browser_port=PORT)
     opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
@@ -505,11 +627,10 @@ def main():
         return "E1_TASK_TAB_UNVERIFIED"
     browser_complete = False
     try:
-        env = dict(os.environ)
-        for k in ("GEMINI_API_KEY","GOOGLE_API_KEY","GOOGLE_GEMINI_BASE_URL","AGY_ADC_AUTH","GOOGLE_CLOUD_PROJECT","GOOGLE_CLOUD_QUOTA_PROJECT"):
-            env.pop(k,None)
         env["TTV_AGY_CLI"] = cli
-        env["TTV_SESSION_SETTINGS"] = str(_session_settings(run, pathlib.Path.home(), browser_port=PORT))
+        if session_settings is None:  # Legacy smoke path: not quota-routed.
+            session_settings = _session_settings(run, pathlib.Path.home(), browser_port=PORT)
+        env["TTV_SESSION_SETTINGS"] = str(session_settings)
         env["TTV_AGY_MODEL"] = MODEL
         prompt = ("Use ONLY ttv-browser list_pages on the dedicated local test browser. "
                   "Find the local page whose title begins "+prefix+". Return the exact observed title. "
