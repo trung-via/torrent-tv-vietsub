@@ -14,3 +14,33 @@ Use the existing Owner maintenance boundary for any separately approved activati
 The offline package/consumer tests prove source layout and routing scope, not a deployed Owner, rollback receipt, or real model selection.
 
 For an eligible new embedded capture, the first segment pins this same route before the first provider batch. The existing ordered segment coordinator supplies that first segment to all continuations, which inherit its durable route without another quota choice. An older capture without that pin remains on its existing translation profile and an uncertain batch is never re-submitted.
+
+## Source-rejection custody for native G1 discovery
+
+Fresh native discovery uses the same provider and existing browser reservation.
+An explicit conflicting year for the same title, or explicit conflicting runtime
+from the candidate detail, is sufficient to reject that completed candidate.
+A missing field, title-label advisory or an unverified sync observation is not
+sufficient. A rejection keeps the initial artifact and opens at most one fresh
+search; the rejected candidate identity is excluded from ranking, and an
+identical normalized SRT at another provider ID is not accepted. Access denial
+and unknown completion do not enter this path.
+
+For an existing source the viewer has confirmed wrong, an authenticated Owner
+maintenance operation must first bind the exact selected server/file, pause or
+establish idle custody (no browser claim and no active source mutation), then
+re-read the original native job's retained verified receipt, downloaded bytes and
+actual ordinary-click evidence. The provider candidate identity comes from
+`filter_gate`'s `chosen_candidate` for that retained evidence, not a chat message,
+subtitle text, title, model claim, or supplied URL. Confirm that the receipt and
+normalized SRT identify exactly the *wrong* source named by the Owner; do not
+create a rejection for a known-good source just because its media metadata is
+incomplete. Bind the marker to the current native base namespace and preserve
+all original files. The private record is
+`<base-job-name>.owner-rejected.json` beside the base native job, with exact keys
+`schema="TTV-NATIVE-OWNER-REJECTION-V1"`, `filename`, `candidate_id`,
+`source_sha256`. Admission rechecks the candidate and source SHA against the
+retained on-disk evidence. No public command accepts or signs this record; treat
+the .json as private Owner state, never as an external input. This repository
+change does not create a live marker, replay a TV event or replace an existing
+deployed subtitle.
