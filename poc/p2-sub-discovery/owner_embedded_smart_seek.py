@@ -1515,8 +1515,9 @@ def translate_segments(root, saved, worker, *, on_aggregate=None, fast_start=Fal
                         if on_capture_next is not None and seg == plans[-1] else {})
         if capture_next and capture_done is not None:
             capture_next["capture_done"] = capture_done
+        route = {"first_segment": plans[0].handoff} if seg.number > 1 else {}
         worker.run_embedded_segment(seg.handoff, continuation=seg.number > 1,
-                                    on_revision=publish, **capture_next)
+                                    on_revision=publish, **capture_next, **route)
     return aggregate_segments(root, saved, worker)
 
 

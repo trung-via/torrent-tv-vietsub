@@ -382,16 +382,51 @@ class AutoLean120WorkerTests(unittest.TestCase):
         self.assertFalse((folder / "execution-route.json").exists())
         self.assertEqual(len(self.provider.calls), 3)
 
-    def test_embedded_segment_does_not_mix_routes_across_one_film(self):
-        worker = self.worker(profile=ModelProfile("antigravity", "gemini-4-neon-low", "low"),
-                             quota_route_enabled=True)
+    def test_embedded_segments_pin_once_and_share_route(self):
+        first = handoff(n=4)
+        second = handoff(n=5, media="media." + "b" * 64)
+        profile = ModelProfile("antigravity", "gemini-4-neon-low", "low")
+        worker = self.worker(profile=profile, quota_route_enabled=True)
+        settings = self.root.parent / "isolated-settings.json"
+        settings.write_text('{"useG1Credits":false}', encoding="utf-8")
+        context = _QuotaProcessContext("fake-agy.exe", settings, {}, settings.read_bytes())
+
+        with patch("automatic_lean120_worker.quota_process_context",
+                   side_effect=lambda: nullcontext(context)), patch(
+                       "automatic_lean120_worker.quota_choice",
+                       return_value="claude-sonnet-5-5-medium") as metadata:
+            self.assertTrue(worker.run_embedded_segment(first, continuation=False).complete)
+            resumed = self.worker(profile=profile, quota_route_enabled=True)
+            self.assertTrue(resumed.run_embedded_segment(
+                second, continuation=True, first_segment=first).complete)
+            self.assertTrue(resumed.run_embedded_segment(
+                second, continuation=True, first_segment=first).complete)
+        metadata.assert_called_once_with(context)
+        self.assertEqual(len(self.provider.calls), 2)
+        for source in (first, second):
+            folder = self.root / worker.job_fingerprint(source)
+            self.assertEqual(json.loads((folder / "execution-route.json").read_bytes())["model"],
+                             "claude-sonnet-5-5-medium")
+        (self.root / worker.job_fingerprint(first) / "execution-route.json").unlink()
+        third = handoff(n=6, media="media." + "c" * 64)
+        with self.assertRaisesRegex(ValueError, "EXECUTION_ROUTE_UNVERIFIED"):
+            resumed.run_embedded_segment(third, continuation=True, first_segment=first)
+        self.assertEqual(len(self.provider.calls), 2)
+        self.assertFalse((self.root / resumed.job_fingerprint(third)).exists())
+
+    def test_embedded_legacy_first_batch_is_not_replayed_or_routed(self):
         source = handoff(n=4)
-        with patch("automatic_lean120_worker.quota_process_context") as metadata:
-            self.assertTrue(worker.run_embedded_segment(source, continuation=False).complete)
-        metadata.assert_not_called()
-        self.assertEqual(len(self.provider.calls), 1)
+        profile = ModelProfile("antigravity", "gemini-4-neon-low", "low")
+        worker = self.worker(profile=profile, quota_route_enabled=True)
         folder = self.root / worker.job_fingerprint(source)
-        self.assertFalse((folder / "execution-route.json").exists())
+        folder.mkdir(parents=True)
+        (folder / "batch-0001.inflight").write_bytes(b"old-unknown")
+        with patch("automatic_lean120_worker.quota_process_context") as metadata:
+            with self.assertRaisesRegex(ValueError, "UNCERTAIN_BATCH"):
+                worker.run_embedded_segment(source, continuation=False)
+        metadata.assert_not_called()
+        self.assertEqual(self.provider.calls, [])
+        self.assertEqual(sorted(p.name for p in folder.iterdir()), ["batch-0001.inflight"])
 
     def test_prior_sonnet_namespace_blocks_fresh_neon_pin(self):
         profile = ModelProfile("antigravity", "gemini-4-neon-low", "low")

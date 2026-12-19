@@ -1,6 +1,6 @@
 # Signed TV EN quota routing: Owner activation
 
-Source inclusion of this feature does not enable it. Only the enrolled logged-in Owner's existing P3/P4 entrypoint accepts the optional `--enable-en-quota-route` with `--start-lan`. The normal launch is unchanged without the flag. No UI message, P4 restore, unsigned/local flow, embedded-segment translation, environment variable, or GitHub stage receipt enables it. The worker must have the existing exact `antigravity / gemini-4-neon-low / low` profile.
+Source inclusion of this feature does not enable it. Only the enrolled logged-in Owner's existing P3/P4 entrypoint accepts the optional `--enable-en-quota-route` with `--start-lan`. The normal launch is unchanged without the flag. No UI message, P4 restore, unsigned/local flow, environment variable, or GitHub stage receipt enables it. The worker must have the existing exact `antigravity / gemini-4-neon-low / low` profile.
 
 Use the existing Owner maintenance boundary for any separately approved activation:
 
@@ -12,3 +12,5 @@ Use the existing Owner maintenance boundary for any separately approved activati
 6. Existing inflight without a result is not eligible. Do not replay an old Doomsday claim, reset history, clear state, or initiate an unapproved provider request to test the release.
 
 The offline package/consumer tests prove source layout and routing scope, not a deployed Owner, rollback receipt, or real model selection.
+
+For an eligible new embedded capture, the first segment pins this same route before the first provider batch. The existing ordered segment coordinator supplies that first segment to all continuations, which inherit its durable route without another quota choice. An older capture without that pin remains on its existing translation profile and an uncertain batch is never re-submitted.

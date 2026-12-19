@@ -322,6 +322,7 @@ class AutomaticLean120Worker:
 
     def run_embedded_segment(self, handoff: AssumedEnglishSubtitle, *,
                              continuation: bool,
+                             first_segment: AssumedEnglishSubtitle | None = None,
                              on_revision: Callable[[SubtitleRevision], object] | None = None,
                              capture_next: Callable[[], object] | None = None,
                              capture_done: Event | None = None
@@ -334,10 +335,28 @@ class AutomaticLean120Worker:
         """
         if type(continuation) is not bool:
             raise ValueError("AUTO_LEAN120_EMBEDDED_LAYOUT_INVALID")
+        # The first segment's existing immutable execution-route pair is
+        # authoritative for the capture. Do not run the quota chooser on a
+        # continuation; old captures without a pair retain the legacy route.
+        inherited = None
+        if first_segment is not None:
+            if not continuation or not isinstance(first_segment, AssumedEnglishSubtitle):
+                raise ValueError("AUTO_LEAN120_EMBEDDED_LAYOUT_INVALID")
+            # Segment media keys are different by design. The smart-seek
+            # caller validates both plans against the same capture index.
+            if (first_segment.media_key == handoff.media_key
+                    or first_segment.source_language != handoff.source_language):
+                raise ValueError("AUTO_LEAN120_EMBEDDED_LAYOUT_INVALID")
+            first_job = self.job_fingerprint(first_segment)
+            first_folder = self.state_root / first_job
+            if not first_folder.is_dir() or first_folder.is_symlink():
+                raise ValueError("AUTO_LEAN120_EXECUTION_ROUTE_UNVERIFIED")
+            inherited = _read_execution_route(first_folder, first_job)
         return AutomaticLean120Worker.run(
             self, handoff, on_revision=on_revision,
             embedded_continuation=continuation, capture_next=capture_next,
-            capture_done=capture_done, _quota_route_for_run=False)
+            capture_done=capture_done, _quota_route_for_run=not continuation,
+            _inherited_route=inherited)
 
     def run(self, handoff: AssumedEnglishSubtitle, *,
             on_revision: Callable[[SubtitleRevision], object] | None = None,
@@ -345,7 +364,8 @@ class AutomaticLean120Worker:
             embedded_continuation: bool = False,
             capture_next: Callable[[], object] | None = None,
             capture_done: Event | None = None,
-            _quota_route_for_run: bool = True
+            _quota_route_for_run: bool = True,
+            _inherited_route: ModelProfile | None = None,
             ) -> SubtitleRevision:
         if capture_next is not None and not callable(capture_next):
             raise ValueError("AUTO_LEAN120_CAPTURE_CALLBACK_INVALID")
@@ -389,7 +409,7 @@ class AutomaticLean120Worker:
         folder = self.state_root / digest
         if self.quota_route_enabled and folder.is_symlink():
             raise ValueError("AUTO_LEAN120_PROFILE_STATE_INVALID")
-        opted_in = (_quota_route_for_run and self.quota_route_enabled
+        opted_in = ((_quota_route_for_run or _inherited_route is not None) and self.quota_route_enabled
                     and self.profile == _NEON_PROFILE)
         explicit_owner_sonnet = (selected_profile == _SONNET_PROFILE
                                  and (self.quota_route_enabled or self.preserve_hydrogen_jobs))
@@ -443,10 +463,17 @@ class AutomaticLean120Worker:
             if (explicit_owner_sonnet
                     or (selected_profile == _NEON_PROFILE and (opted_in or pin is not None))):
                 _require_no_alternate_job(self.state_root, source, selected_profile, self.glossary)
+            if _inherited_route is not None:
+                if (not opted_in or selected_profile != _NEON_PROFILE
+                        or _inherited_route not in (_NEON_PROFILE, _SONNET_PROFILE)
+                        or (pin is None and not fresh)
+                        or (pin is not None and pin != _inherited_route)):
+                    raise ValueError("AUTO_LEAN120_EXECUTION_ROUTE_UNVERIFIED")
             if use_quota_context:
                 route_context = route_resources.enter_context(quota_process_context())
                 if pin is None:
-                    choice = quota_choice(route_context)
+                    choice = (_inherited_route.model if _inherited_route is not None
+                              else quota_choice(route_context))
                     if choice == "BOTH_EXHAUSTED":
                         raise ValueError("AUTO_LEAN120_BOTH_MODEL_GROUPS_EXHAUSTED")
                     if choice == "PRIMARY_EXHAUSTED_ALTERNATE_UNVERIFIED":
