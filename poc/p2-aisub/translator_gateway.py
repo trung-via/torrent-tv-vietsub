@@ -6,11 +6,14 @@ contract and be explicitly registered. No implicit paid-API fallback exists.
 """
 from __future__ import annotations
 
+from contextlib import contextmanager
+from dataclasses import dataclass
 import json
 import os
 from pathlib import Path
 import re
 import shutil
+from stat import S_ISREG
 import subprocess
 import tempfile
 from typing import Callable, Mapping
@@ -233,20 +236,98 @@ def _validated_antigravity_alias(model: object, thinking_level: object) -> str:
     return model
 
 
-def antigravity_translate(window: TranslationWindow, *, model: str,
-                          thinking_level: str,
-                          glossary: Mapping[str, str],
-                          runner: Runner = subprocess.run,
-                          executable: str = "agy", source_language: str = "en") -> dict[int, str]:
-    """One bounded CLI turn; no subtitle text in argv, logs or env."""
-    model = _validated_antigravity_alias(model, thinking_level)
-    prompt = _prompt(window, glossary, source_language=source_language)  # Validate before provider.
-    cli = preflight_antigravity(executable=executable) if runner is subprocess.run else executable
+def _without_api_credentials():
     child_env = dict(os.environ)
     for key in ("GEMINI_API_KEY", "GOOGLE_API_KEY", "GOOGLE_GEMINI_BASE_URL",
                 "AGY_ADC_AUTH", "GOOGLE_CLOUD_PROJECT", "GOOGLE_CLOUD_QUOTA_PROJECT"):
         child_env.pop(key, None)
-    cmd = [cli, "--input-format", "stream-json", "--output-format", "stream-json",
+    return child_env
+
+
+@dataclass(frozen=True)
+class _QuotaProcessContext:
+    cli: str
+    settings: Path
+    env: Mapping[str, str]
+    settings_payload: bytes
+
+    def validate(self) -> None:
+        try:
+            if self.settings.is_symlink() or not self.settings.is_file():
+                raise ValueError
+            with self.settings.open("rb") as f:
+                if f.read(len(self.settings_payload) + 1) != self.settings_payload:
+                    raise ValueError
+        except (OSError, ValueError):
+            raise ValueError("AGY_QUOTA_SETTINGS_UNVERIFIED") from None
+
+
+@contextmanager
+def quota_process_context():
+    """One Owner-local no-credits context for both metadata and translation."""
+    env = _without_api_credentials()
+    cli = preflight_antigravity(env=env)
+    if Path(cli).suffix.lower() != ".exe":
+        raise ValueError("AGY_QUOTA_EXECUTABLE_UNVERIFIED")
+    home = Path(env.get("USERPROFILE") or env["HOME"])
+    current = home / ".gemini" / "antigravity-cli" / "settings.json"
+    if current.is_symlink():
+        raise ValueError("AGY_QUOTA_SETTINGS_UNVERIFIED")
+    def unique(pairs):
+        obj = dict(pairs)
+        if len(obj) != len(pairs):
+            raise ValueError
+        return obj
+
+    try:
+        try:
+            info = current.lstat()
+        except FileNotFoundError:
+            config = {}
+        else:
+            if not S_ISREG(info.st_mode) or not 0 < info.st_size <= 65536:
+                raise ValueError
+            with current.open("rb") as f:
+                raw = f.read(65537)
+            if len(raw) > 65536:
+                raise ValueError
+            config = json.loads(raw, object_pairs_hook=unique)
+        if not isinstance(config, dict):
+            raise ValueError
+        auth = config.get("auth", {})
+        if (not isinstance(auth, dict) or auth.get("type") not in (None, "oauth-personal")
+                or config.get("modelProvider") == "gemini"):
+            raise ValueError
+    except (OSError, ValueError, TypeError, RecursionError):
+        raise ValueError("AGY_QUOTA_SETTINGS_UNVERIFIED") from None
+    if config.get("useG1Credits", False) is not False:
+        raise ValueError("AGY_QUOTA_CREDITS_NOT_DISABLED")
+    config["useG1Credits"] = False
+    with tempfile.TemporaryDirectory(prefix="ttv-agy-quota-") as isolated:
+        settings = Path(isolated) / "settings.json"
+        payload = json.dumps(config, separators=(",", ":")).encode("utf-8")
+        settings.write_bytes(payload)
+        yield _QuotaProcessContext(cli, settings, env, payload)
+
+
+def antigravity_translate(window: TranslationWindow, *, model: str,
+                          thinking_level: str,
+                          glossary: Mapping[str, str],
+                          runner: Runner = subprocess.run,
+                          executable: str = "agy", source_language: str = "en",
+                          quota_context: _QuotaProcessContext | None = None) -> dict[int, str]:
+    """One bounded CLI turn; no subtitle text in argv, logs or env."""
+    model = _validated_antigravity_alias(model, thinking_level)
+    prompt = _prompt(window, glossary, source_language=source_language)  # Validate before provider.
+    if quota_context is None:
+        cli = preflight_antigravity(executable=executable) if runner is subprocess.run else executable
+        child_env = _without_api_credentials()
+        settings_arg = ()
+    else:
+        quota_context.validate()
+        cli, child_env = quota_context.cli, quota_context.env
+        settings_arg = ("--settings", str(quota_context.settings))
+    cmd = [cli, *settings_arg, "--input-format", "stream-json", "--output-format", "stream-json",
            "--json-schema", json.dumps(_SCHEMA, separators=(",", ":")),
            "--model", model, "--print-timeout", "180s", "--sandbox"]
     message = json.dumps({"event": "user", "message": {"content": prompt}},
@@ -286,7 +367,8 @@ def preflight_provider(profile: object) -> None:
 
 def translate_window(window: TranslationWindow, profile: object, *,
                      glossary: Mapping[str, str], runner: Runner = subprocess.run,
-                      source_language: str = "en"
+                      source_language: str = "en",
+                     quota_context: _QuotaProcessContext | None = None
                      ) -> dict[int, str]:
     """Provider-neutral boundary. New Codex backend can be registered here."""
     name = getattr(profile, "provider", None)
@@ -296,4 +378,5 @@ def translate_window(window: TranslationWindow, profile: object, *,
     return backend(window, model=profile.model,
                    thinking_level=profile.thinking_level,
                    glossary=glossary, runner=runner,
-                    **({"source_language": source_language} if source_language != "en" else {}))
+                   **({"quota_context": quota_context} if quota_context is not None else {}),
+                   **({"source_language": source_language} if source_language != "en" else {}))

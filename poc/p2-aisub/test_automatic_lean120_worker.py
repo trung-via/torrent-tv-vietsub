@@ -5,6 +5,7 @@ OpenSubtitles, the TV, a LAN socket or a real user file during CI.
 """
 from __future__ import annotations
 
+from contextlib import nullcontext
 from dataclasses import replace
 import hashlib
 import json
@@ -20,6 +21,7 @@ from assumed_source_handoff import AssumedEnglishSubtitle
 from cue_pipeline import parse_cues
 from lan_revision_feed import SessionRevisionFeed
 from lean120_api import ModelProfile
+from translator_gateway import _QuotaProcessContext
 
 MEDIA = "media." + "a" * 64
 OTHER = "media." + "b" * 64
@@ -122,6 +124,7 @@ class AutoLean120WorkerTests(unittest.TestCase):
             first_window_cues=kwargs.pop("first_window_cues", None),
             parallel_batches=kwargs.pop("parallel_batches", 1),
             preserve_hydrogen_jobs=kwargs.pop("preserve_hydrogen_jobs", False),
+            quota_route_enabled=kwargs.pop("quota_route_enabled", False),
         )
 
     def folders(self):
@@ -271,6 +274,226 @@ class AutoLean120WorkerTests(unittest.TestCase):
         self.assertTrue(worker.run(source).complete)
         self.assertEqual(self.provider.calls, [(1, 2, 3, 4)])
         self.assertTrue((folder / "batch-0001.json").is_file())
+
+    def test_fresh_quota_pins_sonnet_under_original_job_and_reuses_after_resume(self):
+        profile = ModelProfile("antigravity", "gemini-4-neon-low", "low")
+        source = handoff()
+        self.root.mkdir()
+        settings = self.root.parent / "isolated-settings.json"
+        settings.write_text('{"useG1Credits":false}', encoding="utf-8")
+        context = _QuotaProcessContext("fake-agy.exe", settings, {}, settings.read_bytes())
+        observed = []
+        worker = self.worker(profile=profile, quota_route_enabled=True,
+                             runner=lambda *a, **k: wrapped(*a, **k))
+        digest = worker.job_fingerprint(source)
+        folder = self.root / digest
+
+        def wrapped(cmd, **kwargs):
+            pin = json.loads((folder / "execution-route.json").read_bytes())
+            self.assertEqual(pin["job"], digest)
+            self.assertEqual(pin["model"], "claude-sonnet-5-5-medium")
+            self.assertEqual(cmd[cmd.index("--model")+1], pin["model"])
+            self.assertEqual(cmd[cmd.index("--settings")+1], str(settings))
+            self.assertEqual(list(Path(kwargs["cwd"]).iterdir()), [])
+            self.assertNotEqual(Path(kwargs["cwd"]), settings.parent)
+            anchor = json.loads((folder / "execution-route-anchor.json").read_bytes())
+            self.assertEqual(anchor["route_sha256"], hashlib.sha256(
+                (folder / "execution-route.json").read_bytes()).hexdigest())
+            observed.append(kwargs["env"])
+            return self.provider(cmd, **kwargs)
+
+        with patch("automatic_lean120_worker.quota_process_context",
+                   side_effect=lambda: nullcontext(context)), \
+                patch("automatic_lean120_worker.quota_choice",
+                      return_value="claude-sonnet-5-5-medium") as selector:
+            first = worker.run(source, max_new_windows=1)
+            self.assertEqual(first.version, 1)
+            self.assertTrue(worker.run(source).complete)
+        selector.assert_called_once_with(context)
+        self.assertEqual(worker.job_fingerprint(source), digest)
+        self.assertEqual(len(self.provider.calls), 3)
+        self.assertEqual(observed, [{}, {}, {}])
+
+    def test_fresh_known_exhaustion_without_alternate_has_no_provider_effect(self):
+        profile = ModelProfile("antigravity", "gemini-4-neon-low", "low")
+        for index, (choice, error) in enumerate((
+                ("PRIMARY_EXHAUSTED_ALTERNATE_UNVERIFIED", "ALTERNATE_QUOTA_UNVERIFIED"),
+                ("BOTH_EXHAUSTED", "BOTH_MODEL_GROUPS_EXHAUSTED")), start=1):
+            source = handoff(n=index)
+            worker = self.worker(profile=profile, quota_route_enabled=True)
+            with patch("automatic_lean120_worker.quota_process_context",
+                       side_effect=lambda: nullcontext(object())), \
+                    patch("automatic_lean120_worker.quota_choice", return_value=choice) as quota:
+                with self.assertRaisesRegex(ValueError, error):
+                    worker.run(source)
+            quota.assert_called_once()
+            self.assertEqual(list((self.root / worker.job_fingerprint(source)).iterdir()), [])
+        self.assertEqual(self.provider.calls, [])
+
+    def test_ordinary_quota_metadata_gap_keeps_default_in_no_credits_context(self):
+        profile = ModelProfile("antigravity", "gemini-4-neon-low", "low")
+        source = handoff(n=4)
+        settings = self.root.parent / "isolated-settings.json"
+        settings.write_text('{"useG1Credits":false}', encoding="utf-8")
+        context = _QuotaProcessContext("fake-agy.exe", settings, {}, settings.read_bytes())
+        seen = []
+        def call(cmd, **kwargs):
+            seen.append((cmd[cmd.index("--model")+1], cmd[cmd.index("--settings")+1]))
+            return self.provider(cmd, **kwargs)
+        worker = self.worker(profile=profile, quota_route_enabled=True, runner=call)
+        with patch("automatic_lean120_worker.quota_process_context",
+                   side_effect=lambda: nullcontext(context)), \
+                patch("automatic_lean120_worker.quota_choice", return_value=None):
+            self.assertTrue(worker.run(source).complete)
+        route = self.root / worker.job_fingerprint(source) / "execution-route.json"
+        self.assertEqual(json.loads(route.read_bytes())["model"], profile.model)
+        self.assertEqual(seen, [(profile.model, str(settings))])
+
+    def test_route_removed_after_committed_first_batch_holds_before_next_marker(self):
+        profile = ModelProfile("antigravity", "gemini-4-neon-low", "low")
+        source = handoff()
+        settings = self.root.parent / "isolated-settings.json"
+        settings.write_text('{"useG1Credits":false}', encoding="utf-8")
+        context = _QuotaProcessContext("fake-agy.exe", settings, {}, settings.read_bytes())
+        worker = self.worker(profile=profile, quota_route_enabled=True)
+        folder = self.root / worker.job_fingerprint(source)
+        def lose_pin(revision):
+            self.assertEqual(revision.version, 1)
+            (folder / "execution-route.json").unlink()
+        with patch("automatic_lean120_worker.quota_process_context",
+                   side_effect=lambda: nullcontext(context)), \
+                patch("automatic_lean120_worker.quota_choice",
+                      return_value="claude-sonnet-5-5-medium"):
+            with self.assertRaisesRegex(ValueError, "EXECUTION_ROUTE_UNVERIFIED"):
+                worker.run(source, on_revision=lose_pin)
+        self.assertEqual(len(self.provider.calls), 1)
+        self.assertEqual({p.name for p in folder.iterdir()}, {"batch-0001.json", "execution-route-anchor.json"})
+
+    def test_default_off_and_legacy_prefix_does_not_probe_or_pin(self):
+        profile = ModelProfile("antigravity", "gemini-4-neon-low", "low")
+        source = handoff()
+        old = self.worker(profile=profile)
+        new = self.worker(profile=profile, quota_route_enabled=True)
+        with patch("automatic_lean120_worker.quota_process_context") as metadata:
+            old.run(source, max_new_windows=1)
+            self.assertTrue(new.run(source).complete)
+        metadata.assert_not_called()
+        folder = self.root / new.job_fingerprint(source)
+        self.assertFalse((folder / "execution-route.json").exists())
+        self.assertEqual(len(self.provider.calls), 3)
+
+    def test_embedded_segment_does_not_mix_routes_across_one_film(self):
+        worker = self.worker(profile=ModelProfile("antigravity", "gemini-4-neon-low", "low"),
+                             quota_route_enabled=True)
+        source = handoff(n=4)
+        with patch("automatic_lean120_worker.quota_process_context") as metadata:
+            self.assertTrue(worker.run_embedded_segment(source, continuation=False).complete)
+        metadata.assert_not_called()
+        self.assertEqual(len(self.provider.calls), 1)
+        folder = self.root / worker.job_fingerprint(source)
+        self.assertFalse((folder / "execution-route.json").exists())
+
+    def test_prior_sonnet_namespace_blocks_fresh_neon_pin(self):
+        profile = ModelProfile("antigravity", "gemini-4-neon-low", "low")
+        sonnet = ModelProfile("antigravity", "claude-sonnet-5-5-medium", "medium")
+        source = handoff(n=4)
+        manual = self.worker(profile=sonnet)
+        manual.run(source)
+        candidate = self.worker(profile=profile, quota_route_enabled=True)
+        with patch("automatic_lean120_worker.quota_process_context") as metadata:
+            with self.assertRaisesRegex(ValueError, "PROFILE_STATE_AMBIGUOUS"):
+                candidate.run(source)
+        metadata.assert_not_called()
+        self.assertEqual(len(self.provider.calls), 1)
+
+    def test_explicit_owner_sonnet_refuses_existing_neon_namespace(self):
+        profile = ModelProfile("antigravity", "gemini-4-neon-low", "low")
+        sonnet = ModelProfile("antigravity", "claude-sonnet-5-5-medium", "medium")
+        source = handoff()
+        old = self.worker(profile=profile)
+        old.run(source, max_new_windows=1)
+        original, _ = self.write_execution_route(old, source)
+        before = {p.name: p.read_bytes() for p in original.iterdir()}
+        switched = self.worker(profile=sonnet, preserve_hydrogen_jobs=True)
+        with self.assertRaisesRegex(ValueError, "PROFILE_STATE_AMBIGUOUS"):
+            switched.run(source)
+        self.assertEqual(len(self.provider.calls), 1)
+        self.assertEqual({p.name: p.read_bytes() for p in original.iterdir()}, before)
+        self.assertFalse((self.root / switched.job_fingerprint(source)).exists())
+
+    def test_fallback_does_not_pin_if_settings_changed_during_quota_read(self):
+        profile = ModelProfile("antigravity", "gemini-4-neon-low", "low")
+        source = handoff(n=4)
+        settings = self.root.parent / "isolated-settings.json"
+        settings.write_text('{"useG1Credits":false}', encoding="utf-8")
+        context = _QuotaProcessContext("fake-agy.exe", settings, {}, settings.read_bytes())
+        worker = self.worker(profile=profile, quota_route_enabled=True)
+
+        def change(_):
+            settings.write_text('{"useG1Credits":true}', encoding="utf-8")
+            return "claude-sonnet-5-5-medium"
+
+        with patch("automatic_lean120_worker.quota_process_context",
+                   side_effect=lambda: nullcontext(context)), \
+                patch("automatic_lean120_worker.quota_choice", side_effect=change):
+            with self.assertRaisesRegex(ValueError, "QUOTA_SETTINGS_UNVERIFIED"):
+                worker.run(source)
+        self.assertEqual(self.provider.calls, [])
+        self.assertEqual(list((self.root / worker.job_fingerprint(source)).iterdir()), [])
+
+    def test_restart_after_actual_sonnet_batch_holds_on_deleted_or_replaced_route(self):
+        profile = ModelProfile("antigravity", "gemini-4-neon-low", "low")
+        settings = self.root.parent / "isolated-settings.json"
+        settings.write_text('{"useG1Credits":false}', encoding="utf-8")
+        context = _QuotaProcessContext("fake-agy.exe", settings, {}, settings.read_bytes())
+        for count, replace_route in enumerate((False, True), start=241):
+            with self.subTest(replace_route=replace_route):
+                source = handoff(n=count)
+                worker = self.worker(profile=profile, quota_route_enabled=True)
+                folder = self.root / worker.job_fingerprint(source)
+                with patch("automatic_lean120_worker.quota_process_context",
+                           side_effect=lambda: nullcontext(context)), \
+                        patch("automatic_lean120_worker.quota_choice",
+                              return_value="claude-sonnet-5-5-medium"):
+                    worker.run(source, max_new_windows=1)
+                route = folder / "execution-route.json"
+                if replace_route:
+                    row = json.loads(route.read_bytes())
+                    row.update(model=profile.model, thinking_level=profile.thinking_level)
+                    route.write_bytes(json.dumps(row, sort_keys=True, separators=(",", ":")).encode())
+                else:
+                    route.unlink()
+                retained = {p.name: p.read_bytes() for p in folder.iterdir()}
+                calls = len(self.provider.calls)
+                restarted = self.worker(profile=profile, quota_route_enabled=True)
+                with patch("automatic_lean120_worker.quota_process_context") as prep:
+                    with self.assertRaisesRegex(ValueError, "EXECUTION_ROUTE_UNVERIFIED"):
+                        restarted.run(source)
+                prep.assert_not_called()
+                self.assertEqual(len(self.provider.calls), calls)
+                self.assertEqual({p.name: p.read_bytes() for p in folder.iterdir()}, retained)
+
+    def test_empty_sibling_does_not_poison_original_but_stale_lock_does(self):
+        profile = ModelProfile("antigravity", "gemini-4-neon-low", "low")
+        sonnet = ModelProfile("antigravity", "claude-sonnet-5-5-medium", "medium")
+        source = handoff()
+        original = self.worker(profile=profile)
+        original.run(source, max_new_windows=1)
+        explicit = self.worker(profile=sonnet, preserve_hydrogen_jobs=True)
+        with self.assertRaisesRegex(ValueError, "PROFILE_STATE_AMBIGUOUS"):
+            explicit.run(source)
+        alternate = self.root / explicit.job_fingerprint(source)
+        self.assertFalse(alternate.exists())
+        alternate.mkdir()  # Historical empty rejection residue is not custody.
+        (alternate / "active.lock").write_bytes(b"stale")
+        chosen = self.worker(profile=profile, quota_route_enabled=True)
+        with self.assertRaisesRegex(ValueError, "PROFILE_STATE_AMBIGUOUS"):
+            chosen.run(source)
+        self.assertEqual(len(self.provider.calls), 1)
+        (alternate / "active.lock").unlink()  # Synthetic fixture change only.
+        self.assertTrue(chosen.run(source).complete)
+        self.assertTrue(alternate.is_dir())
+        self.assertEqual(len(self.provider.calls), 3)
 
     def test_multilingual_prompt_identity_and_resume(self):
         seen = []
