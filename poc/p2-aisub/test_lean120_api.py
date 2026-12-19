@@ -129,6 +129,33 @@ class Lean120GatewayTests(unittest.TestCase):
         self.assertEqual(result[1], "Vietsub giả lập số 1")
         self.assertEqual(fake.calls, [tuple(range(1, 121))])
 
+    def test_explicit_sonnet_profile_reaches_only_the_subtitle_gateway(self):
+        profile = ModelProfile.from_json({"provider": "antigravity",
+            "model": "claude-sonnet-5-5-medium", "thinking_level": "medium"})
+        model_calls = []
+
+        def run(args, **kwargs):
+            model_calls.append(args[args.index("--model") + 1])
+            return subprocess.CompletedProcess(args, 0, cli_result(self.window.ids), "")
+
+        self.assertEqual(list(translate_window(self.window, profile, glossary={}, runner=run)),
+                         list(self.window.ids))
+        self.assertEqual(model_calls, ["claude-sonnet-5-5-medium"])
+        packaged = load_profile(Path(__file__).with_name("translator_profile.json"))
+        self.assertEqual(packaged.model, "gemini-4-neon-low")
+
+    def test_unbound_429_does_not_trigger_a_second_model(self):
+        attempted = []
+
+        def run(args, **kwargs):
+            attempted.append(args[args.index("--model") + 1])
+            return subprocess.CompletedProcess(args, 3, "", "HTTP 429 RESOURCE_EXHAUSTED")
+
+        with self.assertRaisesRegex(ValueError, "AGY_PROCESS_FAILED_RESULT_UNKNOWN"):
+            translate_window(self.window, self.profile, glossary={}, runner=run)
+
+        self.assertEqual(attempted, [self.profile.model])
+
     def test_multiple_windows_without_human_picker(self):
         fake = FakeAntigravity(text_prefix="Vietsub giả lập số")
         source = src_srt(242)
