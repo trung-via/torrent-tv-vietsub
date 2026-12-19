@@ -113,15 +113,31 @@ def make_integrated_https_server(*, wiring: OwnerP3StatusComposition,
     return server
 
 
-def _native_owner_factory(wiring):
+def _native_owner_factory(wiring, *, en_quota_route_enabled=False):
     """Native production acquisition; no provider or Chrome operation at startup."""
     from p3_owner_state_wiring_r2 import R2OwnerP3StatusComposition
     from agy_v13_native_producer import owner_native_runner
     from agy_v13_browser_evidence import make_v13_acquirer
     if not isinstance(wiring, R2OwnerP3StatusComposition):
         raise OwnerRuntimeBlocked("P3_P4_NATIVE_R2_REQUIRED")
+    if en_quota_route_enabled:
+        from p3_signed_signal_to_owner import SignedP3ToOwner
+        if not isinstance(getattr(wiring, "signal", None), SignedP3ToOwner):
+            raise OwnerRuntimeBlocked("P3_P4_EN_QUOTA_SIGNED_OWNER_REQUIRED")
     runner = owner_native_runner(wiring.current._ts)
+
     def factory(flow):
+        if en_quota_route_enabled:
+            from automatic_lean120_worker import AutomaticLean120Worker
+            from lean120_api import ModelProfile
+            worker = getattr(flow, "worker", None)
+            if (not isinstance(worker, AutomaticLean120Worker)
+                    or worker.profile != ModelProfile(
+                        "antigravity", "gemini-4-neon-low", "low")):
+                raise OwnerRuntimeBlocked("P3_P4_EN_QUOTA_NEON_PROFILE_REQUIRED")
+            # Constructed once inside the existing Owner singleton. Neither
+            # the TV event nor an environment flag can turn this on.
+            worker.quota_route_enabled = True
         flow.source_acquirer = make_v13_acquirer(runner)
         return wiring.trusted_v3_factory(flow)
     return factory
@@ -130,7 +146,8 @@ def _native_owner_factory(wiring):
 def _serve_and_consume(*, server: HTTPServer, wiring: OwnerP3StatusComposition,
                        owner_root: Path, cache_root: Path, state_root: Path,
                        interval_seconds: float,
-                       agent: Callable[..., object]) -> None:
+                       agent: Callable[..., object],
+                       en_quota_route_enabled: bool = False) -> None:
     """Lifecycle seam tested with fake server/agent; no extra queue/worker."""
     _validate_wiring(wiring)
     # Integrated R2 uses native G1 by default; explicit 0 remains the
@@ -143,7 +160,12 @@ def _serve_and_consume(*, server: HTTPServer, wiring: OwnerP3StatusComposition,
                       kwargs={"poll_interval": 0.2},
                       name="torrent-tv-owner-p3-p4-https", daemon=True)
     try:
-        factory = _native_owner_factory(wiring) if native else wiring.trusted_v3_factory
+        if en_quota_route_enabled and not native:
+            raise OwnerRuntimeBlocked("P3_P4_EN_QUOTA_NATIVE_R2_REQUIRED")
+        if native and en_quota_route_enabled:
+            factory = _native_owner_factory(wiring, en_quota_route_enabled=True)
+        else:
+            factory = _native_owner_factory(wiring) if native else wiring.trusted_v3_factory
         if not native and isinstance(getattr(wiring, "signal", None), SignedP3ToOwner):
             wiring.signal.bind_brain_english_inbox(cache_root)
         listener.start()
@@ -167,7 +189,8 @@ def run_owner_p3_p4_runtime(*, wiring: OwnerP3StatusComposition,
                             state_root: Path, host: str, port: int,
                             tls_cert: Path, tls_key: Path,
                             explicit_start_lan: bool = False,
-                            interval_seconds: float = 2.0) -> None:
+                            interval_seconds: float = 2.0,
+                            en_quota_route_enabled: bool = False) -> None:
     """Owner-only foreground entrypoint; requires separate real-host approval.
 
     Never invoked by GitHub, the existing Task Scheduler launcher or import.
@@ -176,6 +199,8 @@ def run_owner_p3_p4_runtime(*, wiring: OwnerP3StatusComposition,
     """
     _validate_wiring(wiring)
     _validate_owner_root(wiring, owner_root)
+    if type(en_quota_route_enabled) is not bool:
+        raise OwnerRuntimeBlocked("P3_P4_EN_QUOTA_FLAG_INVALID")
     if (explicit_start_lan is not True
             or not _interactive_windows_session()
             or os.environ.get("CI", "").lower() == "true"
@@ -203,4 +228,5 @@ def run_owner_p3_p4_runtime(*, wiring: OwnerP3StatusComposition,
     _serve_and_consume(
         server=server, wiring=wiring,
         owner_root=owner_root, cache_root=cache_root, state_root=state_root,
-        interval_seconds=interval_seconds, agent=run_owner_agent)
+        interval_seconds=interval_seconds, agent=run_owner_agent,
+        en_quota_route_enabled=en_quota_route_enabled)

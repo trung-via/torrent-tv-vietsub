@@ -86,7 +86,13 @@ class R2VerifiedV3Processor(VerifiedV3Processor):
                         # A failed TTS offer never asks AGY to translate twice.
                         pass
 
-        with worker.bind(publish_and_offer):
+        # Source mode is only a scope restriction; the inherited processor
+        # still validates the signed-tap snapshot, consent and exact selected
+        # file before entering the flow. Legacy/live-only V3 is not opted in.
+        signed_en_quota = (isinstance(authorized_selection, dict)
+                           and authorized_selection.get("source_mode") in (None, "f3")
+                           and not embedded_resume_only)
+        with worker.bind(publish_and_offer, signed_en_quota=signed_en_quota):
             return super().selected_media(
                 video_filename, source_fingerprint=source_fingerprint,
                 tv_session_id=tv_session_id,

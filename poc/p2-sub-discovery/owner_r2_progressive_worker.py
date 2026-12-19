@@ -34,14 +34,17 @@ class R2ProgressiveWorker(AutomaticLean120Worker):
         self._emit = emit
 
     @contextmanager
-    def bind(self, callback: Callable[[AssumedEnglishSubtitle, SubtitleRevision], None]
-             ) -> Iterator[None]:
-        if not callable(callback) or getattr(self._scoped, "callback", None) is not None:
+    def bind(self, callback: Callable[[AssumedEnglishSubtitle, SubtitleRevision], None], *,
+             signed_en_quota: bool = False) -> Iterator[None]:
+        if (not callable(callback) or type(signed_en_quota) is not bool
+                or getattr(self._scoped, "callback", None) is not None):
             raise ValueError("OWNER_R2_CALLBACK_SCOPE_INVALID")
         self._scoped.callback = callback
+        self._scoped.signed_en_quota = signed_en_quota
         try:
             yield
         finally:
+            del self._scoped.signed_en_quota
             del self._scoped.callback
 
     def run(self, handoff: AssumedEnglishSubtitle, *,
@@ -51,7 +54,7 @@ class R2ProgressiveWorker(AutomaticLean120Worker):
         if callback is None:
             return super().run(
                 handoff, on_revision=on_revision,
-                max_new_windows=max_new_windows)
+                max_new_windows=max_new_windows, _quota_route_for_run=False)
 
         def safely_deliver(revision: SubtitleRevision) -> None:
             # P2 committed this batch BEFORE reaching its callback. A missing
@@ -66,4 +69,6 @@ class R2ProgressiveWorker(AutomaticLean120Worker):
 
         return super().run(
             handoff, on_revision=safely_deliver,
-            max_new_windows=max_new_windows)
+            max_new_windows=max_new_windows,
+            _quota_route_for_run=(self._scoped.signed_en_quota
+                                 and getattr(handoff, "source_language", None) == "en"))

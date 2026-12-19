@@ -187,10 +187,14 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--state-root", required=True)
     parser.add_argument("--enable-vieneu-voiceover",
                         action=argparse.BooleanOptionalAction, default=True)
+    parser.add_argument("--enable-en-quota-route", action="store_true",
+                        help="Owner opt-in for fresh, signed TV EN subtitle jobs only")
     mode = parser.add_mutually_exclusive_group(required=True)
     mode.add_argument("--start-lan", action="store_true")
     mode.add_argument("--preflight-only", action="store_true")
     args = parser.parse_args(argv)
+    if args.enable_en_quota_route and not args.start_lan:
+        parser.error("--enable-en-quota-route requires --start-lan")
     if (os.name != "nt"
             or not _interactive_windows_session()
             or os.environ.get("GITHUB_ACTIONS", "").lower() == "true"
@@ -261,7 +265,8 @@ def main(argv: list[str] | None = None) -> int:
             run_owner_p3_p4_runtime(
                 wiring=wiring, owner_root=owner, cache_root=cache,
                 state_root=state, host=host, port=port,
-                tls_cert=cert, tls_key=pem, explicit_start_lan=True)
+                tls_cert=cert, tls_key=pem, explicit_start_lan=True,
+                en_quota_route_enabled=args.enable_en_quota_route)
         finally:
             if voice_consumer is not None:
                 voice_consumer.close(wait=True)
