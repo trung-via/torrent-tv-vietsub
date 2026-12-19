@@ -569,6 +569,145 @@ class NativeProducerTests(unittest.TestCase):
                 producer(BrowserRequest(MEDIA), root)
             execute.assert_called_once()
 
+
+    def test_clean_native_quota_choice_is_one_prompt_and_old_429_stays_unknown(self):
+        import agy_v13_native_producer as native
+        quota = native
+        from datetime import datetime, timedelta, timezone
+        for case, expected, metadata in (
+            ("exhausted", quota.SONNET, True),
+            ("sonnet_weekly_zero", None, True),
+            ("sonnet_short_zero", None, True),
+            ("sonnet_both_zero", None, True),
+            ("partial_sonnet_zero", quota.NEON, True),
+            ("remaining", quota.NEON, True),
+            ("expired", quota.NEON, True),
+            ("credits_on", quota.NEON, False),
+            ("explicit", quota.SONNET, False),
+        ):
+            with self.subTest(case=case), TemporaryDirectory() as temp, ExitStack() as stack:
+                root=Path(temp)
+                profile, dest = root/"profile", root/"downloads"
+                profile.mkdir()
+                dest.mkdir()
+                job=native._job(root,MEDIA)
+                selection=job/"model-selection.json"
+                clock=datetime.now(timezone.utc)
+                reset=clock + timedelta(hours=-1 if case=="expired" else 1)
+                evidence={"status":"SUCCESS","command":{"name":"usage","data":{"groups":[
+                    {"name":"Gemini Models","description":"Models within this group: Gemini Neon, Gemini Carbon",
+                     "buckets":[{"id":"gemini-weekly","window":"weekly","reset_time":reset.isoformat(),
+                                 "remaining_fraction":0.006 if case=="remaining" else 0},
+                                {"id":"gemini-5h","window":"5h","remaining_fraction":1}]},
+                    {"name":"Claude and GPT models","description":"Models within this group: Claude Sonnet 5.5",
+                     "buckets":[{"id":"3p-weekly","window":"weekly","remaining_fraction":1},
+                                {"id":"3p-5h","window":"5h","remaining_fraction":1}]},
+                ]}}}
+                if case.startswith("sonnet_") or case=="partial_sonnet_zero":
+                    alternate=evidence["command"]["data"]["groups"][1]["buckets"]
+                    for index, bucket in enumerate(alternate):
+                        if (case=="sonnet_both_zero" or
+                                index==int(case=="sonnet_short_zero")):
+                            bucket["remaining_fraction"]=0
+                            if case!="partial_sonnet_zero":
+                                bucket["reset_time"]=reset.isoformat()
+                argv=[]
+                def control(args, **kwargs):
+                    argv.append(args)
+                    self.assertEqual(args[:3],["agy.exe","--settings",str(job/"session-settings.json")])
+                    self.assertFalse((job/"provider.started.json").exists())
+                    self.assertFalse(selection.exists())
+                    self.assertIs(json.loads((job/"session-settings.json").read_text())["useG1Credits"],False)
+                    self.assertEqual(kwargs["stdin"],quota.subprocess.DEVNULL)
+                    self.assertLessEqual(kwargs["timeout"],8)
+                    if args[-1]=="models":
+                        result=(f"{quota.NEON}\tGemini Neon (Low)\n"
+                                f"{quota.SONNET}\tClaude Sonnet 5.5 (Medium)\n").encode()
+                    else:
+                        self.assertEqual(args[-2:],["usage","--json"])
+                        result=json.dumps(evidence).encode()
+                    return SimpleNamespace(returncode=0,stdout=result)
+                def settings(run, _home):
+                    path=run/"session-settings.json"
+                    path.write_text(json.dumps({"useG1Credits":case=="credits_on"}))
+                    return path
+                def browser(*_):
+                    self.assertFalse((job/"provider.started.json").exists())
+                    if case=="explicit":
+                        self.assertFalse(selection.exists())
+                    else:
+                        row=json.loads(selection.read_text())
+                        self.assertEqual(row["requested_model"],expected)
+                        self.assertEqual(row["reason"],{
+                            "exhausted":"GEMINI_QUOTA_EXHAUSTED",
+                            "remaining":"NO_VERIFIED_QUOTA_SWITCH",
+                            "expired":"NO_VERIFIED_QUOTA_SWITCH",
+                            "partial_sonnet_zero":"NO_VERIFIED_QUOTA_SWITCH",
+                            "credits_on":"CREDITS_NOT_DISABLED",
+                        }[case])
+                    return "www.opensubtitles.org"
+                def app(_args, **kwargs):
+                    self.assertTrue((job/"provider.started.json").exists())
+                    self.assertEqual(kwargs["env"]["TTV_AGY_MODEL"],expected)
+                    kwargs["stderr"].write(b"HTTP 429 RESOURCE_EXHAUSTED")
+                    return SimpleNamespace(returncode=1)
+                fake_os=mock.Mock(wraps=os)
+                fake_os.name="nt"
+                fake_os.environ={"GEMINI_API_KEY":"must_be_removed"}
+                def stub(name, **kwargs):
+                    return stack.enter_context(mock.patch.object(native,name,**kwargs))
+                stub("os",new=fake_os)
+                stub("preflight_antigravity",return_value="agy.exe")
+                verify=stub("_verify_browser",side_effect=browser)
+                stub("_session_settings",side_effect=settings)
+                stub("_download_destination",return_value=dest)
+                stub("_download_observation",return_value=None)
+                observed=stub("run_observed_cli",side_effect=app)
+                stack.enter_context(mock.patch.object(native.shutil,"which",return_value="pwsh"))
+                stack.enter_context(mock.patch.object(quota.subprocess,"run",side_effect=control))
+                req=BrowserRequest(MEDIA,model=quota.SONNET,thinking_level="medium") if case=="explicit" else BrowserRequest(MEDIA)
+                producer=NativeBrowserProducer(profile=profile,probe=lambda _: (7200,24))
+                if expected is None:
+                    with self.assertRaisesRegex(native.NativeTerminalQuotaBlocked,
+                                                "AGY_EN_NATIVE_QUOTA_EXHAUSTED") as caught:
+                        producer(req,root)
+                    from owner_session_bridge import _safe_block_reason
+                    self.assertEqual(_safe_block_reason(caught.exception), "AGY_EN_NATIVE_QUOTA_EXHAUSTED")
+                else:
+                    with self.assertRaisesRegex(AgyEnglishUnavailable,"AGY_EN_NATIVE_RESULT_UNKNOWN"):
+                        producer(req,root)
+                self.assertEqual(len(argv),2 if metadata else 0)
+                pending=job.parent/"browser.pending"
+                terminal=(job/"terminal.json").read_bytes()
+                if expected is None:
+                    self.assertEqual(json.loads(terminal),{
+                        "reason":"AGY_EN_NATIVE_QUOTA_EXHAUSTED","status":"QUOTA_BLOCKED",
+                        "error_type":"NativeTerminalQuotaBlocked",
+                    })
+                    self.assertFalse(pending.exists())
+                    self.assertFalse((job/"provider.started.json").exists())
+                    self.assertFalse((job/"prompt.txt").exists())
+                    self.assertEqual(json.loads(selection.read_text()),{
+                        "schema":"TTV-AGY-EN-MODEL-SELECTION-V1","requested_model":None,
+                        "reason":"BOTH_MODEL_GROUPS_QUOTA_EXHAUSTED",
+                    })
+                else:
+                    self.assertEqual(json.loads(terminal)["reason"],"AGY_EN_NATIVE_CLI_RESULT_UNKNOWN")
+                    self.assertEqual(json.loads(terminal)["status"],"RESULT_UNKNOWN_REVIEW_REQUIRED")
+                    self.assertEqual(pending.read_text(),job.name)
+                with self.assertRaisesRegex(AgyEnglishUnavailable,"PRIOR_ATTEMPT_REVIEW_REQUIRED"):
+                    producer(req,root)
+                self.assertEqual((job/"terminal.json").read_bytes(),terminal)
+                self.assertEqual(len(argv),2 if metadata else 0)
+                if expected is None:
+                    self.assertFalse(pending.exists())
+                    observed.assert_not_called()
+                    verify.assert_not_called()
+                else:
+                    self.assertEqual(pending.read_text(),job.name)
+                    observed.assert_called_once()
+                    verify.assert_called_once()
+
     def test_run_windows_search_no_source_then_b_or_unknown_hold(self):
         import agy_v13_native_producer as native
         for ambiguous in (False, True):
@@ -951,6 +1090,7 @@ class NativeProducerTests(unittest.TestCase):
         import agy_v13_native_producer as native
         import owner_session_bridge as bridge
         import sqlite3
+        from contextlib import closing
         import time
         with TemporaryDirectory() as temp:
             root = Path(temp)
@@ -964,7 +1104,7 @@ class NativeProducerTests(unittest.TestCase):
             (root / "Default").mkdir()
             dest = root / "downloads"
             dest.mkdir()
-            with sqlite3.connect(root / "Default/History") as db:
+            with closing(sqlite3.connect(root / "Default/History")) as db, db:
                 db.execute("create table downloads(start_time integer,state integer)")
                 db.execute("insert into downloads values (?,?)",
                            (int((time.time()+11644473600)*1000000), 0))
@@ -974,7 +1114,7 @@ class NativeProducerTests(unittest.TestCase):
                  mock.patch.object(bridge, "reset_external_idle", return_value=True) as idle:
                 producer = NativeBrowserProducer(profile=root, probe=execute, execute=execute)
                 self.assertFalse(producer.reconcile_reset_pending(job))
-                with sqlite3.connect(root / "Default/History") as db:
+                with closing(sqlite3.connect(root / "Default/History")) as db, db:
                     db.execute("update downloads set state=2")
                 idle.return_value = False
                 self.assertFalse(producer.reconcile_reset_pending(job))
