@@ -28,6 +28,7 @@ class R2ProgressiveWorker(AutomaticLean120Worker):
             first_window_cues=existing.first_window_cues,
             parallel_batches=existing.parallel_batches,
             preserve_hydrogen_jobs=existing.preserve_hydrogen_jobs,
+            quota_route_enabled=existing.quota_route_enabled,
             provider_trace=provider_trace if provider_trace is not None else existing.provider_trace)
         self._scoped = local()
         self._emit = emit

@@ -11,13 +11,14 @@ public repository in an owner-ACL-protected directory. No secrets are logged.
 from __future__ import annotations
 
 from concurrent.futures import Future, ThreadPoolExecutor
+from contextlib import ExitStack
 import hashlib
 import json
 import os
 from pathlib import Path
 import re
 import secrets
-from stat import S_ISREG
+from stat import S_ISDIR, S_ISREG
 from time import monotonic
 from threading import Event
 from typing import Callable, Mapping
@@ -25,7 +26,8 @@ from typing import Callable, Mapping
 from assumed_source_handoff import AssumedEnglishSubtitle
 from cue_pipeline import apply_translations, parse_cues
 from lean120_api import ModelProfile
-from translator_gateway import Runner, _prompt, preflight_provider, provider_enabled, translate_window
+from translator_gateway import (Runner, _prompt, preflight_provider, provider_enabled,
+                                quota_process_context, translate_window)
 from progressive_handoff import ProgressiveSubtitleSession, SubtitleRevision, TranslationWindow
 
 _SAFE_JOB = re.compile(r"[0-9a-f]{64}\Z")
@@ -125,12 +127,43 @@ def _read_execution_route(folder: Path, digest: str) -> ModelProfile | None:
     return ModelProfile(row["provider"], row["model"], row["thinking_level"])
 
 
-def _require_supported_execution_route(folder: Path, digest: str,
-                                       profile: ModelProfile) -> None:
-    # R0.1 can read cached results but cannot execute an alternate route.
-    pin = _read_execution_route(folder, digest)
-    if pin is not None and pin != profile:
-        raise ValueError("AUTO_LEAN120_EXECUTION_ROUTE_UNSUPPORTED")
+_NEON_PROFILE = ModelProfile("antigravity", "gemini-4-neon-low", "low")
+_SONNET_PROFILE = ModelProfile("antigravity", "claude-sonnet-5-5-medium", "medium")
+
+
+def quota_choice(context):
+    # The optional probe module is only required when the feature is enabled.
+    from antigravity_quota import quota_choice as read_choice
+    return read_choice(context)
+
+
+def _require_no_alternate_job(state_root, source, profile, glossary):
+    # This is a conservative conflict check, not a cross-profile lock.
+    # There must be one Owner process with an immutable configured profile,
+    # and rollback must retain that profile and use R0.1 or newer.
+    other = _SONNET_PROFILE if profile == _NEON_PROFILE else _NEON_PROFILE
+    alternate = state_root / _job_fingerprint(source, other, glossary)
+    try:
+        mode = alternate.lstat().st_mode
+        if alternate.is_symlink() or not S_ISDIR(mode) or any(alternate.iterdir()):
+            raise ValueError("AUTO_LEAN120_PROFILE_STATE_AMBIGUOUS")
+    except FileNotFoundError:
+        return
+
+
+def _pin_execution_route(folder, digest, execution_profile):
+    raw = _json_bytes({
+        "schema": _EXECUTION_ROUTE_SCHEMA, "job": digest,
+        "provider": execution_profile.provider, "model": execution_profile.model,
+        "thinking_level": execution_profile.thinking_level,
+    })
+    # A crash after the anchor alone is a durable no-new-effect HOLD. Never
+    # repair the singleton implicitly or publish any marker before the pair.
+    _commit_new(folder / _EXECUTION_ANCHOR_NAME, _json_bytes({
+        "schema": _EXECUTION_ANCHOR_SCHEMA, "job": digest,
+        "route_sha256": hashlib.sha256(raw).hexdigest(),
+    }))
+    _commit_new(folder / _EXECUTION_ROUTE_NAME, raw)
 
 
 RETRYABLE_PREFLIGHT_REASONS = frozenset({
@@ -163,6 +196,7 @@ class AutomaticLean120Worker:
                  first_window_cues: int | None = None,
                  parallel_batches: int = 1,
                  preserve_hydrogen_jobs: bool = False,
+                 quota_route_enabled: bool = False,
                  provider_trace: Callable[..., object] | None = None) -> None:
         if not isinstance(state_root, Path) or not state_root.is_absolute():
             raise ValueError("AUTO_LEAN120_ABSOLUTE_PRIVATE_STATE_REQUIRED")
@@ -182,6 +216,10 @@ class AutomaticLean120Worker:
             raise ValueError("AUTO_LEAN120_PROFILE_REUSE_FLAG_INVALID")
         if provider_trace is not None and not callable(provider_trace):
             raise ValueError("AUTO_LEAN120_TRACE_INVALID")
+        if type(quota_route_enabled) is not bool:
+            raise ValueError("AUTO_LEAN120_QUOTA_ROUTE_FLAG_INVALID")
+        # Source-only capability. No native Owner entry point enables it.
+        self.quota_route_enabled = quota_route_enabled
         self.provider_trace = provider_trace
         # One volatile measurement from the existing provider attempt, never
         # restored as an effect receipt or used to authorize another attempt.
@@ -299,14 +337,15 @@ class AutomaticLean120Worker:
         return AutomaticLean120Worker.run(
             self, handoff, on_revision=on_revision,
             embedded_continuation=continuation, capture_next=capture_next,
-            capture_done=capture_done)
+            capture_done=capture_done, _quota_route_for_run=False)
 
     def run(self, handoff: AssumedEnglishSubtitle, *,
             on_revision: Callable[[SubtitleRevision], object] | None = None,
             max_new_windows: int | None = None,
             embedded_continuation: bool = False,
             capture_next: Callable[[], object] | None = None,
-            capture_done: Event | None = None
+            capture_done: Event | None = None,
+            _quota_route_for_run: bool = True
             ) -> SubtitleRevision:
         if capture_next is not None and not callable(capture_next):
             raise ValueError("AUTO_LEAN120_CAPTURE_CALLBACK_INVALID")
@@ -347,8 +386,17 @@ class AutomaticLean120Worker:
         # active or uncertain batches must never prevent B from starting.
         # This EXACT job remains protected by its own active.lock and
         # batch-XXXX.inflight checks below, so no ambiguous batch is replayed.
-        self.state_root.mkdir(mode=0o700, parents=True, exist_ok=True)
         folder = self.state_root / digest
+        if self.quota_route_enabled and folder.is_symlink():
+            raise ValueError("AUTO_LEAN120_PROFILE_STATE_INVALID")
+        opted_in = (_quota_route_for_run and self.quota_route_enabled
+                    and self.profile == _NEON_PROFILE)
+        explicit_owner_sonnet = (selected_profile == _SONNET_PROFILE
+                                 and (self.quota_route_enabled or self.preserve_hydrogen_jobs))
+        if not folder.exists() and (
+                (opted_in and selected_profile == _NEON_PROFILE) or explicit_owner_sonnet):
+            _require_no_alternate_job(self.state_root, source, selected_profile, self.glossary)
+        self.state_root.mkdir(mode=0o700, parents=True, exist_ok=True)
         folder.mkdir(mode=0o700, exist_ok=True)
         # An owner-acknowledged, unknown-effect batch is never silently
         # recreated. A separate, explicitly authorized job may proceed after
@@ -365,16 +413,55 @@ class AutomaticLean120Worker:
         pool = None
         capture_future = None
         preflight_done = False
+        route_context = None
+        execution_profile = selected_profile
+        route_resources = ExitStack()
 
         def ensure_new_provider(version: int) -> None:
             # Called only by the ordered coordinator, before any new batch
             # marker or parallel submission. Retained results are read offline.
-            nonlocal preflight_done
+            nonlocal preflight_done, route_context, execution_profile
             if ((folder / f"batch-{version:04d}.inflight").exists()
                     or (folder / f"result-{version:04d}.json").exists()):
                 return
-            _require_supported_execution_route(folder, digest, selected_profile)
-            if self.runner is not None or preflight_done:
+            pin = _read_execution_route(folder, digest)
+            if pin is not None and pin != selected_profile and not (
+                    opted_in and selected_profile == _NEON_PROFILE and pin == _SONNET_PROFILE):
+                raise ValueError("AUTO_LEAN120_EXECUTION_ROUTE_UNSUPPORTED")
+            if preflight_done:
+                if ((route_context is not None or pin is not None)
+                        and pin != execution_profile):
+                    raise ValueError("AUTO_LEAN120_EXECUTION_ROUTE_UNVERIFIED")
+                if route_context is not None:
+                    route_context.validate()
+                return
+            # Only the initial, empty, exact Neon job may acquire a new pin.
+            # Existing/legacy partial jobs remain on their original profile.
+            fresh = version == 1 and all(p == lock for p in folder.iterdir())
+            use_quota_context = opted_in and selected_profile == _NEON_PROFILE and (
+                pin is not None or fresh)
+            if (explicit_owner_sonnet
+                    or (selected_profile == _NEON_PROFILE and (opted_in or pin is not None))):
+                _require_no_alternate_job(self.state_root, source, selected_profile, self.glossary)
+            if use_quota_context:
+                route_context = route_resources.enter_context(quota_process_context())
+                if pin is None:
+                    choice = quota_choice(route_context)
+                    if choice == "BOTH_EXHAUSTED":
+                        raise ValueError("AUTO_LEAN120_BOTH_MODEL_GROUPS_EXHAUSTED")
+                    if choice == "PRIMARY_EXHAUSTED_ALTERNATE_UNVERIFIED":
+                        raise ValueError("AUTO_LEAN120_ALTERNATE_QUOTA_UNVERIFIED")
+                    # An ordinary missing/stale metadata view does not make
+                    # the user's default Gemini unavailable. No Sonnet guess.
+                    pin = _SONNET_PROFILE if choice == _SONNET_PROFILE.model else _NEON_PROFILE
+                    route_context.validate()
+                    _pin_execution_route(folder, digest, pin)
+                else:
+                    route_context.validate()
+                execution_profile = pin
+                preflight_done = True
+                return
+            if self.runner is not None:
                 return
             try:
                 preflight_provider(selected_profile)
@@ -392,18 +479,19 @@ class AutomaticLean120Worker:
                 if self.provider_trace is not None:
                     try:
                         self.provider_trace(stage, job=digest, window=window.number,
-                            model=selected_profile.model, cues=len(window.ids),
+                            model=execution_profile.model, cues=len(window.ids),
                             chars=sum(len(c.text) for c in window.target), **extra)
                     except Exception:
                         # Diagnostics cannot change provider/checkpoint custody.
                         pass
             trace("P2_AGY_WINDOW_START")
             try:
-                if self.runner is None:
-                    result = translate_window(window, selected_profile, glossary=self.glossary, **language_args)
-                else:
-                    result = translate_window(window, selected_profile, glossary=self.glossary,
-                                              runner=self.runner, **language_args)
+                kwargs = dict(language_args)
+                if route_context is not None:
+                    kwargs["quota_context"] = route_context
+                if self.runner is not None:
+                    kwargs["runner"] = self.runner
+                result = translate_window(window, execution_profile, glossary=self.glossary, **kwargs)
                 outcome = "RESULT_RETURNED"
                 self.last_provider_window = (digest, len(window.ids),
                     sum(len(c.text) for c in window.target),
@@ -582,4 +670,7 @@ class AutomaticLean120Worker:
                 capture_done.set()
             if pool is not None:
                 pool.shutdown(wait=True, cancel_futures=True)
-            lock.unlink(missing_ok=True)
+            try:
+                route_resources.close()
+            finally:
+                lock.unlink(missing_ok=True)
