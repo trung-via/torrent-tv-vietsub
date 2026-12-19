@@ -25,12 +25,15 @@ Subtitle translation uses the separate Owner bundle profile
 selection does not change that worker, its checkpoint, or the paired TV.
 This source candidate changes neither installed configuration nor TV.
 
-**Automatic fallback is not enabled.** Exit 3, HTTP 429, RESOURCE_EXHAUSTED,
-quota-group availability or incomplete trace cannot prove an exact
-model-specific refusal before effects. Keep the current unknown outcome
-guards. A future one-shot fallback needs an exact final pre-effect denial
-or a proven model-to-quota-group preflight, a durable switch decision,
-and preserved handoff and subtitle checkpoint custody.
+**Fresh discovery requests only:** Without an explicit model profile, the launcher
+keeps Gemini unless a metadata-only AGY preflight binds the exact aliases to
+their quota groups, shows an active Gemini bucket at zero, and shows both
+Sonnet buckets above zero. The preflight and model request use the same
+isolated credits-disabled session for this switch. The nonce-bound selection
+is recorded before opening Chrome. An explicit profile bypasses auto-selection.
+Exit 3, HTTP 429, timeout, and ambiguous results never trigger a second model
+call. No automatic subtitle fallback is enabled; existing subtitle
+checkpoints and their model profile are unchanged.
 
 ## E2 — same-choice local handoff
 
