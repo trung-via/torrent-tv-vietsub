@@ -76,41 +76,60 @@ def _job_fingerprint(handoff: AssumedEnglishSubtitle,
 
 _EXECUTION_ROUTE_NAME = "execution-route.json"
 _EXECUTION_ROUTE_SCHEMA = "TTV-P2-LEAN120-EXECUTION-ROUTE-V1"
+_EXECUTION_ANCHOR_NAME = "execution-route-anchor.json"
+_EXECUTION_ANCHOR_SCHEMA = "TTV-P2-LEAN120-EXECUTION-ANCHOR-V1"
+
+
+def _read_canonical_job_record(path: Path) -> tuple[dict, bytes] | None:
+    if path.is_symlink():
+        raise ValueError
+    try:
+        info = path.lstat()
+    except FileNotFoundError:
+        return None
+    if not S_ISREG(info.st_mode) or not 0 < info.st_size <= 1024:
+        raise ValueError
+    with path.open("rb") as f:
+        raw = f.read(1025)
+    row = json.loads(raw)
+    if len(raw) > 1024 or not isinstance(row, dict) or raw != _json_bytes(row):
+        raise ValueError
+    return row, raw
+
+
+def _read_execution_route(folder: Path, digest: str) -> ModelProfile | None:
+    """Read durable execution provenance only before a new effect.
+
+    Absence of both records is legacy. Either missing record or any changed
+    route fails closed, even after restart. The anchor is independent of the
+    route file's presence and binds its exact canonical bytes to this job.
+    A producer must publish anchor first, then route, under this job's lock.
+    """
+    try:
+        route = _read_canonical_job_record(folder / _EXECUTION_ROUTE_NAME)
+        anchor = _read_canonical_job_record(folder / _EXECUTION_ANCHOR_NAME)
+        if route is None and anchor is None:
+            return None
+        if route is None or anchor is None:
+            raise ValueError
+        row, route_bytes = route
+        witness, _ = anchor
+        if (set(row) != {"schema", "job", "provider", "model", "thinking_level"}
+                or row["schema"] != _EXECUTION_ROUTE_SCHEMA or row["job"] != digest
+                or any(type(row[key]) is not str for key in ("provider", "model", "thinking_level"))
+                or witness != {"schema": _EXECUTION_ANCHOR_SCHEMA, "job": digest,
+                               "route_sha256": hashlib.sha256(route_bytes).hexdigest()}):
+            raise ValueError
+    except (OSError, ValueError, TypeError, RecursionError):
+        raise ValueError("AUTO_LEAN120_EXECUTION_ROUTE_UNVERIFIED") from None
+    return ModelProfile(row["provider"], row["model"], row["thinking_level"])
 
 
 def _require_supported_execution_route(folder: Path, digest: str,
                                        profile: ModelProfile) -> None:
-    """Read a forward-compatible execution pin only before a new effect.
-
-    Job identity and checkpoint layout continue to bind the original profile.
-    This binary can read cached results but cannot execute an alternate route.
-    An invalid pin is never treated as equivalent to an absent legacy pin.
-    A producer must publish canonical bytes under the same job's active lock.
-    """
-    path = folder / _EXECUTION_ROUTE_NAME
-    try:
-        if path.is_symlink():
-            raise ValueError
-        try:
-            info = path.lstat()
-        except FileNotFoundError:
-            return
-        if not S_ISREG(info.st_mode) or not 0 < info.st_size <= 1024:
-            raise ValueError
-        with path.open("rb") as f:
-            raw = f.read(1025)
-        row = json.loads(raw)
-        if (len(raw) > 1024 or not isinstance(row, dict)
-                or set(row) != {"schema", "job", "provider", "model", "thinking_level"}
-                or row["schema"] != _EXECUTION_ROUTE_SCHEMA or row["job"] != digest
-                or any(type(row[key]) is not str for key in ("provider", "model", "thinking_level"))
-                or raw != _json_bytes(row)):
-            raise ValueError
-    except (OSError, ValueError, TypeError, RecursionError):
-        raise ValueError("AUTO_LEAN120_EXECUTION_ROUTE_UNVERIFIED") from None
-    configured = (profile.provider, profile.model, profile.thinking_level)
-    pinned = (row["provider"], row["model"], row["thinking_level"])
-    if pinned != configured:
+    # R0.1 can read cached results but cannot execute an alternate route.
+    pin = _read_execution_route(folder, digest)
+    if pin is not None and pin != profile:
         raise ValueError("AUTO_LEAN120_EXECUTION_ROUTE_UNSUPPORTED")
 
 

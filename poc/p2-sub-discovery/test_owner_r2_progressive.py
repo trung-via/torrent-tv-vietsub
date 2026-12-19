@@ -1221,6 +1221,10 @@ class R2RollingTests(unittest.TestCase):
         route.write_bytes(json.dumps({"schema": "TTV-P2-LEAN120-EXECUTION-ROUTE-V1",
             "job": job, "provider": "antigravity", "model": "claude-sonnet-5-5-medium",
             "thinking_level": "medium"}, sort_keys=True, separators=(",", ":")).encode())
+        (folder / "execution-route-anchor.json").write_bytes(json.dumps({
+            "schema": "TTV-P2-LEAN120-EXECUTION-ANCHOR-V1", "job": job,
+            "route_sha256": hashlib.sha256(route.read_bytes()).hexdigest(),
+        }, sort_keys=True, separators=(",", ":")).encode())
         with self.assertRaisesRegex(ValueError, "EXECUTION_ROUTE_UNSUPPORTED"):
             self.run_worker()
         before = {p.name: p.read_bytes() for p in folder.iterdir()}
