@@ -24,6 +24,74 @@ from owner_torrserver_ffp_tracks import TorrServerProbeBlocked
 
 
 class NativeProducerTests(unittest.TestCase):
+    def test_known_conflict_searches_once_more_without_caching_bad_source(self):
+        from hashlib import sha256
+        from agy_v13_native_producer import _base_job, owner_excluded_source
+        first = proof()
+        first.outcomes[2]["output"]["fieldsetText"] += "\nRuntime: 15 minutes"
+        other = proof(first.download_bytes.replace(b" --> ", b"  --> "))
+        other = replace(other,
+            outcomes=tuple(json.loads(json.dumps(item).replace("111", "333")) for item in other.outcomes),
+            artifacts=tuple({**item, "candidate_refs": ["/en/download/sub/333"]} for item in other.artifacts))
+        calls = []
+        def execute(request, run, profile, duration, fps):
+            calls.append(request.excluded_candidate_id)
+            if request.excluded_candidate_id is not None:
+                self.assertEqual(request.excluded_source_sha256, sha256(first.download_bytes).hexdigest())
+                self.assertIn("rejected for this exact film: 111", request.prompt(duration_seconds=duration, fps=fps))
+            return first if len(calls) == 1 else other
+        with TemporaryDirectory() as td:
+            root = Path(td)
+            producer = NativeBrowserProducer(profile=root, probe=lambda media: (7200, 24), execute=execute)
+            result = make_v13_acquirer(producer)(MEDIA, root)
+            self.assertEqual(calls, [None, "111"])
+            self.assertTrue(owner_excluded_source(root, MEDIA, sha256(first.download_bytes).hexdigest()))
+            self.assertFalse((_base_job(root, MEDIA) / "verified.json").exists())
+            self.assertTrue(native_cache_verified(root, MEDIA, result.sha256, result.cues))
+            self.assertEqual(make_v13_acquirer(producer)(MEDIA, root).sha256, result.sha256)
+            self.assertEqual(calls, [None, "111"])
+
+    def test_owner_rejection_is_exact_media_and_source_bound(self):
+        from agy_v13_native_producer import _base_job, _rejection_path, owner_excluded_source
+        calls = []
+        def execute(request, run, profile, duration, fps):
+            calls.append(request)
+            return proof()
+        with TemporaryDirectory() as td:
+            root = Path(td)
+            producer = NativeBrowserProducer(profile=root, probe=lambda media: (7200, 24), execute=execute)
+            asset = make_v13_acquirer(producer)(MEDIA, root)
+            base = _base_job(root, MEDIA)
+            self.assertTrue(native_cache_verified(root, MEDIA, asset.sha256, asset.cues))
+            owner_record = {"schema": "TTV-NATIVE-OWNER-REJECTION-V1", "filename": MEDIA.filename,
+                            "candidate_id": "111", "source_sha256": asset.sha256}
+            marker = _rejection_path(base)
+            _write(marker, owner_record)
+            self.assertTrue(owner_excluded_source(root, MEDIA, asset.sha256))
+            self.assertFalse(native_cache_verified(root, MEDIA, asset.sha256, asset.cues))
+            self.assertFalse(owner_excluded_source(root, replace(MEDIA, file_index=MEDIA.file_index + 1), asset.sha256))
+            self.assertTrue((base / "verified.json").is_file())
+            _write(marker, {**owner_record, "candidate_id": "222"})
+            with self.assertRaisesRegex(AgyEnglishUnavailable, "REJECTION_RECORD_INVALID"):
+                owner_excluded_source(root, MEDIA, asset.sha256)
+            self.assertEqual(len(calls), 1)
+
+    def test_excluded_candidate_never_accepted_or_retried_again(self):
+        first = proof()
+        first.outcomes[2]["output"]["fieldsetText"] += "\nRuntime: 15 minutes"
+        calls = []
+        def execute(request, run, profile, duration, fps):
+            calls.append(request.excluded_candidate_id)
+            return first
+        with TemporaryDirectory() as td:
+            root = Path(td)
+            producer = NativeBrowserProducer(profile=root, probe=lambda media: (7200, 24), execute=execute)
+            with self.assertRaisesRegex(AgyEnglishUnavailable, "SOURCE_REJECTED"):
+                producer(BrowserRequest(MEDIA), root)
+            with self.assertRaisesRegex(AgyEnglishUnavailable, "PRIOR_ATTEMPT_REVIEW_REQUIRED"):
+                producer(BrowserRequest(MEDIA), root)
+            self.assertEqual(calls, [None, "111"])
+
     def test_cli_event_observation_preserves_raw_and_partial_lines(self):
         import subprocess
         import sys
