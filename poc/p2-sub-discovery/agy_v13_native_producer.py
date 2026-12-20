@@ -215,7 +215,7 @@ def _receipt_matches(row, media, asset):
             {k: v for k, v in expected.items() if k != "verification_revision"})
 
 
-def _retained_proof(run, media, *, observation=None):
+def _retained_proof(run, media, *, observation=None, reject_bound_conflict=False):
     evidence = _json(run / "evidence.json")
     original = Media(**evidence["media"])
     # P4 may only have exact file coordinates, not the optional release hint.
@@ -228,7 +228,8 @@ def _retained_proof(run, media, *, observation=None):
         _hold("RETAINED_ARTIFACT_INVALID")
     proof = BrowserEvidence(original, evidence["duration"], evidence["fps"],
         tuple(evidence["outcomes"]), tuple(evidence["artifacts"]), artifact.read_bytes(), True)
-    return proof, verify_evidence(BrowserRequest(original), proof, observation=observation)
+    return proof, verify_evidence(BrowserRequest(original), proof, observation=observation,
+                                  reject_bound_conflict=reject_bound_conflict)
 
 
 def _retained_verified(run, media):
@@ -239,16 +240,19 @@ def _retained_verified(run, media):
 
 
 def recover_comparison_rejected(run, media):
-    """Owner maintenance: revalidate completed, retained release or encoding rejection.
+    """Owner maintenance: revalidate completed, retained source rejection.
 
     No browser/provider call; preserve terminal evidence and original ZIP.
     Caller must stop Owner and bind the exact event/media before requeue.
     """
-    if run.is_symlink() or run.parent.is_symlink() or (run.parent / "browser.pending").exists():
+    pending = run.parent / "browser.pending"
+    if run.is_symlink() or run.parent.is_symlink() or pending.exists() or pending.is_symlink():
         _hold("BROWSER_BUSY_OR_UNKNOWN")
     terminal = _json(run / "terminal.json", 4096)
+    binding_rejected = terminal.get("reason") == "AGY_EN_SELECTED_CANDIDATE_UNBOUND"
     if (terminal.get("status") != "SOURCE_REJECTED"
-            or terminal.get("reason") not in {"AGY_EN_RELEASE_COMPARISON_MISSING",
+            or terminal.get("reason") not in {"AGY_EN_SELECTED_CANDIDATE_UNBOUND",
+                                              "AGY_EN_RELEASE_COMPARISON_MISSING",
                                               "AGY_EN_MEDIA_RELEASE_MISMATCH",
                                               "AGY_EN_EXPLICIT_RUNTIME_CONFLICT",
                                               "AGY_EN_ARTIFACT_OVERRUN",
@@ -260,7 +264,8 @@ def recover_comparison_rejected(run, media):
             or not (run / "provider.started.json").is_file()):
         _hold("PRIOR_ATTEMPT_REVIEW_REQUIRED")
     observation = {}
-    proof, asset = _retained_proof(run, media, observation=observation)
+    proof, asset = _retained_proof(run, media, observation=observation,
+                                   reject_bound_conflict=binding_rejected)
     receipt = run / "verified.json"
     existing = receipt.exists()
     if existing and not _receipt_matches(_json(receipt, 4096), proof.media, asset):

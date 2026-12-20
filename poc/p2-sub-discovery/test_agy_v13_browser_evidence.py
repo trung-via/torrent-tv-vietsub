@@ -77,6 +77,22 @@ def feature_srt(last_start, count=507):
     ) + "\n").encode()
 
 
+def compact_croatian_proof(*, row_extra=None, detail_extra=None):
+    base = proof(feature_srt(8573, 1279))
+    page = URL + "/en/subtitles/111/example-hr"
+    download = URL + "/en/subtitleserve/sub/111"
+    listing = {"url": URL + "/en/search/sublanguageid-all/idmovie-555",
+               "rows": [{"href": page, "lang": "Croatian", "code": "hr",
+                         "rel": MATCH, **(row_extra or {})}]}
+    detail = {"url": page, "candidate_id": "111", "lang": "Croatian",
+              "language_code": "hr", "btnVisible": True, "downloadHref": download,
+              "fieldsetText": "Visible download", **(detail_extra or {})}
+    click = {"clicked": True, "id": "111", "pageUrl": page, "href": download,
+             "downloaderChecked": False}
+    return replace(base, outcomes=(out(1, listing), out(2, detail), out(3, click)),
+                   duration_seconds=8942.066, fps=30)
+
+
 class V13EvidenceTests(unittest.TestCase):
     def test_fresh_full_external_opening_only_rejected_but_retained_proof_unchanged(self):
         p = replace(proof(feature_srt(1790)), duration_seconds=8942.066, fps=30)
@@ -94,6 +110,30 @@ class V13EvidenceTests(unittest.TestCase):
         same_cut = replace(proof(feature_srt(8573, 1279)), duration_seconds=p.duration_seconds)
         self.assertEqual(verify_evidence(BrowserRequest(MEDIA), same_cut,
                                         reject_bound_conflict=True).cues, 1279)
+
+    def test_accept_compact_bound_croatian_row_and_titleless_detail(self):
+        p = compact_croatian_proof()
+        asset = verify_evidence(BrowserRequest(MEDIA), p, reject_bound_conflict=True)
+        self.assertEqual((asset.language, asset.cues), ("hr", 1279))
+        same = compact_croatian_proof(row_extra={"release": MATCH, "lang": "hrv"})
+        self.assertEqual(self.verify(same).cues, 1279)
+
+    def test_compact_aliases_never_mask_a_conflicting_release_or_language(self):
+        for extra in ({"release": "Different.Film.2026.BluRay-ALT"},
+                      {"language_code": "en"}, {"code": "en"}):
+            p = compact_croatian_proof(row_extra=extra)
+            with self.subTest(extra=extra), self.assertRaisesRegex(
+                    AgyEnglishUnavailable, "SELECTED_CANDIDATE_UNBOUND"):
+                self.verify(p)
+        p = compact_croatian_proof(detail_extra={"language_code": "en"})
+        with self.assertRaisesRegex(AgyEnglishUnavailable, "SELECTED_CANDIDATE_UNBOUND"):
+            self.verify(p)
+
+    def test_compact_row_still_requires_download_for_exact_clicked_candidate(self):
+        p = compact_croatian_proof()
+        other = dict(p.artifacts[0], candidate_refs=["/en/download/sub/222"])
+        with self.assertRaisesRegex(AgyEnglishUnavailable, "DOWNLOAD_UNVERIFIED"):
+            self.verify(replace(p, artifacts=(other,)))
 
     def verify(self, evidence):
         return verify_evidence(BrowserRequest(MEDIA), evidence)

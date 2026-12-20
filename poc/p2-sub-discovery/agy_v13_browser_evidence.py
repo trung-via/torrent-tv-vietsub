@@ -65,13 +65,13 @@ def filter_gate(outputs,artifacts):
                  "thai":"th","arabic":"ar","portuguese":"pt","italian":"it",
                  "vietnamese":"vi","dutch":"nl","polish":"pl","turkish":"tr",
                  "indonesian":"id","filipino":"fil","hindi":"hi",
-                 "ukrainian":"uk","czech":"cs","swedish":"sv",
+                 "ukrainian":"uk","czech":"cs","swedish":"sv","croatian":"hr",
                  "simplified chinese":"zh-Hans","traditional chinese":"zh-Hant"}
         aliases = {"eng":"en","fra":"fr","fre":"fr","deu":"de","ger":"de",
                    "spa":"es","rus":"ru","jpn":"ja","kor":"ko","zho":"zh",
                    "chi":"zh","tha":"th","ara":"ar","por":"pt","ita":"it",
                    "vie":"vi","vn":"vi","nld":"nl","dut":"nl","pol":"pl",
-                   "tur":"tr","ind":"id","hin":"hi","ukr":"uk","ces":"cs",
+                   "tur":"tr","ind":"id","hin":"hi","ukr":"uk","ces":"cs","hrv":"hr",
                    "cze":"cs","swe":"sv","zh-hans":"zh-Hans","zh-hant":"zh-Hant",
                    "zh-cn":"zh-Hans","zh-sg":"zh-Hans","zhs":"zh-Hans","chs":"zh-Hans",
                    "zh-tw":"zh-Hant","zh-hk":"zh-Hant","zht":"zh-Hant","cht":"zh-Hant",
@@ -86,9 +86,12 @@ def filter_gate(outputs,artifacts):
         # or locale are consistent. Conflicting distinct specifics stay held.
         return {tag for tag in langs if not any(other.startswith(tag+"-") for other in langs)}
 
-    def observed_languages(d, href):
+    def observed_languages(d, href, *, listing=False):
         # Only candidate-bound observations, never AGY's terminal summary.
-        langs = {language_tag(d.get(k)) for k in ("lang","language","language_code","languageCode")} - {None}
+        fields = ("lang", "language", "language_code", "languageCode")
+        if listing:
+            fields += ("code",)
+        langs = {language_tag(d.get(k)) for k in fields} - {None}
         u = url(href)
         if u and re.search(r"/subtitles/\d+/", u.path):
             tail = re.search(r"-(?:([a-z]{2,3})(?:-(hans|hant|cn|tw|hk|sg|br))?)/?$", u.path, re.I)
@@ -168,14 +171,19 @@ def filter_gate(outputs,artifacts):
                     if not isinstance(row,dict):continue
                     rid=sid(row.get("href"))
                     if not rid:continue
-                    langs=observed_languages(row,row.get("href"))
+                    langs=observed_languages(row,row.get("href"),listing=True)
                     if filtered and langs:
                         langs.add("en")
                     if langs:
                         row_languages.setdefault(rid,[]).append((event,langs))
-                    release=row.get("release")
-                    if (langs or filtered) and isinstance(release,str) and release.strip().casefold() not in ("","unknown","null"):
-                        selected_rows.setdefault(rid,[]).append((event," ".join(release.casefold().split()),bool(langs)))
+                    # Both observed listing formats carry the same release metadata.
+                    # Keep both values so contradictions still fail the binding.
+                    if langs or filtered:
+                        for field in ("release", "rel"):
+                            release = row.get(field)
+                            if isinstance(release, str) and release.strip().casefold() not in ("", "unknown", "null"):
+                                selected_rows.setdefault(rid, []).append(
+                                    (event, " ".join(release.casefold().split()), bool(langs)))
             if not filtered:continue
             if type(nxt) is not bool or not isinstance(rows,list) or not rows:continue
             found={sid(x.get("href")) for x in rows if isinstance(x,dict) and lang_en(x.get("lang"))}-{""}

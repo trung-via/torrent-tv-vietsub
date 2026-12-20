@@ -19,7 +19,7 @@ from agy_v13_native_producer import (
     probe_selected, _ensure_browser_listener, NativeNoCall, NativeTerminalNoSource, _terminal_no_source,
     _download_observation, _finish_no_source, _job, _write,
 )
-from test_agy_v13_browser_evidence import MEDIA, feature_srt, proof
+from test_agy_v13_browser_evidence import MEDIA, compact_croatian_proof, feature_srt, proof
 from owner_torrserver_ffp_tracks import TorrServerProbeBlocked
 
 
@@ -351,6 +351,38 @@ class NativeProducerTests(unittest.TestCase):
                 producer(BrowserRequest(MEDIA), root)
             self.assertEqual(producer(BrowserRequest(replace(MEDIA, file_index=3)), root).media.file_index, 3)
             self.assertEqual(calls, [2, 3])
+
+    def test_recover_retained_croatian_binding_rejection_without_redownload(self):
+        from dataclasses import asdict
+        from agy_v13_native_producer import recover_comparison_rejected
+        p = compact_croatian_proof()
+        with TemporaryDirectory() as temp:
+            root = Path(temp)
+            run = _job(root, MEDIA)
+            run.mkdir(parents=True)
+            (run / "download.bin").write_bytes(p.download_bytes)
+            evidence = {"media": asdict(MEDIA), "duration": p.duration_seconds,
+                        "fps": p.fps, "outcomes": p.outcomes, "artifacts": p.artifacts}
+            _write(run / "provider.started.json", {"started": 1})
+            _write(run / "terminal.json", {"status": "SOURCE_REJECTED",
+                                          "reason": "AGY_EN_SELECTED_CANDIDATE_UNBOUND"})
+            terminal = (run / "terminal.json").read_bytes()
+            wrong = [dict(p.artifacts[0], candidate_refs=["/en/download/sub/222"])]
+            _write(run / "evidence.json", dict(evidence, artifacts=wrong))
+            with self.assertRaisesRegex(AgyEnglishUnavailable, "DOWNLOAD_UNVERIFIED"):
+                recover_comparison_rejected(run, MEDIA)
+            self.assertFalse((run / "verified.json").exists())
+            _write(run / "evidence.json", evidence)
+            asset = recover_comparison_rejected(run, MEDIA)
+            self.assertEqual((asset.language, asset.cues), ("hr", 1279))
+            self.assertEqual((run / "download.bin").read_bytes(), p.download_bytes)
+            self.assertEqual((run / "terminal.json").read_bytes(), terminal)
+            execute = mock.Mock(side_effect=AssertionError("no second provider"))
+            producer = NativeBrowserProducer(profile=root, probe=execute, execute=execute)
+            self.assertEqual(make_v13_acquirer(producer)(MEDIA, root), asset)
+            self.assertTrue(native_cache_verified(root, MEDIA, asset.sha256, asset.cues,
+                                                  language="hr"))
+            execute.assert_not_called()
 
     def test_recover_retained_encoding_rejection_without_provider(self):
         from dataclasses import asdict
