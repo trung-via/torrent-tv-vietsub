@@ -51,6 +51,36 @@ class NativeProducerTests(unittest.TestCase):
             self.assertEqual(make_v13_acquirer(producer)(MEDIA, root).sha256, result.sha256)
             self.assertEqual(calls, [None, "111"])
 
+    def test_mismatched_release_with_large_overrun_searches_once_more(self):
+        from hashlib import sha256
+        from agy_v13_native_producer import _base_job, owner_excluded_source
+        first = replace(proof(feature_srt(7302, 674)), duration_seconds=7200)
+        listing = first.outcomes[0]["output"]
+        rows = [dict(listing["rows"][0], release="Different Film (2017) subtitles"),
+                listing["rows"][1]]
+        first = replace(first, outcomes=({**first.outcomes[0],
+            "output": dict(listing, rows=rows)}, *first.outcomes[1:]))
+        second = proof(feature_srt(7010, 674))
+        second = replace(second,
+            outcomes=tuple(json.loads(json.dumps(item).replace("111", "333")) for item in second.outcomes),
+            artifacts=tuple({**item, "candidate_refs": ["/en/download/sub/333"]} for item in second.artifacts))
+        calls = []
+        def execute(request, *_args):
+            calls.append((request.excluded_candidate_id, request.excluded_source_sha256))
+            return first if len(calls) == 1 else second
+        with TemporaryDirectory() as td:
+            root = Path(td)
+            producer = NativeBrowserProducer(profile=root, probe=lambda media: (7200, 24), execute=execute)
+            acquire = make_v13_acquirer(producer)
+            result = acquire(MEDIA, root)
+            rejected_sha = sha256(first.download_bytes).hexdigest()
+            self.assertEqual(calls, [(None, None), ("111", rejected_sha)])
+            self.assertTrue(owner_excluded_source(root, MEDIA, rejected_sha))
+            self.assertFalse((_base_job(root, MEDIA) / "verified.json").exists())
+            self.assertEqual(result.contents, second.download_bytes)
+            self.assertEqual(acquire(MEDIA, root).contents, result.contents)
+            self.assertEqual(len(calls), 2)
+
     def test_opening_only_full_external_selects_once_more_without_caching_partial(self):
         from hashlib import sha256
         from agy_v13_native_producer import _base_job, owner_excluded_source
