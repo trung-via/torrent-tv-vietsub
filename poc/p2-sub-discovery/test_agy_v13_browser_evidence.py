@@ -15,6 +15,7 @@ import zipfile
 from agy_opensubtitles_acquisition import AgyEnglishUnavailable
 from agy_v13_browser_evidence import (
     BrowserEvidence, BrowserRequest, make_v13_acquirer, verify_evidence, timeline_observation,
+    ConfirmedCandidateMismatch,
     RECIPE, RECIPE_V13_1, RECIPE_V13_4, RECIPE_VERSION, VERIFICATION_REVISION,
 )
 from automatic_lean120_worker import AutomaticLean120Worker
@@ -63,7 +64,37 @@ def proof(blob=None):
                           out(3, detail(111)), out(4, click)), (artifact,), blob, True)
 
 
+def feature_srt(last_start, count=507):
+    """Synthetic full-feature timeline, no subtitle text from live media."""
+    def clock(seconds):
+        h, remaining = divmod(seconds, 3600)
+        m, sec = divmod(remaining, 60)
+        return f"{h:02d}:{m:02d}:{sec:02d},000"
+    times = [last_start * i // (count - 1) for i in range(count)]
+    return ("\n\n".join(
+        f"{i}\n{clock(t)} --> {clock(t+1)}\nSynthetic dialogue {i}"
+        for i, t in enumerate(times, 1)
+    ) + "\n").encode()
+
+
 class V13EvidenceTests(unittest.TestCase):
+    def test_fresh_full_external_opening_only_rejected_but_retained_proof_unchanged(self):
+        p = replace(proof(feature_srt(1790)), duration_seconds=8942.066, fps=30)
+        observation = {}
+        with self.assertRaises(ConfirmedCandidateMismatch) as rejected:
+            verify_evidence(BrowserRequest(MEDIA), p, observation=observation,
+                            reject_bound_conflict=True)
+        self.assertEqual(rejected.exception.candidate_id, "111")
+        self.assertEqual(rejected.exception.source_sha256, hashlib.sha256(p.download_bytes).hexdigest())
+        self.assertIn("AGY_EN_FULL_EXTERNAL_OPENING_ONLY", observation["quality_warnings"])
+        self.assertEqual(self.verify(p).contents, p.download_bytes)
+        unknown = replace(p, duration_seconds=None, fps=None)
+        self.assertEqual(verify_evidence(BrowserRequest(MEDIA), unknown,
+                                        reject_bound_conflict=True).contents, p.download_bytes)
+        same_cut = replace(proof(feature_srt(8573, 1279)), duration_seconds=p.duration_seconds)
+        self.assertEqual(verify_evidence(BrowserRequest(MEDIA), same_cut,
+                                        reject_bound_conflict=True).cues, 1279)
+
     def verify(self, evidence):
         return verify_evidence(BrowserRequest(MEDIA), evidence)
 

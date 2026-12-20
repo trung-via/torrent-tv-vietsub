@@ -23,7 +23,8 @@ from matcher import Media, preferred_media_release, parse_release
 from opensubtitles import Asset, MAX_SUBTITLE_BYTES, SubtitleApiError, validate_timed_text
 
 RECIPE_VERSION = "V13.6-MULTI-COVERAGE-1"
-# Bump whenever local acquisition acceptance semantics change.
+# Retained byte-verification revision. Fresh-acquisition selection rules
+# are deliberately not applied to already accepted receipts.
 LEGACY_VERIFICATION_REVISION = "V13.5-FLAT-ADVISORY-2"
 VERIFICATION_REVISION = "V13.6-MULTI-2"
 MODEL = "gemini-4-neon-low"
@@ -502,6 +503,21 @@ def timeline_observation(contents, duration):
             "dialogue_completeness":"UNVERIFIED","sync":"UNVERIFIED"}
 
 
+def _obvious_opening_only_external(measured, duration):
+    """A substantial opening extract cannot represent a long full-film request.
+
+    Intentionally leave borderline/sparse timelines to normal review. Only use
+    for a freshly bound full external download with measured video duration.
+    """
+    last_ms = measured["last_cue_ms"]
+    duration_ms = duration * 1000
+    return (duration_ms >= 90 * 60 * 1000
+            and measured["first_cue_ms"] <= 5 * 60 * 1000
+            and measured["cues"] >= 100
+            and 10 * 60 * 1000 <= last_ms <= duration_ms * 0.30
+            and duration_ms - last_ms >= 60 * 60 * 1000)
+
+
 def verify_evidence(request: BrowserRequest, proof: BrowserEvidence, *, observation=None, reject_bound_conflict=False) -> Asset:
     if not isinstance(proof, BrowserEvidence) or proof.media != request.media:
         raise AgyEnglishUnavailable("AGY_EN_MEDIA_BINDING_MISMATCH")
@@ -553,6 +569,8 @@ def verify_evidence(request: BrowserRequest, proof: BrowserEvidence, *, observat
             warnings.append(advisory)
     if measured_probe and measured["last_cue_ms"] > (proof.duration_seconds + 2) * 1000:
         warnings.append("AGY_EN_ARTIFACT_OVERRUN")
+    if measured_probe and _obvious_opening_only_external(measured, proof.duration_seconds):
+        warnings.append("AGY_EN_FULL_EXTERNAL_OPENING_ONLY")
     measured["quality_warnings"] = warnings
     measured["source_encoding"] = encoding
     measured["encoding_normalized"] = contents != raw_srt
@@ -568,7 +586,8 @@ def verify_evidence(request: BrowserRequest, proof: BrowserEvidence, *, observat
         explicit_wrong_year = (selected.year is not None and target.year is not None
             and selected.year != target.year
             and selected.title.removeprefix("the ") == target.title.removeprefix("the "))
-        if explicit_wrong_year or "AGY_EN_EXPLICIT_RUNTIME_CONFLICT" in warnings:
+        if (explicit_wrong_year or "AGY_EN_EXPLICIT_RUNTIME_CONFLICT" in warnings
+                or "AGY_EN_FULL_EXTERNAL_OPENING_ONLY" in warnings):
             raise ConfirmedCandidateMismatch(gate["chosen_candidate"],
                                              measured["normalized_srt_sha256"])
     # Preserve all cues and timings. A valid bound SRT is not sync proof.
