@@ -94,6 +94,33 @@ def compact_croatian_proof(*, row_extra=None, detail_extra=None):
 
 
 class V13EvidenceTests(unittest.TestCase):
+    def test_fresh_title_mismatch_and_large_video_overrun_reject_exact_candidate(self):
+        # A mismatched release and a measured >1 minute overrun are independent
+        # evidence. Neither a title warning nor a slightly long end cue is enough.
+        def make(last_start, title):
+            p = proof(feature_srt(last_start, 674))
+            listing = p.outcomes[0]["output"]
+            rows = [dict(listing["rows"][0], release=title), listing["rows"][1]]
+            shown = out(1, dict(listing, rows=rows))
+            return replace(p, outcomes=(shown, *p.outcomes[1:]))
+        bad = make(7302, "Different Film (2017) English subtitles")
+        observation = {}
+        with self.assertRaises(ConfirmedCandidateMismatch) as rejected:
+            verify_evidence(BrowserRequest(MEDIA), bad, observation=observation,
+                            reject_bound_conflict=True)
+        self.assertEqual(rejected.exception.candidate_id, "111")
+        self.assertEqual(rejected.exception.source_sha256, hashlib.sha256(bad.download_bytes).hexdigest())
+        self.assertIn("AGY_EN_MEDIA_RELEASE_MISMATCH", observation["quality_warnings"])
+        self.assertIn("AGY_EN_ARTIFACT_OVERRUN", observation["quality_warnings"])
+        self.assertEqual(verify_evidence(BrowserRequest(MEDIA), bad).contents, bad.download_bytes)
+        for candidate in (make(7258, "Different Film (2017) English subtitles"),
+                          make(7302, "Example Film (2017) English subtitles"),
+                          replace(bad, duration_seconds=None, fps=None)):
+            with self.subTest(candidate=candidate.outcomes[0]["output"]["rows"][0]["release"],
+                              duration=candidate.duration_seconds):
+                self.assertEqual(verify_evidence(BrowserRequest(MEDIA), candidate,
+                                 reject_bound_conflict=True).contents, candidate.download_bytes)
+
     def test_fresh_full_external_opening_only_rejected_but_retained_proof_unchanged(self):
         p = replace(proof(feature_srt(1790)), duration_seconds=8942.066, fps=30)
         observation = {}

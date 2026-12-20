@@ -594,8 +594,15 @@ def verify_evidence(request: BrowserRequest, proof: BrowserEvidence, *, observat
         explicit_wrong_year = (selected.year is not None and target.year is not None
             and selected.year != target.year
             and selected.title.removeprefix("the ") == target.title.removeprefix("the "))
+        # A loose release/title warning alone is not decisive. A separately
+        # measured material overrun corroborates that this SRT cannot fit.
+        release_mismatch_with_overrun = (
+            measured_probe and "AGY_EN_MEDIA_RELEASE_MISMATCH" in warnings
+            and measured["last_cue_ms"] - proof.duration_seconds * 1000 >= 60_000
+        )
         if (explicit_wrong_year or "AGY_EN_EXPLICIT_RUNTIME_CONFLICT" in warnings
-                or "AGY_EN_FULL_EXTERNAL_OPENING_ONLY" in warnings):
+                or "AGY_EN_FULL_EXTERNAL_OPENING_ONLY" in warnings
+                or release_mismatch_with_overrun):
             raise ConfirmedCandidateMismatch(gate["chosen_candidate"],
                                              measured["normalized_srt_sha256"])
     # Preserve all cues and timings. A valid bound SRT is not sync proof.
