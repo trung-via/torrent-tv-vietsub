@@ -241,7 +241,7 @@ class DualSubtitleCatalog:
             raise SubtitleApiError("DUAL_EMBEDDED_READER_INVALID")
         saved = reader.extract_warm(media, selected=selected, private_root=self.root,
                                     direct_ranges=(manual_embedded or flow3),
-                                    multilingual=True, **({"allow_pgs": True} if manual_embedded else {}),
+                                    multilingual=True, **({"allow_pgs": True, "manual_text_index": True} if manual_embedded else {}),
                                     **({"capture_limit": capture_limit} if capture_limit is not None else {}),
                                     **({"playback_position": playback_position} if playback_position is not None else {}),
                                     **({"stop_capture": stop_capture} if stop_capture is not None else {}))

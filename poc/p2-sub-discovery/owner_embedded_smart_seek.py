@@ -23,6 +23,11 @@ SECOND_BUFFER_CUES = 30
 THIRD_BUFFER_CUES = 70
 MAX_PAYLOAD = 16 * 1024 * 1024
 MAX_INDEX = 2 * 1024 * 1024
+# The selected-file manual text path can encounter much larger indexed movies.
+# Keep general metadata/API limits unchanged and leave room in MAX_PAYLOAD for
+# the first real subtitle clusters under the same time/request budget.
+_MANUAL_TEXT_TRACKS_LIMIT = 1 * 1024 * 1024
+_MANUAL_TEXT_CUES_LIMIT = 8 * 1024 * 1024
 MAX_POINTS = 20000
 # MatriX.152 Stream wraps the selected file reader in a 1 MiB bufio.Reader.
 # Account for internal read-ahead, including a possible file-boundary crossing.
@@ -487,7 +492,7 @@ def _select_track(raw, *, multilingual=False):
     return fallback[0][1], fallback[0][2]
 
 
-def read_index(reader, *, multilingual=False, track_selector=None):
+def read_index(reader, *, multilingual=False, track_selector=None, manual_text_index=False):
     eid, q, n = reader.header(0)
     if eid != 0x1A45DFA3:
         raise SmartSeekUnavailable("SMART_SEEK_NOT_MATROSKA")
@@ -499,6 +504,15 @@ def read_index(reader, *, multilingual=False, track_selector=None):
     seeks = {}
     bodies = {}
     wanted = (0x1549A966, 0x1654AE6B, 0x1C53BB6B)
+
+    def index_payload(ident, at, size):
+        cap = MAX_INDEX if ident == wanted[2] else 262144
+        if manual_text_index and multilingual and getattr(reader, "direct_ranges", False):
+            if ident == wanted[1]:
+                cap = _MANUAL_TEXT_TRACKS_LIMIT
+            elif ident == wanted[2]:
+                cap = _MANUAL_TEXT_CUES_LIMIT
+        return reader.payload(at, size, cap)
     # Only metadata element headers before first Cluster, no linear scan of AV.
     for _ in range(128):
         if pos >= end:
@@ -519,7 +533,7 @@ def read_index(reader, *, multilingual=False, track_selector=None):
                         raise SmartSeekUnavailable("SMART_SEEK_SEEKHEAD_INVALID")
                     seeks[ident] = at
         elif eid in wanted:
-            bodies[eid] = reader.payload(q, n, MAX_INDEX if eid == wanted[2] else 262144)
+            bodies[eid] = index_payload(eid, q, n)
         if all(x in bodies or x in seeks for x in wanted):
             break
         pos = nxt
@@ -532,7 +546,7 @@ def read_index(reader, *, multilingual=False, track_selector=None):
         if got != ident:
             raise SmartSeekUnavailable("SMART_SEEK_SEEKHEAD_MISMATCH")
         _end(q, n, end)
-        bodies[ident] = reader.payload(q, n, MAX_INDEX if ident == wanted[2] else 262144)
+        bodies[ident] = index_payload(ident, q, n)
     scale = number(fields(bodies[wanted[0]]).get(0x2AD7B1, b"\x0f\x42\x40"))
     if not 0 < scale <= 1000000000:
         raise SmartSeekUnavailable("SMART_SEEK_TIMESTAMP_SCALE_INVALID")
@@ -791,11 +805,12 @@ def save_capture(root, saved):
 
 
 def capture(reader, *, prior=None, max_new=120, multilingual=False,
-            buffered_continuation=False, playback_position=None, stop_capture=None):
+            buffered_continuation=False, playback_position=None, stop_capture=None, manual_text_index=False):
     if type(max_new) is not int or not 1 <= max_new <= 120:
         raise SmartSeekUnavailable("SMART_SEEK_CAPTURE_LIMIT")
     if prior is None:
-        index = read_index(reader, multilingual=multilingual)
+        index = read_index(reader, multilingual=multilingual, **(
+            {"manual_text_index": True} if manual_text_index else {}))
         if index.source_language != "en":
             index = replace(index, source_fingerprint=_manual_fallback_fingerprint(
                 index.source_fingerprint))
@@ -1523,7 +1538,7 @@ def translate_segments(root, saved, worker, *, on_aggregate=None, fast_start=Fal
 
 def selected_capture(config, media, selected, *, private_root=None, prior=None,
                      direct_ranges=False, multilingual=False, allow_pgs=False,
-                     capture_limit=None, playback_position=None, stop_capture=None):
+                     capture_limit=None, playback_position=None, stop_capture=None, manual_text_index=False):
     """Entry seam for Owner: caller already authenticated the selected film.
     No global state, no title enumeration, no /ffp or FFmpeg.
     """
@@ -1611,7 +1626,8 @@ def selected_capture(config, media, selected, *, private_root=None, prior=None,
                 saved = capture(rd, prior=prior, max_new=limit, multilingual=multilingual,
                                 buffered_continuation=(capture_limit is not None and not startup),
                                 playback_position=playback_position if not startup else None,
-                                stop_capture=stop_capture)
+                                stop_capture=stop_capture,
+                                **({"manual_text_index": True} if manual_text_index else {}))
             except SmartSeekUnavailable as exc:
                 if (not allow_pgs or not direct_ranges or not multilingual or prior is not None
                         or private_root is None or exc.code != "SMART_SEEK_EN_TEXT_TRACK_NOT_FOUND"):
