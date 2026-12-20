@@ -19,7 +19,7 @@ from agy_v13_native_producer import (
     probe_selected, _ensure_browser_listener, NativeNoCall, NativeTerminalNoSource, _terminal_no_source,
     _download_observation, _finish_no_source, _job, _write,
 )
-from test_agy_v13_browser_evidence import MEDIA, proof
+from test_agy_v13_browser_evidence import MEDIA, feature_srt, proof
 from owner_torrserver_ffp_tracks import TorrServerProbeBlocked
 
 
@@ -50,6 +50,30 @@ class NativeProducerTests(unittest.TestCase):
             self.assertTrue(native_cache_verified(root, MEDIA, result.sha256, result.cues))
             self.assertEqual(make_v13_acquirer(producer)(MEDIA, root).sha256, result.sha256)
             self.assertEqual(calls, [None, "111"])
+
+    def test_opening_only_full_external_selects_once_more_without_caching_partial(self):
+        from hashlib import sha256
+        from agy_v13_native_producer import _base_job, owner_excluded_source
+        first = replace(proof(feature_srt(1790)), duration_seconds=8942.066, fps=30)
+        second = replace(proof(feature_srt(8573, 1279)), duration_seconds=8942.066, fps=30)
+        second = replace(second,
+            outcomes=tuple(json.loads(json.dumps(item).replace("111", "333")) for item in second.outcomes),
+            artifacts=tuple({**item, "candidate_refs": ["/en/download/sub/333"]} for item in second.artifacts))
+        calls = []
+        def execute(request, *_args):
+            calls.append((request.excluded_candidate_id, request.excluded_source_sha256))
+            return first if len(calls) == 1 else second
+        with TemporaryDirectory() as td:
+            root = Path(td)
+            producer = NativeBrowserProducer(profile=root, probe=lambda media: (8942.066, 30), execute=execute)
+            result = make_v13_acquirer(producer)(MEDIA, root)
+            self.assertEqual(calls, [(None, None), ("111", sha256(first.download_bytes).hexdigest())])
+            self.assertTrue(owner_excluded_source(root, MEDIA, sha256(first.download_bytes).hexdigest()))
+            self.assertFalse((_base_job(root, MEDIA) / "verified.json").exists())
+            self.assertEqual(result.cues, 1279)
+            self.assertTrue(native_cache_verified(root, MEDIA, result.sha256, result.cues))
+            self.assertEqual(make_v13_acquirer(producer)(MEDIA, root).sha256, result.sha256)
+            self.assertEqual(len(calls), 2)
 
     def test_owner_rejection_is_exact_media_and_source_bound(self):
         from agy_v13_native_producer import _base_job, _rejection_path, owner_excluded_source
