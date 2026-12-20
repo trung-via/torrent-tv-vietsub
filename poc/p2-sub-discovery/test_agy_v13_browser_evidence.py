@@ -77,7 +77,7 @@ class V13EvidenceTests(unittest.TestCase):
         self.assertNotIn("a" * 40, prompt)
 
     def test_compact_recipe_keeps_verifier_contract_and_rollback(self):
-        self.assertEqual(RECIPE_VERSION, "V13.6-MULTI")
+        self.assertEqual(RECIPE_VERSION, "V13.6-MULTI-COVERAGE-1")
         self.assertEqual(VERIFICATION_REVISION, "V13.6-MULTI-2")
         self.assertLess(len(RECIPE), len(RECIPE_V13_1) * 0.75)
         self.assertLess(len(RECIPE), len(RECIPE_V13_4))
@@ -87,6 +87,14 @@ class V13EvidenceTests(unittest.TestCase):
         self.assertIn('Never build a search URL', RECIPE)
         self.assertIn('If navigation returns an error, inspect the current tab once', RECIPE)
         self.assertIn('non-HI/SDH', RECIPE)
+        for guidance in ("A matching filename alone is weak",
+                         "compare one other plausible candidate",
+                         "one more relevant visible results page",
+                         "full-film match over an exact filename",
+                         "return UNKNOWN, not NO_PLAUSIBLE_CANDIDATE",
+                         "top-level lang or language_code"):
+            self.assertIn(guidance, RECIPE)
+
         for guidance in ("explicitly pass the observed numeric pageId", "even after select_page",
                          "not limits or a mandatory tool sequence", "select_page only if needed",
                          "Coalesce independent reads", "do not reread confirmed data"):
