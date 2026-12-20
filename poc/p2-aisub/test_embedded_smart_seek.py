@@ -23,11 +23,11 @@ def integer(tag, n, width=4):
     return elem(tag, n.to_bytes(width, "big"))
 
 
-def fixture(count=3, language=b"eng"):
+def fixture(count=3, language=b"eng", *, tracks_padding=0, cues_padding=0):
     info = elem(0x1549A966, integer(0x2AD7B1, 1000000))
     track = elem(0xAE, integer(0xD7, 7) + integer(0x83, 17)
                  + elem(0x86, b"S_TEXT/UTF8") + elem(0x22B59C, language))
-    tracks = elem(0x1654AE6B, track)
+    tracks = elem(0x1654AE6B, track + (elem(0xEC, b"\0" * tracks_padding) if tracks_padding else b""))
     def seek(at):
         return elem(0x114D9B74, elem(0x4DBB, elem(0x53AB, bytes.fromhex("1c53bb6b"))
                                       + integer(0x53AC, at)))
@@ -48,11 +48,60 @@ def fixture(count=3, language=b"eng"):
     index = elem(0x1C53BB6B, b"".join(
         elem(0xBB, integer(0xB3, ct) + elem(0xB7, integer(0xF7, 7)
                                           + integer(0xF1, co) + integer(0xF0, rel)))
-        for (ct, rel), co in zip(times, offsets)))
+        for (ct, rel), co in zip(times, offsets)) + (elem(0xEC, b"\0" * cues_padding) if cues_padding else b""))
     return elem(0x1A45DFA3, b"") + elem(0x18538067, seek(at) + info + tracks + b"".join(clusters) + index)
 
 
 class EmbeddedSmartSeekTests(unittest.TestCase):
+
+    def test_explicit_embedded_accepts_large_index_on_exact_selected_main_file(self):
+        import hashlib
+        from owner_embedded_smart_seek import read_index
+        raw = fixture(tracks_padding=300_000, cues_padding=2 * 1024 * 1024)
+        files = [{"id": i, "path": f"extras/{i}.mkv", "length": 100} for i in range(1, 12)]
+        files.append({"id": 12, "path": "movie/Main.mkv", "length": len(raw)})
+        doc = {"hash": H, "file_stats": files, "torrent_size": len(raw) + 1100}
+        self.assertEqual(selected_file_layout(doc, H, 12, "movie/Main.mkv", len(raw)), len(raw) + 1100)
+        with self.assertRaisesRegex(SmartSeekUnavailable, "MEDIA_CHANGED"):
+            selected_file_layout(doc, H, 11, "movie/Main.mkv", len(raw))
+
+        def reader(direct):
+            fetches = []
+            def read(lo, hi):
+                fetches.append((lo, hi))
+                return raw[lo:hi+1]
+            size = 65536
+            count = (doc["torrent_size"] + size - 1) // size
+            r = WarmRangeReader(size=len(raw), torrent_hash=H, torrent_size=doc["torrent_size"],
+                source_fingerprint=hashlib.sha256(b"exact-main-file").hexdigest(),
+                direct_ranges=direct, cache_fetch=lambda: {
+                    "Hash": H, "PiecesLength": size, "PiecesCount": count,
+                    "Pieces": {str(i): True for i in range(count)}}, range_fetch=read)
+            return r, fetches
+        r, fetches = reader(True)
+        index = read_index(r, multilingual=True, manual_text_index=True)
+        self.assertEqual(index.track, 7)
+        self.assertEqual([p[0] for p in index.points], [0, 2000, 4000])
+        self.assertTrue(all(0 <= lo <= hi < len(raw) for lo, hi in fetches))
+        for direct in (False, True):
+            r, _ = reader(direct)
+            with self.assertRaises(SmartSeekUnavailable):
+                read_index(r, multilingual=True)
+
+    def test_explicit_embedded_large_index_still_has_a_ceiling(self):
+        from owner_embedded_smart_seek import read_index
+        raw = fixture(tracks_padding=1024 * 1024)
+        def read(lo, hi):
+            return raw[lo:hi + 1]
+        size = 65536
+        count = (len(raw) + size - 1) // size
+        r = WarmRangeReader(size=len(raw), torrent_hash=H, source_fingerprint="a" * 64,
+            direct_ranges=True, cache_fetch=lambda: {"Hash": H, "PiecesLength": size,
+            "PiecesCount": count, "Pieces": {}}, range_fetch=read)
+        with self.assertRaisesRegex(SmartSeekUnavailable, "PAYLOAD_UNSUPPORTED"):
+            read_index(r, multilingual=True, manual_text_index=True)
+        self.assertLess(r.bytes, 1024 * 1024)
+
     def test_ah02_ah03_signed_playback_v3_and_v2_compatibility(self):
         import json
         from types import SimpleNamespace
@@ -1199,7 +1248,8 @@ class EmbeddedSmartSeekTests(unittest.TestCase):
                 self.assertEqual(catalog.capture_embedded(media, fp, selected, reader,
                     manual_embedded=True), saved)
                 step.assert_called_with(media, selected=selected, private_root=root,
-                                        direct_ranges=True, multilingual=True, allow_pgs=True)
+                                        direct_ranges=True, multilingual=True, allow_pgs=True,
+                                        manual_text_index=True)
                 proof.assert_not_called()
                 with self.assertRaisesRegex(SubtitleApiError, "SELECTION_INVALID"):
                     catalog.read_embedded(media, fp, TorrServerSelectedFile(2, "Synthetic.mkv", 1000),
