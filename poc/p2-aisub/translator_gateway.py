@@ -8,6 +8,7 @@ from __future__ import annotations
 
 from contextlib import contextmanager
 from dataclasses import dataclass
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -178,10 +179,22 @@ def _prompt(window: TranslationWindow, glossary: Mapping[str, str], *,
     )
 
 
+class AgyReturnedInvalidStructure(ValueError):
+    """Nominal SUCCESS returned without an object payload; no no-effect claim."""
+
+    def __init__(self, kind: str, *, prompt_sha256: str | None = None,
+                 stdout_sha256: str | None = None):
+        super().__init__("AGY_STRUCTURED_OUTPUT_REQUIRED")
+        self.kind = kind
+        self.prompt_sha256 = prompt_sha256
+        self.stdout_sha256 = stdout_sha256
+
+
 def _parse_response(raw: str, window: TranslationWindow) -> dict[int, str]:
     if len(raw.encode("utf-8")) > _MAX_STDOUT:
         raise ValueError("AGY_RESPONSE_TOO_LARGE")
     result = None
+    seen_result = False
     for line in raw.splitlines():
         try:
             event = json.loads(line)
@@ -194,14 +207,16 @@ def _parse_response(raw: str, window: TranslationWindow) -> dict[int, str]:
             if isinstance(step, dict) and step.get("step_type") == "tool":
                 raise ValueError("AGY_UNEXPECTED_TOOL_USAGE")
         if event.get("event") == "result":
-            if result is not None:
+            if seen_result:
                 raise ValueError("AGY_MULTIPLE_RESULTS")
+            seen_result = True
             result = event.get("result")
     if not isinstance(result, dict) or result.get("status") != "SUCCESS":
         raise ValueError("AGY_NO_SUCCESSFUL_RESULT")
     payload = result.get("structured_output")
     if not isinstance(payload, dict):
-        raise ValueError("AGY_STRUCTURED_OUTPUT_REQUIRED")
+        raise AgyReturnedInvalidStructure(
+            "missing" if "structured_output" not in result else "null" if payload is None else "non-object")
     if set(payload) != {"translations"} or not isinstance(payload["translations"], list):
         raise ValueError("AGY_TRANSLATION_ENVELOPE_INVALID")
     rows = payload["translations"]
@@ -343,7 +358,12 @@ def antigravity_translate(window: TranslationWindow, *, model: str,
             raise ValueError("AGY_PROCESS_START_FAILED") from None
     if process.returncode != 0:
         raise ValueError("AGY_PROCESS_FAILED_RESULT_UNKNOWN")
-    return _parse_response(process.stdout, window)
+    try:
+        return _parse_response(process.stdout, window)
+    except AgyReturnedInvalidStructure as exc:
+        raise AgyReturnedInvalidStructure(
+            exc.kind, prompt_sha256=hashlib.sha256(message.encode("utf-8")).hexdigest(),
+            stdout_sha256=hashlib.sha256(process.stdout.encode("utf-8")).hexdigest()) from None
 
 
 _BACKENDS = {"antigravity": antigravity_translate}

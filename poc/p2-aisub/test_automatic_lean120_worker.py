@@ -832,6 +832,175 @@ class AutoLean120WorkerTests(unittest.TestCase):
             self.worker().run(source)
         self.assertEqual(len(self.provider.calls), 2)
 
+    def test_nominal_success_invalid_is_durable_but_never_automatically_replaced(self):
+        for status, raw, terminal_kind in (
+            (0, '{"event":"result","result":{"status":"SUCCESS"}}\n', "missing"),
+            (0, '{"event":"result","result":{"status":"SUCCESS","structured_output":null}}\n', "null"),
+            (0, '{"event":"result","result":null}\n{"event":"result","result":{"status":"SUCCESS"}}', None),
+            (3, '{"event":"result","result":{"status":"SUCCESS"}}\n', None),
+        ):
+            with self.subTest(status=status, raw=raw), tempfile.TemporaryDirectory() as root:
+                calls = []
+                def runner(cmd, **kw):
+                    calls.append(1)
+                    return subprocess.CompletedProcess(cmd, status, raw, "")
+                w = AutomaticLean120Worker(state_root=Path(root), profile=PROFILE, glossary={}, runner=runner)
+                with self.assertRaises(ValueError):
+                    w.run(handoff(1))
+                job = next(Path(root).iterdir())
+                terminal = job / "batch-0001.terminal.json"
+                if terminal_kind is None:
+                    self.assertFalse(terminal.exists())
+                else:
+                    data = json.loads(terminal.read_bytes())
+                    self.assertEqual(data["field_kind"], terminal_kind)
+                    self.assertEqual(data["stdout_sha256"], hashlib.sha256(raw.encode()).hexdigest())
+                    self.assertEqual(data["cue_ids"], [1])
+                self.assertFalse((job / "batch-0001.replacement.json").exists())
+                with self.assertRaisesRegex(ValueError, "UNCERTAIN_BATCH_MANUAL_RECONCILE"):
+                    w.run(handoff(1))
+                self.assertEqual(calls, [1])
+
+    def test_attended_replacement_rechecks_old_event_and_stops_after_retained_results(self):
+        import time
+        from cached_en_direct_handoff import (
+            AttendedOwnerWindow, CachedEnReceipt, prepare_local_translation_source, run_local_translation,
+        )
+        from dual_subtitle_catalog import DualSubtitleCatalog
+        from matcher import Media
+        from opensubtitles import Asset
+        from owner_selected_file_resolver import _fingerprint
+        root = Path(self.temp.name)
+        profile = ModelProfile("antigravity", "gemini-4-neon-low", "low")
+        settings = root / "isolated-settings.json"
+        settings.write_text('{"useG1Credits":false}', encoding="utf-8")
+        quota = _QuotaProcessContext("fake-agy.exe", settings, {}, settings.read_bytes())
+        cache = root / "cache"
+        cache.mkdir()
+        owner = root / "owner"
+        inbox = owner / "inbox"
+        inbox.mkdir(parents=True)
+        diagnostics = owner / "diagnostics"
+        diagnostics.mkdir()
+        raw = source_srt(1466)
+        sha = hashlib.sha256(raw).hexdigest()
+        path = cache / (sha + ".srt")
+        path.write_bytes(raw)
+        receipt = CachedEnReceipt(path, sha, 1466)
+        source = prepare_local_translation_source(receipt, private_root=cache)
+        media = Media("local", "a" * 40, 2, "Synthetic.2026.mkv")
+        fingerprint = _fingerprint(*media.key)
+        mode = {"server_id": media.server_profile_id, "torrent_hash": media.torrent_hash,
+                "file_index": media.file_index}
+        event_id = "b" * 32
+        ctx = {"event_id": event_id, "video": media.filename,
+               "source_fingerprint": fingerprint, "tv_session_id": "TV1"}
+        event = json.dumps({"schema": "TTV-OWNER-VIDEO-EVENT-V4", "event_id": event_id,
+            "selected_video_filename": media.filename, "source_fingerprint": fingerprint,
+            "tv_session_id": "TV1", "authorized_selection": mode}).encode()
+        (inbox / f"event-{event_id}.blocked").write_bytes(event)
+        (inbox / f"claim-{event_id}").write_bytes(b"CLAIMED_DO_NOT_AUTO_REPLAY\r\n")
+        calls = []
+        old = True
+        def runner(cmd, **kw):
+            result = self.provider(cmd, **kw)
+            data = json.loads(kw["input"])["message"]["content"]
+            first = json.loads(data.split("\n", 1)[1])["target"][0]["id"]
+            calls.append(first)
+            self.assertEqual(cmd[cmd.index("--model") + 1], profile.model)
+            self.assertEqual(cmd[cmd.index("--settings") + 1], str(settings))
+            if old and first == 741:
+                job_dir = self.root / worker.job_fingerprint(source)
+                ready = [job_dir / f"result-{n:04d}.json" for n in (9, 10)]
+                deadline = time.monotonic() + 10
+                while not all(p.is_file() for p in ready) and time.monotonic() < deadline:
+                    time.sleep(0.01)
+                self.assertTrue(all(p.is_file() for p in ready))
+                result.stdout = '{"event":"result","result":{"status":"SUCCESS"}}\n'
+            return result
+        worker = AutomaticLean120Worker(state_root=self.root, profile=profile, quota_route_enabled=True,
+            glossary={}, runner=runner, first_window_cues=20, parallel_batches=3)
+        with patch("automatic_lean120_worker.quota_process_context", side_effect=lambda: nullcontext(quota)), \
+             patch("automatic_lean120_worker.quota_choice", return_value=profile.model) as selector:
+            with self.assertRaisesRegex(ValueError, "AGY_STRUCTURED_OUTPUT_REQUIRED"):
+                worker.run(source)
+        selector.assert_called_once()
+        old = False
+        self.assertEqual(calls.count(741), 1)
+        job = self.root / worker.job_fingerprint(source)
+        self.assertTrue((job / "result-0009.json").is_file())
+        self.assertTrue((job / "result-0010.json").is_file())
+        marker = (job / "batch-0008.inflight").read_bytes()
+        observation = {"job": job.name, "window": 8, "model": profile.model,
+                       "cues": 120, "chars": 1000}
+        trace = (f"OWNER_FULL_TRACE 'P2_EVENT_CLAIMED' {ctx!r}\r\n"
+                 f"OWNER_FULL_TRACE 'P2_AGY_WINDOW_START' {observation!r}\r\n"
+                 f"OWNER_FULL_TRACE 'P2_AGY_WINDOW_END' {dict(observation,outcome='ERROR',elapsed_ms=185573)!r}\r\n"
+                 f"OWNER_FULL_TRACE 'P2_EVENT_BLOCKED' {ctx!r}\r\n"
+                 '  File "translator_gateway.py", line 346, in antigravity_translate\r\n'
+                 '  File "translator_gateway.py", line 204, in _parse_response\r\n'
+                 'ValueError: AGY_STRUCTURED_OUTPUT_REQUIRED\r\n').encode()
+        (diagnostics / "owner-full.log").write_bytes(trace)
+        decision = AttendedOwnerWindow(
+            owner, event_id, job.name, 8, profile.model, hashlib.sha256(event).hexdigest(),
+            hashlib.sha256(marker).hexdigest(), 0, len(trace), hashlib.sha256(trace).hexdigest(),
+            hashlib.sha256(json.dumps(list(range(741, 861)), separators=(",", ":")).encode()).hexdigest(),
+            hashlib.sha256((job / "execution-route.json").read_bytes()).hexdigest())
+        # Match the actual bare Owner builder: no fresh-route opt-in on the
+        # attended worker. Runner injection is synthetic only.
+        attended_worker = AutomaticLean120Worker(state_root=self.root, profile=profile,
+            glossary={}, runner=runner, first_window_cues=20, parallel_batches=3)
+        def run(scope, consent=True, *, current_worker=attended_worker):
+            return run_local_translation(receipt, private_root=cache, worker=current_worker,
+                cloud_upload_authorized=consent, attended_window=scope)
+        with patch("agy_v13_native_producer.native_cache_verified", return_value=True), \
+             patch("automatic_lean120_worker.quota_process_context", side_effect=lambda: nullcontext(quota)), \
+             patch("automatic_lean120_worker.quota_choice") as forbidden_selector:
+            DualSubtitleCatalog(cache, native=True).record(media, fingerprint, "ai_en",
+                Asset(0, "en", "srt", raw, sha, 1466), path, release_matched=True)
+            after_old = list(calls)
+            for wrong in (replace(decision, window=7), replace(decision, job="c" * 64),
+                          replace(decision, trace_sha256="c" * 64),
+                          replace(decision, original_inflight_sha256="c" * 64),
+                          replace(decision, cue_ids_sha256="c" * 64),
+                          replace(decision, route_sha256="c" * 64)):
+                with self.assertRaises(ValueError):
+                    run(wrong)
+                self.assertEqual(calls, after_old)
+            with self.assertRaisesRegex(ValueError, "CLOUD_UPLOAD_AUTHORIZATION_REQUIRED"):
+                run(decision, consent=False)
+            self.assertEqual(calls, after_old)
+            self.assertFalse(attended_worker.quota_route_enabled)
+            route = job / "execution-route.json"
+            anchor = job / "execution-route-anchor.json"
+            route_bytes, anchor_bytes = route.read_bytes(), anchor.read_bytes()
+            route.unlink()
+            anchor.unlink()
+            with self.assertRaisesRegex(ValueError, "ATTENDED_REPLACEMENT_ROUTE_MISMATCH"):
+                run(decision)
+            route.write_bytes(route_bytes)
+            anchor.write_bytes(anchor_bytes)
+            self.assertEqual(calls, after_old)
+            self.assertFalse((job / "batch-0008.replacement.json").exists())
+            recovered = run(decision)
+            self.assertFalse(attended_worker.quota_route_enabled)
+            self.assertEqual(route.read_bytes(), route_bytes)
+            self.assertEqual(anchor.read_bytes(), anchor_bytes)
+            self.assertEqual(recovered.translated_count, 1100)
+            self.assertFalse(recovered.complete)
+            self.assertEqual(calls, after_old + [741])
+            self.assertFalse((job / "batch-0011.inflight").exists())
+            self.assertTrue((job / "batch-0010.json").is_file())
+            evidence = json.loads((job / "batch-0008.returned-invalid.json").read_bytes())
+            self.assertFalse(evidence["raw_original_terminal_retained"])
+            self.assertEqual(evidence["original_claim_sha256"], hashlib.sha256(marker).hexdigest())
+            self.assertEqual((inbox / f"event-{event_id}.blocked").read_bytes(), event)
+            self.assertEqual(path.read_bytes(), raw)
+            with self.assertRaises(ValueError):
+                run(decision)
+            self.assertEqual(calls, after_old + [741])
+            forbidden_selector.assert_not_called()
+
     def test_acknowledged_unknown_effect_never_replays_original_job(self):
         source = handoff(1)
         self.provider.fail_on = 1
