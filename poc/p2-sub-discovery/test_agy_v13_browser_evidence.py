@@ -175,7 +175,7 @@ class V13EvidenceTests(unittest.TestCase):
         self.assertNotIn("a" * 40, prompt)
 
     def test_compact_recipe_keeps_verifier_contract_and_rollback(self):
-        self.assertEqual(RECIPE_VERSION, "V13.6-MULTI-DETAIL-PROVENANCE-1")
+        self.assertEqual(RECIPE_VERSION, "V13.6-MULTI-COVERAGE-1")
         self.assertEqual(VERIFICATION_REVISION, "V13.6-MULTI-2")
         self.assertLess(len(RECIPE), len(RECIPE_V13_1) * 0.75)
         self.assertLess(len(RECIPE), len(RECIPE_V13_4))
@@ -190,7 +190,7 @@ class V13EvidenceTests(unittest.TestCase):
                          "one more relevant visible results page",
                          "full-film match over an exact filename",
                          "return UNKNOWN, not NO_PLAUSIBLE_CANDIDATE",
-                         "separate from the document locale"):
+                         "top-level lang or language_code"):
             self.assertIn(guidance, RECIPE)
 
         for guidance in ("explicitly pass the observed numeric pageId", "even after select_page",
@@ -269,6 +269,52 @@ class V13EvidenceTests(unittest.TestCase):
             _normalize_external_srt(b"\xffinvalid", "hi")
         with self.assertRaises(AgyEnglishUnavailable):
             self.verify(proof(b"1\n00:00:03,000 --> 00:00:02,000\ncaf\xe9\n"))
+
+    def test_order_only_normalization_preserves_timing_text_and_ties(self):
+        a = "00:00:09,010 --> 00:00:10,222 X1:10\nFirst tie  \n<em>Second line</em>"
+        b = "00:00:01,123 --> 00:00:02,456\nEarly café"
+        c = "00:00:09,010 --> 00:00:10,333\nSecond tie"
+        def blob(*blocks):
+            return ("\n\n".join(f"{i}\n{block}" for i, block in enumerate(blocks, 1)) + "\n").encode()
+        raw = blob(a, b, c)
+        observed = {}
+        with self.assertRaisesRegex(AgyEnglishUnavailable, "TIMELINE_INVALID"):
+            self.verify(proof(raw))
+        for src in (raw, raw.decode().encode("utf-16"), raw.decode().encode("cp1252")):
+            with self.subTest(encoding=src[:6]):
+                asset = verify_evidence(BrowserRequest(MEDIA),
+                    replace(proof(src), allow_order_normalization=True), observation=observed)
+                self.assertEqual(asset.contents, blob(b, a, c))
+                self.assertEqual(asset.cues, 3)
+                self.assertEqual(observed["raw_srt_sha256"], hashlib.sha256(src).hexdigest())
+                self.assertEqual(observed["normalized_srt_sha256"], asset.sha256)
+                self.assertEqual(observed["encoding_normalized"], src != raw)
+                self.assertTrue(observed["cue_order_normalized"])
+                self.assertIn("AGY_EN_EXTERNAL_CUE_ORDER_NORMALIZED", observed["quality_warnings"])
+        ordered = blob(b, a, c).replace(b"\n", b"\r\n")
+        self.assertEqual(self.verify(replace(proof(ordered), allow_order_normalization=True)).contents, ordered)
+
+    def test_order_only_does_not_trim_end_caption_whitespace(self):
+        late = b"00:00:05,000 --> 00:00:06,000\r\nLater"
+        early = b"00:00:01,000 --> 00:00:02,000\r\nEarlier \t "
+        unordered = b"1\r\n" + late + b"\r\n\r\n2\r\n" + early + b"\r\n\r\n"
+        with self.assertRaisesRegex(AgyEnglishUnavailable, "TIMELINE_INVALID"):
+            self.verify(replace(proof(unordered), allow_order_normalization=True))
+        ordered = b"1\r\n" + early + b"\r\n\r\n2\r\n" + late + b"\r\n\r\n"
+        self.assertEqual(self.verify(replace(proof(ordered), allow_order_normalization=True)).contents,
+                         ordered)
+
+    def test_order_only_does_not_drop_invalid_or_unnumbered_metadata(self):
+        head = b"1\n00:00:05,000 --> 00:00:06,000\nlater\n\n2\n00:00:01,000 --> 00:00:02,000\nearly"
+        many = head + (b"\n\n3\n00:00:09,000 --> 00:00:10,000\nvalid" * 11)
+        for malformed in (b"4\n00:00:06,000 --> 00:00:05,000\ninverted",
+                          b"4\n00:00:06,000 --> 00:00:07,000",
+                          b"4\nbad --> 00:00:07,000\nbad stamp",
+                          b"NOTE not a cue number\n00:00:06,000 --> 00:00:07,000\ndata",
+                          b"4\n00:00:06,000 --> 00:00:07,000\n<script>"):
+            with self.subTest(malformed=malformed), self.assertRaisesRegex(AgyEnglishUnavailable, "TIMELINE_INVALID"):
+                self.verify(replace(proof(many + b"\n\n" + malformed + b"\n"),
+                                    allow_order_normalization=True))
 
     def test_zip_only_one_srt(self):
         b = io.BytesIO()
