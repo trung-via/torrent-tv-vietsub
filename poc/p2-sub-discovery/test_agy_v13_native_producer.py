@@ -1174,6 +1174,214 @@ class NativeProducerTests(unittest.TestCase):
                 with self.assertRaisesRegex(AgyEnglishUnavailable,error):
                     verify_evidence(BrowserRequest(candidate.media), candidate, reject_bound_conflict=True)
 
+    def test_host_post_click_supplements_exact_generic_detail_without_rewriting_trace(self):
+        from agy_v13_browser_evidence import HostPostClickDetail, filter_gate, verify_evidence
+        from test_agy_v13_browser_evidence import URL, out
+
+        base = compact_croatian_proof()
+        page = URL + "/en/subtitles/111/example-en"
+        href = URL + "/en/subtitleserve/sub/111"
+        detail = {"url":page,"candidate_id":"111","title":"Example Film 2017",
+                  "btnVisible":True,"fieldsetText":"Visible download","downloadHref":href,
+                  "downloaderChecked":None,"candidate_languages":[],"document_locale":"en"}
+        click = {"clicked":True,"id":"111","pageUrl":page,"href":href,"downloaderChecked":False}
+        # Actual-shaped search row is not considered a selected row by this
+        # language gate; generic detail shape is present but supplies no language.
+        listing = {"url":URL + "/en/unknown-route","rows":[
+            {"href":page,"lang":"en","code":"en","release":"Example Film 2017"}]}
+        outcomes = (out(19,listing), out(25,detail) | {"host_page_id":7},
+                    out(28,click) | {"host_page_id":7})
+        initial = filter_gate(outcomes,base.artifacts)
+        self.assertFalse(initial["accepted"])
+        self.assertEqual(initial["host_post_click_probe"],(28,7,page,href,"111"))
+        verified_doc = detail | {"candidate_languages":["English","eng"]}
+        marker = HostPostClickDetail(28,7,1760000000000.0,verified_doc)
+        proof = replace(base,outcomes=outcomes,host_post_click=marker)
+        self.assertEqual(verify_evidence(BrowserRequest(base.media),proof).language,"en")
+        self.assertEqual(proof.outcomes,outcomes)  # no pretend pre-click event
+        for wrong in (
+            replace(marker,click_event=25), replace(marker,page_id=8),
+            replace(marker,detail=verified_doc | {"url":page+"-other"}),
+            replace(marker,detail=verified_doc | {"downloadHref":href+"?changed"}),
+            replace(marker,detail=verified_doc | {"title":"Example Film 2019"}),
+            replace(marker,detail=verified_doc | {"candidate_languages":["en","bg"]}),
+            replace(marker,detail=verified_doc | {"candidate_languages":[]}),
+            replace(marker,detail=verified_doc | {"syntheticExtra":True}),
+            replace(marker,document_epoch_ms=float("nan")),
+        ):
+            with self.subTest(wrong=wrong):
+                self.assertFalse(filter_gate(outcomes,base.artifacts,post_click=wrong)["accepted"])
+
+        bad_artifact = (base.artifacts[0] | {"candidate_refs":["/en/download/sub/888"]},)
+        old_conflict = out(24, ({k:v for k,v in detail.items() if k not in
+                              ("candidate_languages","document_locale")} |
+                              {"lang":"en","language_code":"bg"}))
+        for trace, artifact in (
+            (outcomes,bad_artifact),
+            ((outcomes[0],old_conflict,*outcomes[1:]),base.artifacts),
+            ((*outcomes,out(29,{"read":"unrelated"})),base.artifacts),
+            ((outcomes[0],outcomes[2]),base.artifacts),  # missing pre-detail
+            ((outcomes[0],outcomes[1],out(28,click)),base.artifacts),  # no verified click scope
+            ((outcomes[0],outcomes[1],out(28,click|{"downloaderChecked":0})|
+              {"host_page_id":7}),base.artifacts),  # numeric false is not the checkbox
+            ((outcomes[0],outcomes[1],out(26,detail|{"downloadHref":href+"?changed"})|
+              {"host_page_id":7},outcomes[2]),base.artifacts),  # other pre-detail for same ID
+            ((outcomes[0],out(25,detail|{"host_post_click":marker}),outcomes[2]),base.artifacts),
+        ):
+            with self.subTest(trace=trace):
+                result = filter_gate(trace,artifact,post_click=marker)
+                self.assertFalse(result["accepted"])
+                self.assertIsNone(result["host_post_click_probe"])
+
+    def test_post_read_quality_rejection_is_one_provider_attempt_and_stays_retained(self):
+        from agy_v13_browser_evidence import HostPostClickDetail
+        import agy_v13_native_producer as native
+        from test_agy_v13_browser_evidence import URL, out
+
+        base = compact_croatian_proof()
+        page = URL+"/en/subtitles/111/example-en"
+        href = URL+"/en/subtitleserve/sub/111"
+        detail = {"url":page,"candidate_id":"111","title":"Example Film 2019",
+                  "btnVisible":True,"fieldsetText":"Visible download","downloadHref":href,
+                  "downloaderChecked":None,"candidate_languages":[],"document_locale":"en"}
+        click = {"clicked":True,"id":"111","pageUrl":page,"href":href,"downloaderChecked":False}
+        proof = replace(base, outcomes=(out(25,detail)|{"host_page_id":7},
+                                       out(28,click)|{"host_page_id":7}),
+                        host_post_click=HostPostClickDetail(28,7,1760000000000,
+                            detail|{"candidate_languages":["en"]}))
+        with TemporaryDirectory() as temp:
+            root = Path(temp)
+            execute = mock.Mock(return_value=proof)
+            producer = NativeBrowserProducer(profile=root,
+                 probe=lambda _: (proof.duration_seconds,proof.fps),execute=execute)
+            request = BrowserRequest(base.media)
+            with self.assertRaisesRegex(AgyEnglishUnavailable,"AGY_EN_NATIVE_SOURCE_REJECTED"):
+                producer(request,root)
+            execute.assert_called_once()
+            path = _job(root,base.media)
+            terminal = native._json(path/"terminal.json")
+            self.assertEqual(terminal["status"],"SOURCE_REJECTED")
+            self.assertEqual(terminal["reason"],"AGY_EN_CONFIRMED_CANDIDATE_MISMATCH")
+            self.assertFalse(native._rejection_path(path).exists())
+            self.assertEqual(native._json(path/"evidence.json")["host_post_click"]["click_event"],28)
+            self.assertTrue((path/"download.bin").exists())
+            with self.assertRaisesRegex(AgyEnglishUnavailable,"PRIOR_ATTEMPT_REVIEW_REQUIRED"):
+                producer(request,root)
+            execute.assert_called_once()
+            self.assertEqual(native._json(path/"terminal.json"),terminal)
+
+    def test_host_post_click_anchors_franchise_release_lines_not_url_less_rows(self):
+        from agy_v13_browser_evidence import HostPostClickDetail, filter_gate, verify_evidence
+        from test_agy_v13_browser_evidence import URL, out
+
+        base = compact_croatian_proof()
+        media = replace(base.media,filename="Fiction.Saga.The.Voyage.2017.1080p.WEB-DL.x264-GRP.mkv")
+        page = URL+"/en/subtitles/111/fiction-example-en"
+        href = URL+"/en/subtitleserve/sub/111"
+        release = "Fiction Saga: The Voyage (2017) [Stereo & extras] 1080i · 01:50:00"
+        text = "\n".join(["Subtitles", "Download", "Uploaded 2018", "Status", "Language"]+
+                           ["Independent line"]*10+[release,release])
+        pre = {"url":page,"candidate_id":"111","title":"OpenSubtitles Viewer",
+               "btnVisible":True,"fieldsetText":text,"downloadHref":href,
+               "downloaderChecked":None,"candidate_languages":[],"document_locale":"en"}
+        click = {"clicked":True,"id":"111","pageUrl":page,"href":href,"downloaderChecked":None}
+        # Reproduce actual missing URL: even a very convincing row must not
+        # substitute for the candidate-local proof on the detail page.
+        listing = {"count":1,"next":"","rows":[{"href":page,"lang":"en","code":"en","release":release}]}
+
+        def trace(text_before):
+            return (out(19,listing),out(25,pre|{"fieldsetText":text_before})|{"host_page_id":7},
+                    out(28,click)|{"host_page_id":7})
+
+        def marker(text_after):
+            return HostPostClickDetail(28,7,1760000000000,
+                pre|{"fieldsetText":text_after,"candidate_languages":["English","eng"]})
+
+        retained = trace(text)
+        before = filter_gate(retained,base.artifacts)
+        self.assertFalse(before["accepted"])
+        self.assertEqual(before["host_post_click_probe"],(28,7,page,href,"111"))
+        shaped = replace(base,media=media,outcomes=retained,host_post_click=marker(text))
+        self.assertEqual(verify_evidence(BrowserRequest(media),shaped).language,"en")
+
+        for conflict in ("Fiction Saga: The Voyage (2018) [WEB-DL] 1080p",
+                         "Different Movie (2017) [WEB-DL] 1080p"):
+            with self.subTest(conflict=conflict):
+                self.assertIsNone(filter_gate(trace(text+"\n"+conflict),
+                                             base.artifacts)["host_post_click_probe"])
+                self.assertFalse(filter_gate(retained,base.artifacts,
+                                            post_click=marker(text+"\n"+conflict))["accepted"])
+
+        for partial in ("Fiction Saga: The Voyage\n(2017)\n1080p",
+                        "Fiction Saga: The Voyage (2017) future notes only",
+                        "Fiction Saga: The Voyage (2017) unrelated notes mentioning 1080i",
+                        "Unrelated notes before a title\n(2017) 1080p"):
+            with self.subTest(partial=partial):
+                # The URL-less row still contains the desired release and
+                # cannot make split tokens or note text a local release.
+                self.assertIsNone(filter_gate(trace(partial),base.artifacts)["host_post_click_probe"])
+                self.assertFalse(filter_gate(retained,base.artifacts,post_click=marker(partial))["accepted"])
+
+        alien = "Different Movie (2017) [WEB-DL] 1080p"
+        wrong = replace(shaped,outcomes=trace(alien),host_post_click=marker(alien))
+        with self.assertRaisesRegex(AgyEnglishUnavailable,"AGY_EN_MEDIA_RELEASE_MISMATCH"):
+            verify_evidence(BrowserRequest(media),wrong)
+
+    def test_host_fixed_read_refuses_other_target_page_or_late_raw_tool(self):
+        import agy_v13_native_producer as native
+        from test_agy_v13_browser_evidence import URL
+
+        page = URL+"/en/subtitles/111/example-en"
+        href = URL+"/en/subtitleserve/sub/111"
+        target = "A"*32
+        session = ("ws://127.0.0.1:9555/devtools/browser/"+"a"*32,target,
+                   "ws://127.0.0.1:9555/devtools/page/"+target,page)
+        baseline = {"browser":native._digest(repr(session[:2]).encode())}
+        probe = (0,7,page,href,"111")
+        terminal = '{}\n{"event":"result","result":{"status":"SUCCESS"}}'
+        detail = {"title":"Phụ đề – Ελληνικά"}
+        raw = json.dumps({"detail":detail,"document_epoch_ms":1760000000000},ensure_ascii=False)
+        returned = SimpleNamespace(returncode=0,stdout=raw.encode("utf-8"))
+        with mock.patch.object(native,"_browser_snapshot",side_effect=[session,session]), \
+             mock.patch.object(native.subprocess,"run",return_value=returned) as execute:
+            got = native._host_post_click_detail("pwsh",baseline,probe,terminal)
+            self.assertEqual((got.click_event,got.page_id),(0,7))
+            self.assertEqual(got.detail,detail)
+            execute.assert_called_once()
+            command = execute.call_args.args[0][-1]
+            self.assertNotIn("Page.navigate",command)
+            self.assertNotIn("Input.dispatch",command)
+            self.assertEqual(command.count("'Runtime.evaluate'"),1)
+            self.assertIn("'Page.createIsolatedWorld'",command)
+            self.assertIn("contextId=$context",command)
+            self.assertNotIn("grantUniveralAccess",command)
+            self.assertEqual(execute.call_args.kwargs["timeout"],5)
+
+        for dirty in (b"System.Threading.Tasks.VoidTaskResult\n"+returned.stdout,
+                      raw.encode("utf-16")):
+            with self.subTest(dirty=dirty[:8]), \
+                 mock.patch.object(native,"_browser_snapshot",side_effect=[session,session]), \
+                 mock.patch.object(native.subprocess,"run",
+                                   return_value=SimpleNamespace(returncode=0,stdout=dirty)):
+                self.assertIsNone(native._host_post_click_detail("pwsh",baseline,probe,terminal))
+
+        for snapshots, text, calls in (
+            ([session[:3]+(page+"-other",)],terminal,0),
+            ([session[:2]+("ws://example.test/devtools/page/"+target,page)],terminal,0),
+            ([session[:1]+("B"*32,)+session[2:]],terminal,0),
+            ([session,session[:3]+(page+"-changed",)],terminal,1),
+            ([],terminal+'\n{"step_update":{"tool_name":"call_mcp_tool"}}',0),
+            ([],terminal+'\n{"step_update":{"tool_name":"other_tool"}}',0),
+            ([],terminal+'\nmalformed-late-envelope',0),
+            ([],terminal.replace("SUCCESS","ERROR"),0),
+            ([],terminal+'\n{"event":"result","result":{"status":"SUCCESS"}}',0),
+        ):
+            with self.subTest(text=text,snapshots=snapshots), \
+                 mock.patch.object(native,"_browser_snapshot",side_effect=snapshots), \
+                 mock.patch.object(native.subprocess,"run",return_value=returned) as execute:
+                self.assertIsNone(native._host_post_click_detail("pwsh",baseline,probe,text))
+                self.assertEqual(execute.call_count,calls)
+
     def test_navigation_access_denial_in_tool_error_is_not_recoverable_failure(self):
         import agy_v13_native_producer as native
         def event(tool, output, error=None):

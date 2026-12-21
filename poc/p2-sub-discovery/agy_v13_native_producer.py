@@ -12,6 +12,7 @@ import json
 import os
 from pathlib import Path
 import re
+import secrets
 import shutil
 import sqlite3
 from contextlib import closing
@@ -25,7 +26,7 @@ from urllib.request import build_opener, ProxyHandler
 from agy_opensubtitles_acquisition import AgyEnglishUnavailable
 from agy_v13_browser_evidence import (
     BrowserEvidence, BrowserRequest, ConfirmedCandidateMismatch, MAX_DOWNLOAD_BYTES, _valid_probe, filter_gate,
-    DETAIL_LANGUAGE_QUERY, DETAIL_LANGUAGE_QUERY_SHA256,
+    DETAIL_LANGUAGE_QUERY, DETAIL_LANGUAGE_QUERY_SHA256, HostPostClickDetail,
     verify_evidence, VERIFICATION_REVISION, LEGACY_VERIFICATION_REVISION,
 )
 from matcher import Media
@@ -114,7 +115,7 @@ def _read_rejection(root, media):
             or re.fullmatch(r"[0-9a-f]{64}", row["source_sha256"]) is None):
         _hold("REJECTION_RECORD_INVALID")
     proof, asset = _retained_proof(base, media)
-    gate = filter_gate(proof.outcomes, proof.artifacts)
+    gate = filter_gate(proof.outcomes, proof.artifacts, post_click=proof.host_post_click)
     if gate["chosen_candidate"] != row["candidate_id"] or asset.sha256 != row["source_sha256"]:
         _hold("REJECTION_RECORD_INVALID")
     return row
@@ -227,8 +228,13 @@ def _retained_proof(run, media, *, observation=None, reject_bound_conflict=False
     artifact = run / "download.bin"
     if artifact.is_symlink() or not artifact.is_file() or not 0 < artifact.stat().st_size <= MAX_DOWNLOAD_BYTES:
         _hold("RETAINED_ARTIFACT_INVALID")
+    post = evidence.get("host_post_click")
+    if post is not None:
+        if type(post) is not dict or set(post) != {"click_event", "page_id", "document_epoch_ms", "detail"}:
+            _hold("RETAINED_ARTIFACT_INVALID")
+        post = HostPostClickDetail(**post)
     proof = BrowserEvidence(original, evidence["duration"], evidence["fps"],
-        tuple(evidence["outcomes"]), tuple(evidence["artifacts"]), artifact.read_bytes(), True)
+        tuple(evidence["outcomes"]), tuple(evidence["artifacts"]), artifact.read_bytes(), True, post)
     return proof, verify_evidence(BrowserRequest(original), proof, observation=observation,
                                   reject_bound_conflict=reject_bound_conflict)
 
@@ -578,8 +584,8 @@ def _download_destination(profile):
     return dest
 
 
-def _browser_identity():
-    """Read the existing CDP identity only; never navigate/start it here."""
+def _browser_snapshot():
+    """Read the existing CDP singleton and its local endpoint without effects."""
     opener = build_opener(ProxyHandler({}))
     def local(path):
         with opener.open("http://127.0.0.1:9555" + path, timeout=3) as f:
@@ -594,7 +600,12 @@ def _browser_identity():
     url = urlsplit(tabs[0].get("url", ""))
     if url.scheme != "https" or url.hostname not in SITE:
         return None
-    return ws, tabs[0]["id"]
+    return ws, tabs[0]["id"], tabs[0].get("webSocketDebuggerUrl"), tabs[0].get("url")
+
+
+def _browser_identity():
+    snap = _browser_snapshot()
+    return snap[:2] if snap is not None else None
 
 
 def _download_observation(profile, dest):
@@ -817,6 +828,121 @@ def choose_neon_or_sonnet(cli, run, settings, env, *, write_settings):
     return NEON, "NO_VERIFIED_QUOTA_SWITCH"
 
 
+# Keep the native tool surface to one bounded post-click evaluation.
+# Frame reads bracket it for same-document custody *during this observation*;
+# they say nothing about the document generation at the earlier click.
+_HOST_DETAIL_SCRIPT = r"""
+$ErrorActionPreference = 'Stop'
+[Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
+$cancel = [Threading.CancellationTokenSource]::new(3500)
+$ws = [System.Net.WebSockets.ClientWebSocket]::new()
+function Invoke-DetailCdp($id, $method, $params) {
+    $request = @{id=$id; method=$method; params=$params} | ConvertTo-Json -Compress -Depth 5
+    $bytes = [Text.Encoding]::UTF8.GetBytes($request)
+    [void]$ws.SendAsync([ArraySegment[byte]]::new($bytes),
+        [System.Net.WebSockets.WebSocketMessageType]::Text, $true, $cancel.Token).GetAwaiter().GetResult()
+    $buffer = [byte[]]::new(4096)
+    $data = [IO.MemoryStream]::new()
+    try {
+        do {
+            $chunk = $ws.ReceiveAsync([ArraySegment[byte]]::new($buffer), $cancel.Token).GetAwaiter().GetResult()
+            if ($chunk.MessageType -ne [System.Net.WebSockets.WebSocketMessageType]::Text -or
+                $data.Length + $chunk.Count -gt 65536) { throw 'DETAIL_CDP_MESSAGE' }
+            $data.Write($buffer, 0, $chunk.Count)
+        } until ($chunk.EndOfMessage)
+        $text = [Text.UTF8Encoding]::new($false, $true).GetString($data.ToArray())
+        $response = ConvertFrom-Json -InputObject $text -AsHashtable -Depth 16
+        if ($response.id -ne $id -or $null -ne $response.error -or $null -eq $response.result) {
+            throw 'DETAIL_CDP_RESPONSE'
+        }
+        return $response.result
+    } finally { $data.Dispose() }
+}
+try {
+    $proxy = [System.Net.WebProxy]::new()
+    $target = [Uri]$env:TTV_HOST_DETAIL_WS
+    if (!$proxy.IsBypassed($target)) { throw 'DETAIL_CDP_PROXY' }
+    $ws.Options.Proxy = $proxy
+    [void]$ws.ConnectAsync($target, $cancel.Token).GetAwaiter().GetResult()
+    $first = (Invoke-DetailCdp 1 'Page.getFrameTree' @{}).frameTree.frame
+    if (!$first.id -or !$first.loaderId -or $first.parentId -or
+        $first.url -cne $env:TTV_HOST_DETAIL_URL) { throw 'DETAIL_CDP_FRAME' }
+    $world = Invoke-DetailCdp 2 'Page.createIsolatedWorld' @{
+        frameId=$first.id; worldName=$env:TTV_HOST_DETAIL_WORLD
+    }
+    $context = $world.executionContextId
+    if (($context -isnot [int] -and $context -isnot [long]) -or $context -le 0) {
+        throw 'DETAIL_CDP_CONTEXT'
+    }
+    $read = Invoke-DetailCdp 3 'Runtime.evaluate' @{
+        contextId=$context; expression=$env:TTV_HOST_DETAIL_EXPR; returnByValue=$true; silent=$true
+    }
+    $last = (Invoke-DetailCdp 4 'Page.getFrameTree' @{}).frameTree.frame
+    if ($read.exceptionDetails -or !$read.result.value -or !$last.id -or $last.parentId -or
+        $first.id -cne $last.id -or $first.loaderId -cne $last.loaderId -or
+        $first.url -cne $last.url) { throw 'DETAIL_CDP_FRAME_CHANGED' }
+    $read.result.value | ConvertTo-Json -Compress -Depth 12
+} finally {
+    $ws.Dispose()
+    $cancel.Dispose()
+}
+"""
+
+
+def _host_post_click_detail(ps, before, probe, stdout):
+    """Supplement missing language, never navigate, send or start a browser."""
+    if not isinstance(before, dict) or not re.fullmatch(r"[a-f0-9]{64}", str(before.get("browser", ""))):
+        return None
+    event, page_id, page_url, _, _ = probe
+    try:
+        # The retained outcomes only contain completed tools; also check raw
+        # trailing call starts and decline ambiguity, including malformed lines.
+        terminals = []
+        for line in stdout.splitlines()[event+1:]:
+            if not line.strip():
+                continue
+            row = json.loads(line)
+            if not isinstance(row, dict):
+                return None
+            step = row.get("step_update")
+            if isinstance(step, dict) and step.get("tool_name"):
+                return None
+            if row.get("event") == "result":
+                terminals.append(row.get("result"))
+        if (len(terminals)!=1 or not isinstance(terminals[0], dict)
+                or terminals[0].get("status")!="SUCCESS"):
+            return None
+        snap = _browser_snapshot()
+        if snap is None or _digest(repr(snap[:2]).encode()) != before["browser"]:
+            return None
+        browser, target_id, page_ws, actual_url = snap
+        if (not isinstance(browser, str) or not re.fullmatch(
+                r"ws://127\.0\.0\.1:9555/devtools/browser/[a-fA-F0-9-]{1,64}", browser)
+                or not isinstance(target_id, str) or not re.fullmatch(r"[a-fA-F0-9]{32}", target_id)
+                or page_ws != "ws://127.0.0.1:9555/devtools/page/" + target_id
+                or actual_url != page_url):
+            return None
+        expression = ("(() => window === top ? {detail: (" + DETAIL_LANGUAGE_QUERY
+                      + ")(), document_epoch_ms: performance.timeOrigin} : null)()")
+        env = {k:v for k,v in os.environ.items() if k.lower() not in
+               ("http_proxy", "https_proxy", "all_proxy", "no_proxy")}
+        env.update(TTV_HOST_DETAIL_WS=page_ws,TTV_HOST_DETAIL_URL=page_url,
+                   TTV_HOST_DETAIL_EXPR=expression,TTV_HOST_DETAIL_WORLD="ttv-detail-"+secrets.token_hex(16))
+        result = subprocess.run([ps, "-NoProfile", "-NonInteractive", "-Command", _HOST_DETAIL_SCRIPT],
+                                env=env, capture_output=True, timeout=5, check=False)
+        if (result.returncode or not 0 < len(result.stdout) <= 65536 or _browser_snapshot() != snap):
+            return None
+        value = _quota_json(result.stdout.decode("utf-8", errors="strict"))
+        if (type(value) is not dict or set(value) != {"detail", "document_epoch_ms"}
+                or type(value["detail"]) is not dict
+                or type(value["document_epoch_ms"]) not in (int,float)
+                or not 0 < value["document_epoch_ms"] < 10**15):
+            return None
+        return HostPostClickDetail(event, page_id, value["document_epoch_ms"], value["detail"])
+    except (OSError, ValueError, TypeError, AttributeError, KeyError, RecursionError, subprocess.SubprocessError):
+        return None
+
+
 def run_windows(request, run, profile, duration, fps):
     """Execute one bounded CLI call; never retry or infer file from final JSON."""
     task_started=time.monotonic()
@@ -914,7 +1040,16 @@ def run_windows(request, run, profile, duration, fps):
         data, artifact = fresh[0]
         timing["artifact_observation_ms"]=round((time.monotonic()-download_observation_started)*1000)
         # Private copy is independently read back by the durable producer.
-        return BrowserEvidence(request.media, duration, fps, outcomes, (artifact,), data, True)
+        post = None
+        try:
+            probe = filter_gate(outcomes, (artifact,)).get("host_post_click_probe")
+            if probe is not None:
+                post = _host_post_click_detail(ps, baseline, probe, stdout)
+        except (TypeError, ValueError, KeyError, AttributeError):
+            # Preserve evidence and the existing known source-rejected path
+            # for a completed download even if qualification is malformed.
+            pass
+        return BrowserEvidence(request.media, duration, fps, outcomes, (artifact,), data, True, post)
     finally:
         # Best-effort diagnostic sidecar, not a new product gate.
         try:
@@ -1203,6 +1338,7 @@ class NativeBrowserProducer:
         except FileExistsError:
             _hold("BROWSER_BUSY_OR_UNKNOWN")
         completed_artifact = False
+        host_read_used = False
         try:
             if recover:
                 suffix = ".en-no-source-" if legacy_no_source else ".preprovider-"
@@ -1214,6 +1350,7 @@ class NativeBrowserProducer:
             # finished. A later source-quality rejection is not an uncertain
             # browser effect. Keep the raw evidence even if the gate rejects.
             completed_artifact = isinstance(proof, BrowserEvidence)
+            host_read_used = completed_artifact and proof.host_post_click is not None
             if not completed_artifact or (proof.duration_seconds, proof.fps) != (duration, fps):
                 _hold("PROBE_BINDING_MISMATCH")
             with (run / "download.bin").open("xb") as f:
@@ -1224,6 +1361,8 @@ class NativeBrowserProducer:
                 _hold("ARTIFACT_READBACK_MISMATCH")
             evidence = {"media": asdict(request.media), "duration": duration,
                 "fps": fps, "outcomes": proof.outcomes, "artifacts": proof.artifacts}
+            if proof.host_post_click is not None:
+                evidence["host_post_click"] = asdict(proof.host_post_click)
             _write(run / "evidence.json", evidence)
             observation = {}
             asset = verify_evidence(request, proof, observation=observation, reject_bound_conflict=True)
@@ -1256,14 +1395,17 @@ class NativeBrowserProducer:
             if known:
                 if self.execute is run_windows and (completed_artifact or terminal_no_source or terminal_access_blocked):
                     close_completed_browser(shutil.which("pwsh"), self.profile, 9555, run)
-                if isinstance(exc, ConfirmedCandidateMismatch) and request.excluded_candidate_id is None:
+                if (isinstance(exc, ConfirmedCandidateMismatch) and request.excluded_candidate_id is None
+                        and not host_read_used):
                     _write(_rejection_path(run), {
                         "schema": "TTV-NATIVE-OWNER-REJECTION-V1", "filename": request.media.filename,
                         "candidate_id": exc.candidate_id, "source_sha256": exc.source_sha256,
                     })
                 pending.unlink()
-                if isinstance(exc, ConfirmedCandidateMismatch):
+                if isinstance(exc, ConfirmedCandidateMismatch) and not host_read_used:
                     raise
+                # A Host-corroborated attempt remains one provider invocation;
+                # never promote a post-read rejection into an automatic search.
                 if quota_blocked:
                     raise NativeTerminalQuotaBlocked("AGY_EN_NATIVE_QUOTA_EXHAUSTED") from None
                 if pre_provider:

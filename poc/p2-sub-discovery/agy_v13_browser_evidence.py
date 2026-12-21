@@ -96,7 +96,29 @@ _DETAIL_LANGUAGE_KEYS = {
 }
 
 
-def filter_gate(outputs,artifacts):
+@dataclass(frozen=True)
+class HostPostClickDetail:
+    """Owner-created verification read after a completed ordinary click."""
+    click_event: int
+    page_id: int
+    document_epoch_ms: float
+    detail: dict
+
+
+def _fixed_detail_shape(d):
+    return (type(d) is dict and set(d) == _DETAIL_LANGUAGE_KEYS
+            and all(type(d[k]) is str and 0 < len(d[k]) <= cap for k, cap in (
+                ("url", 2048), ("candidate_id", 18),
+                ("fieldsetText", 8192), ("downloadHref", 2048)))
+            and type(d["title"]) is str and len(d["title"]) <= 400
+            and d["btnVisible"] is True
+            and (d["downloaderChecked"] is None or type(d["downloaderChecked"]) is bool)
+            and type(d["document_locale"]) is str and len(d["document_locale"]) <= 64
+            and type(d["candidate_languages"]) is list and len(d["candidate_languages"]) <= 12
+            and all(type(v) is str and 0 < len(v) <= 64 for v in d["candidate_languages"]))
+
+
+def filter_gate(outputs, artifacts, *, post_click=None):
     def url(v):
         if not isinstance(v,str) or not v:return None
         try:u=urllib.parse.urlsplit(urllib.parse.urljoin("https://www.opensubtitles.org/",v))
@@ -188,7 +210,39 @@ def filter_gate(outputs,artifacts):
         years=set(re.findall(r"(?im)^\s*(?:(?:movie|release)\s+)?year\s*:\s*((?:19|20)\d{2})\s*$",text))
         if len(years)==1:return title+" "+next(iter(years))
         return title
-    groups={};details={};detail_text={};detail_releases={};clicks=[];selected_rows={}; detail_languages={};row_languages={};detail_conflicts={}; scoped_details={}
+    def post_detail_release(d):
+        # Only this same-candidate host lane may use a whole visible fieldset
+        # release line. No token joining, URL-less list, notes, or request
+        # input. Keep a franchise colon as part of the film title.
+        labels = [detail_release(d)]
+        for line in set(d["fieldsetText"].splitlines()):
+            line = line.strip()
+            if not 4 <= len(line) <= 240:
+                continue
+            row = re.fullmatch(
+                r"([^()\[\]{}<>]{1,150})\s+\(((?:19|20)\d{2})\)(?:\s+(.+))?", line)
+            if not row:
+                continue
+            title, year, tail = row.groups()
+            if tail is not None:
+                descriptors = parse_release(tail)
+                display_release = (
+                    re.search(r"(?<!\w)(?:480|576|720|1080|1440|2160|4320)[pi](?!\w)",tail,re.I)
+                    and re.search(r"(?<!\d)\d{1,2}:[0-5]\d:[0-5]\d(?!\d)",tail))
+                if (re.search(r"\b(?:19|20)\d{2}\b",tail)
+                        or not (descriptors.source or descriptors.codec or display_release)):
+                    continue
+            parsed = parse_release(line)
+            if parsed.year == int(year) and parsed.title == parse_release(title).title:
+                labels.append(line)
+        consistent = {}
+        for text in labels:
+            parsed = parse_release(text)
+            if parsed.title and parsed.year is not None:
+                consistent.setdefault((parsed.title,parsed.year),[]).append(text)
+        return min(next(iter(consistent.values()))) if len(consistent)==1 else ""
+
+    groups={};details={};detail_text={};detail_releases={};clicks=[];selected_rows={}; detail_languages={};row_languages={};detail_conflicts={}; scoped_details={}; generic_details={}
     for out in outputs:
         if out.get("error") or out.get("tool")!="evaluate_script":continue
         documents = docs(out.get("output"))
@@ -202,20 +256,16 @@ def filter_gate(outputs,artifacts):
                     or len(documents) != 1):
                 continue
             d = documents[0]
-            if (set(d) != _DETAIL_LANGUAGE_KEYS or type(d["candidate_id"]) is not str
-                    or d["candidate_id"] != sid(d["url"]) or not d["candidate_id"]
-                    or type(d["title"]) is not str or len(d["title"]) > 400
-                    or type(d["fieldsetText"]) is not str or not 0 < len(d["fieldsetText"]) <= 8192
-                    or type(d["document_locale"]) is not str or len(d["document_locale"]) > 64
-                    or (d["downloaderChecked"] is not None and type(d["downloaderChecked"]) is not bool)
-                    or type(d["candidate_languages"]) is not list or len(d["candidate_languages"]) > 12
-                    or not all(type(v) is str and 0 < len(v) <= 64 for v in d["candidate_languages"])):
+            if not _fixed_detail_shape(d) or d["candidate_id"] != sid(d["url"]):
                 continue
         for d in documents:
-            # A nested tool result can never supply the new columns on its
-            # own. Preserve any actual legacy language fields in that result.
+            # This shape identifies the selected pre-click detail only. An
+            # unverified tool result never gets to assert candidate_languages.
+            generic_detail = (scope is None and _fixed_detail_shape(d)
+                              and d["candidate_id"] == sid(d["url"]))
             if scope is None and ("candidate_languages" in d or "document_locale" in d):
-                if not any(k in d for k in ("lang", "language", "language_code", "languageCode")):
+                if not generic_detail and not any(
+                        k in d for k in ("lang", "language", "language_code", "languageCode")):
                     continue
             u=url(d.get("url"))
             event=out["event"]
@@ -224,6 +274,13 @@ def filter_gate(outputs,artifacts):
                     and re.search(r"/subtitles/\d+(?:/|$)", u.path)
                     and d.get("btnVisible") is True and isinstance(d.get("fieldsetText"),str)
                     and d["fieldsetText"] and sid(d.get("downloadHref"))==did):
+                if generic_detail:
+                    generic_details[(did,event)] = (out.get("host_page_id"), u.geturl(),
+                                                    url(d["downloadHref"]).geturl(),
+                                                    post_detail_release(d), d["fieldsetText"])
+                    # No candidate language, release, or detail proof from this
+                    # generic shape unless the independent later read matches.
+                    continue
                 details.setdefault(did,[]).append(event)
                 detail_text[(did,event)]=d["fieldsetText"]
                 if scope is not None:
@@ -244,7 +301,8 @@ def filter_gate(outputs,artifacts):
             if d.get("clicked") is True:
                 cid=sid(d.get("pageUrl"))
                 if cid and str(d.get("id"))==cid and sid(d.get("href"))==cid and "downloaderChecked" in d and d["downloaderChecked"] in (False,None):
-                    clicks.append((cid,event,d["pageUrl"],out.get("host_page_id"),url(d["href"]).geturl()))
+                    clicks.append((cid,event,d["pageUrl"],out.get("host_page_id"),url(d["href"]).geturl(),
+                                   d["downloaderChecked"] is False or d["downloaderChecked"] is None))
             if not u:continue
             heading=str(d.get("heading",""))
             filtered=bool(re.search(r"(?:^|/)sublanguageid-eng(?:/|$)",u.path) and re.search(r"\benglish\b",heading,re.I))
@@ -320,7 +378,7 @@ def filter_gate(outputs,artifacts):
     chosen="";chosen_release="";chosen_page="";click_ok=False;selected_list_ok=False;compared_groups=0;compared_details=0;compared_labels=0;missing_group=0
     chosen_details=[]; release_rows={}; compared_ids=set()
     if len(clicks)==1:
-        chosen,event,chosen_page,click_page_id,click_href=clicks[0]
+        chosen,event,chosen_page,click_page_id,click_href,strict_click=clicks[0]
         matching=[g for g in groups.values() if chosen in g["ids"] and any(max(g["events"])<x<event for x in details.get(chosen,[]))]
         click_ok=len(matching)==1
         if click_ok:
@@ -338,8 +396,11 @@ def filter_gate(outputs,artifacts):
     # Bind the chosen language evidence to an observed detail and ordinary click.
     # No exhaustive scan, total count, terminal page or unique search group required.
     click_ok=False;chosen_release="";chosen_details=[];chosen_language=None
+    host_probe = None
+    post_release = None
+    ids={sid(x) for x in artifacts[0].get("candidate_refs",[])}-{""} if len(artifacts)==1 and artifacts[0].get("copied_to_job") is True else set()
     if len(clicks)==1:
-        chosen,event,chosen_page,click_page_id,click_href=clicks[0]
+        chosen,event,chosen_page,click_page_id,click_href,strict_click=clicks[0]
         rows=[(e,label,en) for e,label,en in selected_rows.get(chosen,[]) if e<event]
         labels={label for e,label,en in rows}
         observed = set().union(*(langs for e,langs in row_languages.get(chosen,[]) if e<event),
@@ -350,6 +411,37 @@ def filter_gate(outputs,artifacts):
         exact_scopes = {w for (cid,e),w in scoped_details.items() if cid==chosen and e<event}
         scoped_match = (not exact_scopes or exact_scopes ==
                         {(click_page_id, click_url.hostname, click_url.path.rstrip("/"), click_href)})
+        selected_generic = {g for (cid,e),g in generic_details.items() if cid==chosen and e<event}
+        conflict = any(e<event for e in detail_conflicts.get(chosen,[]))
+        # Only supplement a completed, already bound candidate lacking
+        # language. Do not rescue conflicting legacy or scoped evidence.
+        if (type(click_page_id) is int and strict_click and ids=={chosen} and scoped_match and not conflict
+                and not observed and not labels and len(selected_generic)==1
+                and not any(out["event"]>event for out in outputs)):
+            old_page, old_url, old_href, old_release, old_text = next(iter(selected_generic))
+            if (old_page,old_url,old_href)!=(click_page_id,click_url.geturl(),click_href):
+                old_release = ""
+            identity = parse_release(old_release)
+            if identity.title and identity.year is not None:
+                host_probe = (event, click_page_id, click_url.geturl(), click_href, chosen)
+                if (type(post_click) is HostPostClickDetail
+                        and type(post_click.click_event) is int and type(post_click.page_id) is int
+                        and (post_click.click_event,post_click.page_id)==host_probe[:2]
+                        and type(post_click.document_epoch_ms) in (int,float)
+                        and 0 < post_click.document_epoch_ms < 10**15
+                        and _fixed_detail_shape(post_click.detail)):
+                    d = post_click.detail
+                    pu, ph = url(d["url"]), url(d["downloadHref"])
+                    if (pu and ph and (pu.geturl(),ph.geturl(),d["candidate_id"]) == host_probe[2:]
+                            and d["downloaderChecked"] in (False,None)):
+                        proof_release = post_detail_release(d)
+                        after = parse_release(proof_release)
+                        if (identity.title,identity.year)==(after.title,after.year):
+                            post_languages = observed_languages(d,d["url"],explicit=d["candidate_languages"])
+                            if len(post_languages)==1:
+                                observed = post_languages
+                                post_release = old_release
+                                post_texts = [old_text,d["fieldsetText"]]
         if (len(labels)<=1 and len(observed)==1 and scoped_match
                 and not any(e<event for e in detail_conflicts.get(chosen,[]))):
             chosen_language=next(iter(observed))
@@ -357,10 +449,14 @@ def filter_gate(outputs,artifacts):
             language_events=[x for x in detail_events if (chosen,x) in detail_languages]
             language_ok=valid_source_language(chosen_language)
             chosen_details=[detail_text[(chosen,x)] for x in detail_events]
+            if post_release is not None:
+                chosen_details.extend(post_texts)
             # List evidence is optional when the selected first-party detail
             # identifies the movie/language and binds the same ordinary download.
             # Still reject contradictory observed rows and explicit languages.
-            if labels:
+            if post_release is not None:
+                chosen_release=post_release
+            elif labels:
                 chosen_release=next(iter(labels))
             else:
                 observed={detail_releases[(chosen,x)] for x in language_events
@@ -370,9 +466,8 @@ def filter_gate(outputs,artifacts):
                 if len(identities)==1:
                     chosen_release=sorted(observed)[0]
             click_ok=bool(chosen_details and language_ok and chosen_release)
-    ids={sid(x) for x in artifacts[0].get("candidate_refs",[])}-{""} if len(artifacts)==1 and artifacts[0].get("copied_to_job") is True else set()
     download_ok=bool(click_ok and ids=={chosen})
-    return {"accepted":download_ok,"reason":("SELECTED_ENGLISH_AND_DOWNLOAD_BOUND" if chosen_language=="en" else "SELECTED_LANGUAGE_AND_DOWNLOAD_BOUND") if download_ok else "DOWNLOAD_UNVERIFIED" if click_ok else "SELECTED_CANDIDATE_UNBOUND","chosen_candidate":chosen,"chosen_language":chosen_language,"chosen_release":chosen_release,"chosen_page":chosen_page,"selected_list_verified":selected_list_ok,"english_list_verified":list_ok,"scoped_count_matches_unique_rows":count_ok,"pagination_terminal_verified":list_ok,"english_candidates":len(complete[0]["ids"]) if list_ok else 0,"english_rows_observed":len(next(iter(groups.values()))["ids"]) if len(groups)==1 else 0,"ordinary_click_bound":click_ok,"download_verified":download_ok,"detail_candidates":len(details),"distinct_release_groups_compared":compared_groups,"candidate_details_compared_before_click":compared_details,"distinct_observed_release_labels_compared":compared_labels,"compared_candidates_missing_group":missing_group,"release_compatibility_verified":False,"chosen_detail_texts":chosen_details,"release_rows":release_rows,"compared_candidate_ids":sorted(compared_ids)}
+    return {"accepted":download_ok,"reason":("SELECTED_ENGLISH_AND_DOWNLOAD_BOUND" if chosen_language=="en" else "SELECTED_LANGUAGE_AND_DOWNLOAD_BOUND") if download_ok else "DOWNLOAD_UNVERIFIED" if click_ok else "SELECTED_CANDIDATE_UNBOUND","chosen_candidate":chosen,"chosen_language":chosen_language,"chosen_release":chosen_release,"chosen_page":chosen_page,"selected_list_verified":selected_list_ok,"english_list_verified":list_ok,"scoped_count_matches_unique_rows":count_ok,"pagination_terminal_verified":list_ok,"english_candidates":len(complete[0]["ids"]) if list_ok else 0,"english_rows_observed":len(next(iter(groups.values()))["ids"]) if len(groups)==1 else 0,"ordinary_click_bound":click_ok,"download_verified":download_ok,"host_post_click_probe":host_probe,"host_post_click_used":post_release is not None,"detail_candidates":len(details),"distinct_release_groups_compared":compared_groups,"candidate_details_compared_before_click":compared_details,"distinct_observed_release_labels_compared":compared_labels,"compared_candidates_missing_group":missing_group,"release_compatibility_verified":False,"chosen_detail_texts":chosen_details,"release_rows":release_rows,"compared_candidate_ids":sorted(compared_ids)}
 
 class ConfirmedCandidateMismatch(AgyEnglishUnavailable):
     """A completed, independently bound candidate with conflicting evidence."""
@@ -419,10 +514,10 @@ class BrowserRequest:
             "duration": duration_seconds, "duration_unit": "seconds",
             "fps": fps,
         }, ensure_ascii=True) + (
-            "\\nFor step 3 pass the following JSON string unchanged as evaluate_script Arguments.function, "
+            "\nFor step 3 pass the following JSON string unchanged as evaluate_script Arguments.function, "
             "with the same observed numeric pageId. This detail’s candidate_languages can inform ranking; "
             "document_locale is not a subtitle language. The function only reads the detail. "
-            "Use the existing separate ordinary Download action in step 4.\\n"
+            "Use the existing separate ordinary Download action in step 4.\n"
             + json.dumps(DETAIL_LANGUAGE_QUERY)
         )
 
@@ -439,6 +534,9 @@ class BrowserEvidence:
     # True only if the native producer independently observed a fresh download
     # tied to its unique invocation; not a field supplied by the model.
     fresh_download_verified: bool
+    # Set only by the Owner after the ordinary click and fresh artifact;
+    # never an evaluate_script/model output or a prior-run reconstruction.
+    host_post_click: HostPostClickDetail | None = None
 
 
 NativeRunner = Callable[[BrowserRequest, Path], BrowserEvidence]
@@ -638,7 +736,7 @@ def verify_evidence(request: BrowserRequest, proof: BrowserEvidence, *, observat
             or a.get("bytes") != len(proof.download_bytes)):
         raise AgyEnglishUnavailable("AGY_EN_ARTIFACT_HASH_MISMATCH")
     try:
-        gate = filter_gate(proof.outcomes, proof.artifacts)
+        gate = filter_gate(proof.outcomes, proof.artifacts, post_click=proof.host_post_click)
     except (TypeError, ValueError, KeyError, AttributeError):
         raise AgyEnglishUnavailable("AGY_EN_EVIDENCE_INVALID") from None
     if not gate["accepted"] or not gate["chosen_release"]:
@@ -684,6 +782,10 @@ def verify_evidence(request: BrowserRequest, proof: BrowserEvidence, *, observat
         raise AgyEnglishUnavailable("AGY_EN_EXCLUDED_SOURCE_SELECTED")
     if observation is not None:
         observation.update(measured)
+    host_release_mismatch = (
+        gate["host_post_click_used"] and "AGY_EN_MEDIA_RELEASE_MISMATCH" in warnings)
+    if host_release_mismatch and not reject_bound_conflict:
+        raise AgyEnglishUnavailable("AGY_EN_MEDIA_RELEASE_MISMATCH")
     if reject_bound_conflict:
         selected = parse_release(gate["chosen_release"])
         target = preferred_media_release(request.media)
@@ -696,7 +798,7 @@ def verify_evidence(request: BrowserRequest, proof: BrowserEvidence, *, observat
             measured_probe and "AGY_EN_MEDIA_RELEASE_MISMATCH" in warnings
             and measured["last_cue_ms"] - proof.duration_seconds * 1000 >= 60_000
         )
-        if (explicit_wrong_year or "AGY_EN_EXPLICIT_RUNTIME_CONFLICT" in warnings
+        if (host_release_mismatch or explicit_wrong_year or "AGY_EN_EXPLICIT_RUNTIME_CONFLICT" in warnings
                 or "AGY_EN_FULL_EXTERNAL_OPENING_ONLY" in warnings
                 or release_mismatch_with_overrun):
             raise ConfirmedCandidateMismatch(gate["chosen_candidate"],
