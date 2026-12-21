@@ -12,6 +12,7 @@ from __future__ import annotations
 
 from concurrent.futures import Future, ThreadPoolExecutor
 from contextlib import ExitStack
+from dataclasses import dataclass
 import hashlib
 import json
 import os
@@ -26,7 +27,7 @@ from typing import Callable, Mapping
 from assumed_source_handoff import AssumedEnglishSubtitle
 from cue_pipeline import apply_translations, parse_cues
 from lean120_api import ModelProfile
-from translator_gateway import (Runner, _prompt, preflight_provider, provider_enabled,
+from translator_gateway import (AgyReturnedInvalidStructure, Runner, _prompt, preflight_provider, provider_enabled,
                                 quota_process_context, translate_window)
 from progressive_handoff import ProgressiveSubtitleSession, SubtitleRevision, TranslationWindow
 
@@ -131,6 +132,18 @@ _NEON_PROFILE = ModelProfile("antigravity", "gemini-4-neon-low", "low")
 _SONNET_PROFILE = ModelProfile("antigravity", "claude-sonnet-5-5-medium", "medium")
 
 
+def _attended_pinned_profile(folder: Path, selected_profile: ModelProfile,
+                             decision: _AttendedWindowReplacement) -> ModelProfile:
+    """Existing anchored pin only; the attended path never selects a route."""
+    pin = _read_execution_route(folder, decision.job)
+    route_file = folder / _EXECUTION_ROUTE_NAME
+    if (selected_profile != _NEON_PROFILE or pin not in (_NEON_PROFILE, _SONNET_PROFILE)
+            or pin.model != decision.model or
+            hashlib.sha256(route_file.read_bytes()).hexdigest() != decision.route_sha256):
+        raise ValueError("AUTO_LEAN120_ATTENDED_REPLACEMENT_ROUTE_MISMATCH")
+    return pin
+
+
 def quota_choice(context):
     # The optional probe module is only required when the feature is enabled.
     from antigravity_quota import quota_choice as read_choice
@@ -181,6 +194,23 @@ RETRYABLE_PREFLIGHT_REASONS = frozenset({
 
 class Lean120PreflightUnavailable(ValueError):
     """Local admission failed before this invocation claimed new provider work."""
+
+
+@dataclass(frozen=True)
+class _AttendedWindowReplacement:
+    """Internal handoff after the existing Owner-local custody validates evidence."""
+
+    event_id: str
+    job: str
+    window: int
+    source_sha256: str
+    model: str
+    trace_sha256: str
+    event_sha256: str
+    claim_sha256: str
+    inflight_sha256: str
+    route_sha256: str
+    cue_ids_sha256: str
 
 
 class AutomaticLean120Worker:
@@ -366,6 +396,7 @@ class AutomaticLean120Worker:
             capture_done: Event | None = None,
             _quota_route_for_run: bool = True,
             _inherited_route: ModelProfile | None = None,
+            _attended_replacement: _AttendedWindowReplacement | None = None,
             ) -> SubtitleRevision:
         if capture_next is not None and not callable(capture_next):
             raise ValueError("AUTO_LEAN120_CAPTURE_CALLBACK_INVALID")
@@ -407,6 +438,18 @@ class AutomaticLean120Worker:
         # This EXACT job remains protected by its own active.lock and
         # batch-XXXX.inflight checks below, so no ambiguous batch is replayed.
         folder = self.state_root / digest
+        attended = _attended_replacement
+        if attended is not None and (
+                type(attended) is not _AttendedWindowReplacement or
+                attended.job != digest or attended.source_sha256 != source.source_sha256 or
+                type(attended.window) is not int or not 1 <= attended.window <= len(session.windows) or
+                len(session.windows[attended.window - 1].ids) != 120 or
+                hashlib.sha256(_json_bytes(session.windows[attended.window - 1].ids)).hexdigest()
+                    != attended.cue_ids_sha256 or
+                not folder.is_dir() or folder.is_symlink() or
+                on_revision is not None or max_new_windows is not None or
+                embedded_continuation or capture_next is not None or _inherited_route is not None):
+            raise ValueError("AUTO_LEAN120_ATTENDED_REPLACEMENT_SCOPE_MISMATCH")
         if self.quota_route_enabled and folder.is_symlink():
             raise ValueError("AUTO_LEAN120_PROFILE_STATE_INVALID")
         opted_in = ((_quota_route_for_run or _inherited_route is not None) and self.quota_route_enabled
@@ -528,12 +571,16 @@ class AutomaticLean120Worker:
                 trace("P2_AGY_WINDOW_END", elapsed_ms=round((monotonic()-started)*1000),
                       outcome=outcome)
 
-        def translated_result(window: TranslationWindow) -> dict[int, str]:
-            nonlocal capture_future
+        def translated_result(window: TranslationWindow, *, retained_only: bool = False) -> dict[int, str]:
+            nonlocal capture_future, route_context, execution_profile
             version = window.number
             inflight = folder / f"batch-{version:04d}.inflight"
             ready = folder / f"result-{version:04d}.json"
+            terminal = folder / f"batch-{version:04d}.returned-invalid.json"
+            replacement = folder / f"batch-{version:04d}.replacement.json"
             if ready.exists():
+                if attended is not None and version == attended.window:
+                    raise ValueError("AUTO_LEAN120_ATTENDED_REPLACEMENT_STATE_CHANGED")
                 if not inflight.is_file() or ready.is_symlink() or not ready.is_file() or not 0 < ready.stat().st_size <= 256 * 1024:
                     raise ValueError("AUTO_LEAN120_PARALLEL_RESULT_INVALID")
                 data = json.loads(ready.read_bytes())
@@ -555,10 +602,63 @@ class AutomaticLean120Worker:
                     translations[expected] = row["vi"]
                 apply_translations(window.target, {str(k): v for k, v in translations.items()})
                 return translations
-            if inflight.exists():
+            if retained_only:
+                raise ValueError("AUTO_LEAN120_ATTENDED_READY_RESULT_REQUIRED")
+            if attended is not None:
+                if (version != attended.window or not inflight.is_file() or inflight.is_symlink()
+                        or inflight.stat().st_size > 1024 or ready.is_symlink()
+                        or any(p.exists() or p.is_symlink() for p in (terminal, replacement))):
+                    raise ValueError("AUTO_LEAN120_ATTENDED_REPLACEMENT_STATE_CHANGED")
+                claim = inflight.read_bytes()
+                if (hashlib.sha256(claim).hexdigest() != attended.inflight_sha256
+                        or json.loads(claim) != {"schema": "TTV-P2-INFLIGHT-V1",
+                                                  "job": digest, "version": version}):
+                    raise ValueError("AUTO_LEAN120_ATTENDED_REPLACEMENT_CLAIM_MISMATCH")
+                # The original anchored pin is the route evidence. Use the
+                # existing no-credits context without the fresh-route selector.
+                pin = _attended_pinned_profile(folder, selected_profile, attended)
+                route_context = route_resources.enter_context(quota_process_context())
+                route_context.validate()
+                execution_profile = pin
+                failure = _json_bytes({
+                    "schema": "TTV-P2-ATTENDED-RETURNED-UNUSABLE-V1",
+                    "job": digest, "version": version, "event_id": attended.event_id,
+                    "source_sha256": source.source_sha256, "cue_ids": window.ids,
+                    "provider": execution_profile.provider, "model": execution_profile.model,
+                    "thinking_level": execution_profile.thinking_level,
+                    "route_sha256": attended.route_sha256,
+                    "cue_ids_sha256": attended.cue_ids_sha256,
+                    "original_claim": json.loads(claim),
+                    "original_claim_sha256": attended.inflight_sha256,
+                    "blocked_event_sha256": attended.event_sha256,
+                    "owner_claim_sha256": attended.claim_sha256,
+                    "trace_sha256": attended.trace_sha256,
+                    "raw_original_terminal_retained": False,
+                })
+                _write_new_synced(terminal, failure)
+                _write_new_synced(replacement, _json_bytes({
+                    "schema": "TTV-P2-REPLACEMENT-V1", "job": digest,
+                    "version": version, "attempt": 2,
+                    "original_failure_sha256": hashlib.sha256(failure).hexdigest(),
+                }))
+                checkpoint = folder / f"batch-{version:04d}.json"
+                if (inflight.is_symlink() or inflight.read_bytes() != claim
+                        or any(p.exists() or p.is_symlink() for p in (ready, checkpoint))):
+                    raise ValueError("AUTO_LEAN120_ATTENDED_REPLACEMENT_STATE_CHANGED")
+                if _attended_pinned_profile(folder, selected_profile, attended) != pin:
+                    raise ValueError("AUTO_LEAN120_ATTENDED_REPLACEMENT_ROUTE_MISMATCH")
+                translations = provider(window)  # No automatic fallback in the attended mode.
+                rows = [{"id": i, "vi": translations[i]} for i in window.ids]
+                _commit_new(ready, _json_bytes({
+                    "schema": "TTV-P2-LEAN120-RESULT-V1", "job": digest, "version": version,
+                    "translations": rows, "sha256": hashlib.sha256(_json_bytes(rows)).hexdigest(),
+                }))
+                return translations
+            if any(p.exists() or p.is_symlink() for p in (inflight, terminal, replacement)):
                 raise ValueError("AUTO_LEAN120_UNCERTAIN_BATCH_MANUAL_RECONCILE")
-            _write_new_synced(inflight, _json_bytes({
-                "schema": "TTV-P2-INFLIGHT-V1", "job": digest, "version": version}))
+            original_claim = _json_bytes({
+                "schema": "TTV-P2-INFLIGHT-V1", "job": digest, "version": version})
+            _write_new_synced(inflight, original_claim)
             # Existing pool only: fresh single-window job, immutable source lookahead.
             if (capture_next is not None and pool is not None and len(session.windows) == 1
                     and capture_future is None):
@@ -574,7 +674,20 @@ class AutomaticLean120Worker:
                         except Exception:
                             pass
             try:
-                translations = provider(window)
+                try:
+                    translations = provider(window)
+                except AgyReturnedInvalidStructure as exc:
+                    # Diagnostic only; no new translation effect on ordinary requests.
+                    if exc.prompt_sha256 is not None and exc.stdout_sha256 is not None:
+                        _write_new_synced(folder / f"batch-{version:04d}.terminal.json", _json_bytes({
+                            "schema": "TTV-P2-RETURNED-INVALID-V1", "job": digest,
+                            "version": version, "source_sha256": source.source_sha256,
+                            "cue_ids": window.ids, "model": execution_profile.model,
+                            "original_claim_sha256": hashlib.sha256(original_claim).hexdigest(),
+                            "prompt_sha256": exc.prompt_sha256, "stdout_sha256": exc.stdout_sha256,
+                            "field_kind": exc.kind,
+                        }))
+                    raise
             finally:
                 if capture_done is not None:
                     capture_done.set()
@@ -586,7 +699,24 @@ class AutomaticLean120Worker:
             return translations
 
         try:
-            if self.parallel_batches > 1 and max_new_windows is None:
+            attended_end = None
+            if attended is not None:
+                target = attended.window
+                for path in (folder / f"batch-{target:04d}.json", folder / f"result-{target:04d}.json"):
+                    if path.exists() or path.is_symlink():
+                        raise ValueError("AUTO_LEAN120_ATTENDED_REPLACEMENT_STATE_CHANGED")
+                attended_end = target
+                # At most the remaining two windows in the original bounded
+                # parallel group, read and checked offline before any call.
+                for pending in session.windows[target:target + 2]:
+                    candidate = folder / f"result-{pending.number:04d}.json"
+                    if candidate.is_symlink():
+                        raise ValueError("AUTO_LEAN120_ATTENDED_REPLACEMENT_STATE_CHANGED")
+                    if not candidate.exists():
+                        break
+                    translated_result(pending, retained_only=True)
+                    attended_end = pending.number
+            if attended is None and self.parallel_batches > 1 and max_new_windows is None:
                 pool = ThreadPoolExecutor(max_workers=self.parallel_batches)
             for window in session.windows:
                 # Pilot means the FIRST window of this source across ALL
@@ -595,6 +725,8 @@ class AutomaticLean120Worker:
                 if max_new_windows is not None and window.number > max_new_windows:
                     break
                 version = window.number
+                if attended_end is not None and version > attended_end:
+                    break
                 checkpoint = folder / f"batch-{version:04d}.json"
                 inflight = folder / f"batch-{version:04d}.inflight"
                 if checkpoint.is_file():
@@ -623,7 +755,11 @@ class AutomaticLean120Worker:
                     # deleting its in-flight marker is fully recoverable.
                     inflight.unlink(missing_ok=True)
                 else:
-                    if version == 1 or pool is None:
+                    if attended is not None:
+                        if version < attended.window:
+                            raise ValueError("AUTO_LEAN120_ATTENDED_PRIOR_CHECKPOINT_REQUIRED")
+                        translations = translated_result(window, retained_only=version > attended.window)
+                    elif version == 1 or pool is None:
                         # First window stays serial, but uses the same durable
                         # result-before-checkpoint path as all later windows.
                         ensure_new_provider(version)
@@ -667,7 +803,7 @@ class AutomaticLean120Worker:
             if final is None:
                 raise ValueError("AUTO_LEAN120_INCOMPLETE")
             if not final.complete:
-                if max_new_windows is None:
+                if max_new_windows is None and attended is None:
                     raise ValueError("AUTO_LEAN120_INCOMPLETE")
                 # Partial cumulative SRT has already passed strict commit QA.
                 # No vi-final.srt is written until the full film is complete.
