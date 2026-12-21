@@ -31,6 +31,29 @@ class CueQATests(unittest.TestCase):
         raw = b"\xef\xbb\xbf" + SRT.replace(b"\n", b"\r\n")
         self.assertEqual(len(parse_cues(raw, "srt")), 2)
 
+    def test_srt_ignores_only_document_padding_and_keeps_caption_whitespace(self):
+        source = SRT.replace(b"Hello\n", b"  Hello \t\n").replace(b"back\n", b"back  \t\n")
+        padded = b" \t\n\n" + source + b"\n" + b" " * 145 + b"\n\t \n \t\n"
+        padded = b"\xef\xbb\xbf" + padded.replace(b"\n", b"\r\n")
+        cues = parse_cues(padded, "srt")
+        self.assertEqual(cues, parse_cues(source, "srt"))
+        self.assertEqual([c.text for c in cues], ["  Hello \t", "Welcome back  \t"])
+        self.assertEqual(render(cues, "srt"), source)
+
+    def test_srt_padding_does_not_hide_nonblank_or_malformed_blocks(self):
+        tail = b"\n \t\n" + b" " * 145 + b"\n"
+        for malformed, reason in (
+            (SRT + b"\nnot a cue\n", "SRT_SEQUENCE_REQUIRED"),
+            (SRT + b"\n3\n00:00:05,000 --> 00:00:04,000\nWrong\n", "INVALID_CUE_DURATION_OR_ORDER"),
+            (SRT + b"\n3\n00:00:05,000 --> 00:00:06,000\n", "SRT_SEQUENCE_REQUIRED"),
+            (SRT + b"\n \t\nnot interior padding\n", "SRT_SEQUENCE_REQUIRED"),
+            (b" \t\n\t ", "NO_CUES_OR_TOO_MANY"),
+        ):
+            with self.subTest(reason=reason), self.assertRaisesRegex(ValueError, reason):
+                parse_cues(malformed + tail, "srt")
+        with self.assertRaises(ValueError):
+            parse_cues(VTT + tail, "vtt")
+
     def test_malformed_utf8_rejected(self):
         with self.assertRaisesRegex(ValueError, "UTF8_REQUIRED"):
             parse_cues(b"\xff", "srt")
