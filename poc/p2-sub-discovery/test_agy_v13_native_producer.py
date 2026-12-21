@@ -1327,6 +1327,135 @@ class NativeProducerTests(unittest.TestCase):
         with self.assertRaisesRegex(AgyEnglishUnavailable,"AGY_EN_MEDIA_RELEASE_MISMATCH"):
             verify_evidence(BrowserRequest(media),wrong)
 
+    def test_host_post_click_treats_coherent_located_rows_as_hints_only(self):
+        from agy_v13_browser_evidence import HostPostClickDetail, filter_gate, verify_evidence
+        from test_agy_v13_browser_evidence import LIST, URL, out
+
+        media = replace(MEDIA,filename="Fiction.Saga.The.Voyage.2017.1080p.WEB-DL.x264-GRP.mkv")
+        base = replace(compact_croatian_proof(),media=media)
+        page = URL + "/en/subtitles/111/fiction-example"
+        href = URL + "/en/subtitleserve/sub/111"
+        release = "Fiction Saga: The Voyage (2017) [Stereo & extras] 1080i · 01:50:00"
+        # Retained structural case: valid search URL and one chosen row,
+        # generic ordinary detail has identity only, same tab and exact click.
+        generic = {"url":page,"candidate_id":"111","title":"OpenSubtitles Viewer",
+                   "btnVisible":True,"fieldsetText":release+"\n"+release,"downloadHref":href,
+                   "downloaderChecked":None,"candidate_languages":[],"document_locale":"en"}
+        click = {"clicked":True,"id":"111","pageUrl":page,"href":href,"downloaderChecked":False}
+        search = URL+"/en/search/sublanguageid-all/fiction"
+        row = {"href":page,"lang":"en","code":"eng","release":
+               "Fiction.Saga.The.Voyage.2017.1080p.WEB-DL.x264-GRP.srt"}
+
+        def trace(*rows, url=search, detail=generic):
+            listing = {"heading":"Example Results English","rows":list(rows)}
+            if url is not None:
+                listing["url"] = url
+            return (out(19,listing),out(25,detail)|{"host_page_id":7},
+                    out(28,click)|{"host_page_id":7})
+
+        def host(*languages):
+            return HostPostClickDetail(28,7,1760000000000,
+                                       generic|{"candidate_languages":list(languages)})
+
+        probe = (28,7,page,href,"111")
+        for rows, route in (((row,),search),
+                            ((row|{"release":""},),search),
+                            ((row|{"lang":"","code":""},),LIST),
+                            ((row,),None), ((),search)):
+            with self.subTest(rows=rows,route=route):
+                events = trace(*rows,url=route)
+                before = filter_gate(events,base.artifacts)
+                self.assertEqual(before["host_post_click_probe"],probe)
+                self.assertFalse(before["accepted"])  # Not a reclassified old artifact.
+                self.assertFalse(filter_gate(events,base.artifacts,post_click=host())["accepted"])
+                freshest = replace(base,outcomes=events,host_post_click=host("English"))
+                self.assertEqual(verify_evidence(BrowserRequest(media),freshest).language,"en")
+
+        # Same recognized language, conflicting/ambiguous/titleless-year release hints.
+        for bad in (
+            (row|{"release":"Different.Movie.2017.1080p"},),
+            (row|{"release":"Fiction.Saga.The.Voyage.2018.1080p"},),
+            (row|{"release":"Fiction Saga The Voyage"},),
+            (row|{"rel":"Fiction.Saga.The.Voyage.2017.720p.WEBRip"},),
+            (row|{"code":"bg"},),
+        ):
+            with self.subTest(bad=bad):
+                gate = filter_gate(trace(*bad),base.artifacts,post_click=host("English"))
+                self.assertFalse(gate["accepted"])
+                self.assertIsNone(gate["host_post_click_probe"])
+
+        # A single coherent row-language hint never overrides an independently
+        # observed contrary candidate. A specific host language may refine a
+        # compatible generic hint; a row cannot invent host specificity.
+        def language_gate(hint, actual):
+            return filter_gate(trace(row|{"lang":hint,"code":hint}),base.artifacts,
+                               post_click=host(actual))
+        self.assertFalse(language_gate("bg","English")["accepted"])
+        self.assertFalse(language_gate("zh-CN","zh-Hant")["accepted"])
+        self.assertEqual(language_gate("Chinese","zh-CN")["chosen_language"],"zh-Hans")
+        self.assertEqual(language_gate("zh-CN","Chinese")["chosen_language"],"zh")
+        legacy = proof()
+        accepted = filter_gate(legacy.outcomes,legacy.artifacts)
+        self.assertTrue(accepted["accepted"])
+        self.assertIsNone(accepted["host_post_click_probe"])
+
+    def test_exact_located_row_supplies_missing_release_but_never_candidate_language(self):
+        from agy_v13_browser_evidence import HostPostClickDetail, filter_gate, verify_evidence
+        from test_agy_v13_browser_evidence import URL, out
+
+        media = replace(MEDIA,filename="Fiction.Saga.The.Voyage.2017.1080p.WEB-DL.x264-GRP.mkv")
+        base = replace(compact_croatian_proof(),media=media)
+        page = URL+"/en/subtitles/111/fiction-example-en"
+        href = URL+"/en/subtitleserve/sub/111"
+        detailed = "Fiction Saga: The Voyage (2017) [Stereo & extras] 1080i · 01:50:00"
+        contradictory = "Different Movie (2017) 1080p 01:50:00"
+        generic = {"url":page,"candidate_id":"111","title":"OpenSubtitles Viewer",
+                   "btnVisible":True,"fieldsetText":"Visible download","downloadHref":href,
+                   "downloaderChecked":None,"candidate_languages":[],"document_locale":"en"}
+        clicked = {"clicked":True,"id":"111","pageUrl":page,"href":href,"downloaderChecked":False}
+        row = {"href":page,"lang":"en","code":"en","release":
+               "Fiction.Saga.The.Voyage.2017.1080p.WEB-DL.x264-GRP.srt"}
+
+        def trace(row=row, *, route=True, pinned=True, pre=generic):
+            doc = {"rows":[row]}
+            if route:
+                doc["url"] = URL+"/en/search/sublanguageid-all/fiction"
+            hint = out(19,doc)
+            if pinned:
+                hint["host_page_id"] = 7
+            return (hint,out(25,pre)|{"host_page_id":7},out(28,clicked)|{"host_page_id":7})
+
+        def host(text=None, langs=("English",)):
+            detail = generic|{"candidate_languages":list(langs)}
+            if text is not None:
+                detail["fieldsetText"] = text
+            return HostPostClickDetail(28,7,1760000000000,detail)
+
+        # Real retained-shaped case: neither generic nor post fieldset needs
+        # to duplicate the already qualified, exact row release identity.
+        events = trace()
+        probe = filter_gate(events,base.artifacts)
+        self.assertEqual(probe["host_post_click_probe"],(28,7,page,href,"111"))
+        self.assertFalse(probe["accepted"])
+        for corroboration in (host(),host(detailed)):
+            verified = replace(base,outcomes=events,host_post_click=corroboration)
+            self.assertEqual(verify_evidence(BrowserRequest(media),verified).language,"en")
+        for corroboration in (host(langs=()),host(contradictory),host(detailed+"\n"+contradictory)):
+            self.assertFalse(filter_gate(events,base.artifacts,post_click=corroboration)["accepted"])
+
+        for wrong in (trace(route=False),trace(pinned=False),
+                      trace(row|{"href":page+"?other"}),
+                      trace(pre=generic|{"fieldsetText":contradictory}),
+                      trace(pre=generic|{"fieldsetText":detailed+"\n"+contradictory})):
+            gate = filter_gate(wrong,base.artifacts,post_click=host())
+            self.assertFalse(gate["accepted"])
+            self.assertIsNone(gate["host_post_click_probe"])
+
+        mismatch = replace(base,outcomes=trace(row|{"release":"Different.Movie.2017.1080p.srt"}),
+                           host_post_click=host())
+        with self.assertRaisesRegex(AgyEnglishUnavailable,"AGY_EN_MEDIA_RELEASE_MISMATCH"):
+            verify_evidence(BrowserRequest(media),mismatch)
+
     def test_host_fixed_read_refuses_other_target_page_or_late_raw_tool(self):
         import agy_v13_native_producer as native
         from test_agy_v13_browser_evidence import URL

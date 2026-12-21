@@ -240,8 +240,11 @@ def filter_gate(outputs, artifacts, *, post_click=None):
             parsed = parse_release(text)
             if parsed.title and parsed.year is not None:
                 consistent.setdefault((parsed.title,parsed.year),[]).append(text)
-        return min(next(iter(consistent.values()))) if len(consistent)==1 else ""
+        if not consistent:
+            return ""  # No candidate-local title/year observed.
+        return min(next(iter(consistent.values()))) if len(consistent)==1 else None
 
+    located_rows={}
     groups={};details={};detail_text={};detail_releases={};clicks=[];selected_rows={}; detail_languages={};row_languages={};detail_conflicts={}; scoped_details={}; generic_details={}
     for out in outputs:
         if out.get("error") or out.get("tool")!="evaluate_script":continue
@@ -326,8 +329,14 @@ def filter_gate(outputs, artifacts, *, post_click=None):
                         for field in ("release", "rel"):
                             release = row.get(field)
                             if isinstance(release, str) and release.strip().casefold() not in ("", "unknown", "null"):
-                                selected_rows.setdefault(rid, []).append(
-                                    (event, " ".join(release.casefold().split()), bool(langs)))
+                                label = " ".join(release.casefold().split())
+                                selected_rows.setdefault(rid, []).append((event,label,bool(langs)))
+                                proof_url = url(row.get("href"))
+                                proof_page = out.get("host_page_id")
+                                if (type(proof_page) is int and proof_url.hostname in os_hosts
+                                        and re.search(r"/subtitles/\d+(?:/|$)",proof_url.path)):
+                                    located_rows.setdefault(rid,set()).add(
+                                        (event,label,proof_page,proof_url.geturl()))
             if not filtered:continue
             if type(nxt) is not bool or not isinstance(rows,list) or not rows:continue
             found={sid(x.get("href")) for x in rows if isinstance(x,dict) and lang_en(x.get("lang"))}-{""}
@@ -413,16 +422,31 @@ def filter_gate(outputs, artifacts, *, post_click=None):
                         {(click_page_id, click_url.hostname, click_url.path.rstrip("/"), click_href)})
         selected_generic = {g for (cid,e),g in generic_details.items() if cid==chosen and e<event}
         conflict = any(e<event for e in detail_conflicts.get(chosen,[]))
-        # Only supplement a completed, already bound candidate lacking
-        # language. Do not rescue conflicting legacy or scoped evidence.
+        # Supplement missing candidate detail, not a normal accepted detail.
+        # Coherent row hints constrain the independent Host read; neither the
+        # row alone nor a contradictory hint can establish a source.
         if (type(click_page_id) is int and strict_click and ids=={chosen} and scoped_match and not conflict
-                and not observed and not labels and len(selected_generic)==1
+                and len(observed)<=1 and len(labels)<=1 and len(selected_generic)==1
+                and not any(e<event for e in details.get(chosen,[]))
                 and not any(out["event"]>event for out in outputs)):
             old_page, old_url, old_href, old_release, old_text = next(iter(selected_generic))
-            if (old_page,old_url,old_href)!=(click_page_id,click_url.geturl(),click_href):
-                old_release = ""
-            identity = parse_release(old_release)
-            if identity.title and identity.year is not None:
+            page_scope = (click_page_id,click_url.geturl())
+            pre_matches = ((old_page,old_url,old_href)==(*page_scope,click_href)
+                           and old_release is not None)
+            label = next(iter(labels)) if labels else ""
+            row_locations = {(page,href) for e,text,page,href in located_rows.get(chosen,())
+                             if e<event and text==label}
+            # When the detail omits movie metadata, only the already
+            # recognised row with the exact bound candidate URL/tab supplies
+            # the identity. It still cannot supply candidate-local language.
+            row_release = label if row_locations=={page_scope} else ""
+            anchor = old_release or row_release
+            identity = parse_release(anchor)
+            hint = parse_release(label) if labels else None
+            row_matches = (hint is None or
+                           (hint.title.removeprefix("the "),hint.year)==
+                           (identity.title.removeprefix("the "),identity.year))
+            if pre_matches and identity.title and identity.year is not None and row_matches:
                 host_probe = (event, click_page_id, click_url.geturl(), click_href, chosen)
                 if (type(post_click) is HostPostClickDetail
                         and type(post_click.click_event) is int and type(post_click.page_id) is int
@@ -435,12 +459,18 @@ def filter_gate(outputs, artifacts, *, post_click=None):
                     if (pu and ph and (pu.geturl(),ph.geturl(),d["candidate_id"]) == host_probe[2:]
                             and d["downloaderChecked"] in (False,None)):
                         proof_release = post_detail_release(d)
-                        after = parse_release(proof_release)
-                        if (identity.title,identity.year)==(after.title,after.year):
+                        after = parse_release(proof_release or "")
+                        post_matches = (
+                            proof_release is not None and (
+                                (identity.title.removeprefix("the "),identity.year)==
+                                (after.title.removeprefix("the "),after.year)
+                                or (not proof_release and bool(row_release))))
+                        if post_matches:
                             post_languages = observed_languages(d,d["url"],explicit=d["candidate_languages"])
-                            if len(post_languages)==1:
+                            if (len(post_languages)==1
+                                    and len(compatible_languages(observed | post_languages))==1):
                                 observed = post_languages
-                                post_release = old_release
+                                post_release = anchor
                                 post_texts = [old_text,d["fieldsetText"]]
         if (len(labels)<=1 and len(observed)==1 and scoped_match
                 and not any(e<event for e in detail_conflicts.get(chosen,[]))):
