@@ -20,13 +20,15 @@ import zipfile
 
 from agy_opensubtitles_acquisition import AgyEnglishUnavailable
 from matcher import Media, preferred_media_release, parse_release
-from opensubtitles import Asset, MAX_SUBTITLE_BYTES, SubtitleApiError, validate_timed_text
+from opensubtitles import (Asset, MAX_SUBTITLE_BYTES, SubtitleApiError,
+                           _milliseconds, _repair_provider_srt, validate_timed_text)
 
-RECIPE_VERSION = "V13.6-MULTI-DETAIL-PROVENANCE-1"
+RECIPE_VERSION = "V13.6-MULTI-COVERAGE-1"
 # Retained byte-verification revision. Fresh-acquisition selection rules
 # are deliberately not applied to already accepted receipts.
 LEGACY_VERIFICATION_REVISION = "V13.5-FLAT-ADVISORY-2"
 VERIFICATION_REVISION = "V13.6-MULTI-2"
+ORDER_VERIFICATION_REVISION = "V13.6-MULTI-ORDER-1"
 MODEL = "gemini-4-neon-low"
 THINKING_LEVEL = "low"
 MAX_DOWNLOAD_BYTES = 6 * 1024 * 1024
@@ -40,85 +42,9 @@ RECIPE_V13_4 = "Student Recipe V13.4 Compact. Find one compatible English subtit
 # Prompt-only speed candidate. The independent verifier and retained cache revision are unchanged.
 RECIPE_V13_5 = "Student Recipe V13.5 Fast. Find one compatible English SRT for the exact film on OpenSubtitles.org, using only authorized ttv-browser MCP CDP 9555. For every page-scoped tool, especially evaluate_script, explicitly pass the observed numeric pageId in its arguments even after select_page; reuse it while the task tab is valid, refresh only if the tab changes or its ID is invalid. Only list_pages, select_page, navigate_page, evaluate_script, take_snapshot, click, fill, press_key, wait_for. No guessed URLs, APIs, other providers, remembered IDs, file/shell, login/payment or bypass; stop on denial.\n\nFlexible fast path (aim 6-8 outcomes, 30-50s; not limits or a mandatory tool sequence; never trade correctness for speed):\n1. List the single task tab once; select_page only if needed. Coalesce independent reads on the same page when useful; do not reread confirmed data unless page state changes or material uncertainty remains. Navigate to ordinary https://www.opensubtitles.org/ only if not already on its search page. In one bounded evaluate_script, inspect actual visible search/filter controls (#search_text, #search_submit hints); if clear, fill title+year, select English and submit using ordinary UI in that same action. If unclear, inspect only what's missing.\n2. On actual result page, verify URL sublanguageid-eng and English heading; otherwise follow the visible English filter. One compact DOM read returns {url,heading,page_title,total_english,count_scope,count_label,has_next,next_href,rows:[{href,lang,title,release,fps,badges,release_group,hi}]}. Use actual document.title as page_title, scoped English | N subtitles only for filtered_results count, otherwise null/unknown; next_href actual enabled same-film/filter next link or null. Read sufficient eligible rows, full release text/title attribute, actual FPS/badges/group/HI; blank language stays blank. No exhaustive scan required. Further pages only for material uncertainty.\n3. Rank correct title/year/cut, runtime/timing and completeness ahead of encoding, membership or popularity. Navigate to strongest row's actual href. One detail read returns {url,candidate_id,title,btnVisible,fieldsetText,downloadHref,downloaderChecked} from actual ordinary #bt-dwl-bt candidate detail (release notes/alternatives, runtime/FPS, language, file type). Explicit runtime/cut conflict disqualifies; unknown remains unknown. RIFE interpolated FPS can preserve original timestamps; nominal FPS or encoding difference alone doesn't prove drift; no retiming. Inspect another only if it could change the choice; non-HI tiebreaker.\n4. Use ordinary UI to uncheck optional downloader if checked. In one final bounded evaluate_script recheck candidate ID, visible ordinary #bt-dwl-bt href, checkbox false/null; click once (not beta/preview/installer) and return {clicked:true,pageUrl,href,id,downloaderChecked}. Otherwise stop. Stop browser actions after click. Host verifies actual artifact, English, identity, candidate binding and timeline.\n5. Return ONLY compact JSON {status,release_match,compatibility_uncertainties}; status one of DOWNLOAD_INITIATED, NO_PLAUSIBLE_CANDIDATE, ACCESS_BLOCKED, AUTH_REQUIRED, DOWNLOAD_FAILED, TOOL_UNAVAILABLE, UNKNOWN; release_match EXACT_METADATA/EVIDENCED_COMPATIBLE/UNKNOWN/CONFLICT. Report actual observations only, brief uncertainty, no repeated action list, recipe, prose or extra reporting tools. Click is not download success. No translation or TV effects. Input metadata: "
 
-RECIPE = "Student Recipe V13.6 Multi. Find one best compatible translatable SRT for the exact film on OpenSubtitles.org using the existing authorized ttv-browser MCP CDP 9555. For each page tool explicitly pass the observed numeric pageId even after select_page. Only list_pages, select_page, navigate_page, evaluate_script, take_snapshot, click, fill, press_key, wait_for. No guessed URLs, APIs, other providers, remembered IDs, file/shell, login/payment or bypass; stop on denial.\n\nFlexible fast path (aim 6-8 outcomes, 30-50s; not limits or a mandatory tool sequence; never trade correctness for speed):\n1. List task tab once; select_page only if needed. Coalesce independent reads; do not reread confirmed data unless page state changes. Navigate to the ordinary home search only if needed. Inspect visible controls; if clear, enter title/year, remove restrictive language filters, choose all available languages and submit using ordinary UI in that same action. Never build a search URL or navigate to an unobserved search path. If navigation returns an error, inspect the current tab once: continue if the expected results are visible; otherwise use the observed ordinary form or visible link once. Stop on denial; if still unsuccessful report TOOL_UNAVAILABLE, not a download or no-source result.\n2. Verify actual results are not English-only or otherwise restricted. Read sufficient observed rows across languages: {url,heading,page_title,has_next,next_href,rows:[{href,lang,language_code,title,release,fps,badges,release_group,hi}]}. Capture language label/code from visible metadata inside that candidate's own row, never a page flag or document locale. A candidate URL suffix only corroborates an observed language. Unknown stays unknown. No exhaustive scan; further pages only for material uncertainty. Existing downloaded Vietnamese remains a separate manual lane; choose a source for translation from non-Vietnamese candidates. No required preference for English.\n3. Rank exact film/year/episode/cut, runtime/timing and completeness over encoding, membership or popularity; Prefer a compatible regular (non-HI/SDH) subtitle over HI/SDH; original film language can break a tie. Inspect the strongest actual candidate href using the fixed compact read below. Keep its candidate-local language evidence separate from the document locale; never use a global flag. RIFE interpolated FPS may preserve original timestamps; no retiming. A matching filename alone is weak. If the leading candidate lacks cut/runtime/completeness evidence, compare one other plausible candidate with independent release or language evidence; use one more relevant visible results page if needed. Prefer evidence of a full-film match over an exact filename; a captioned clip or partial cut is not a full-film source. Do not guess completeness from popularity, size or language. If only filename-level evidence remains, return UNKNOWN, not NO_PLAUSIBLE_CANDIDATE. Explicit runtime/cut conflict is a selection concern, not a new post-download local quality gate.\n4. Bind the selected candidate's visible ordinary #bt-dwl-bt href; uncheck optional downloader via ordinary UI if needed. In final scoped action verify matching ID/href and checkbox false/null; click once (not beta/preview/installer) and return {clicked:true,pageUrl,href,id,downloaderChecked}. Stop browser actions after click. Host verifies actual artifact, language, candidate and timeline; click alone is not download success.\n5. Return ONLY compact JSON {status,release_match,compatibility_uncertainties}; status DOWNLOAD_INITIATED, NO_PLAUSIBLE_CANDIDATE, ACCESS_BLOCKED, AUTH_REQUIRED, DOWNLOAD_FAILED, TOOL_UNAVAILABLE, UNKNOWN. Report NO_PLAUSIBLE_CANDIDATE only after checking the available multilingual results, not just EN. release_match EXACT_METADATA/EVIDENCED_COMPATIBLE/UNKNOWN/CONFLICT. No extra reporting tools, translation or TV effects. Input metadata: "
+RECIPE = "Student Recipe V13.6 Multi. Find one best compatible translatable SRT for the exact film on OpenSubtitles.org using the existing authorized ttv-browser MCP CDP 9555. For each page tool explicitly pass the observed numeric pageId even after select_page. Only list_pages, select_page, navigate_page, evaluate_script, take_snapshot, click, fill, press_key, wait_for. No guessed URLs, APIs, other providers, remembered IDs, file/shell, login/payment or bypass; stop on denial.\n\nFlexible fast path (aim 6-8 outcomes, 30-50s; not limits or a mandatory tool sequence; never trade correctness for speed):\n1. List task tab once; select_page only if needed. Coalesce independent reads; do not reread confirmed data unless page state changes. Navigate to the ordinary home search only if needed. Inspect visible controls; if clear, enter title/year, remove restrictive language filters, choose all available languages and submit using ordinary UI in that same action. Never build a search URL or navigate to an unobserved search path. If navigation returns an error, inspect the current tab once: continue if the expected results are visible; otherwise use the observed ordinary form or visible link once. Stop on denial; if still unsuccessful report TOOL_UNAVAILABLE, not a download or no-source result.\n2. Verify actual results are not English-only or otherwise restricted. Read sufficient observed rows across languages: {url,heading,page_title,has_next,next_href,rows:[{href,lang,language_code,title,release,fps,badges,release_group,hi}]}. Read language from each candidate row, not page locale or a global flag. A URL suffix only corroborates explicit language. Unknown stays unknown. No exhaustive scan; further pages only for material uncertainty. Existing downloaded Vietnamese remains a separate manual lane; choose a source for translation from non-Vietnamese candidates. No required preference for English.\n3. Rank exact film/year/episode/cut, runtime/timing and completeness over encoding, membership or popularity; Prefer a compatible regular (non-HI/SDH) subtitle over HI/SDH; original film language can break a tie. Inspect strongest actual candidate href: {url,candidate_id,title,lang,language_code,btnVisible,fieldsetText,downloadHref,downloaderChecked}. Use candidate-local language when visible; a coherent selected row suffices. RIFE interpolated FPS may preserve original timestamps; no retiming. A matching filename alone is weak. If the leading candidate lacks cut/runtime/completeness evidence, compare one other plausible candidate with independent release or language evidence; use one more relevant visible results page if needed. Prefer evidence of a full-film match over an exact filename; a captioned clip or partial cut is not a full-film source. Do not guess completeness from popularity, size or language. If only filename-level evidence remains, return UNKNOWN, not NO_PLAUSIBLE_CANDIDATE. When directly observed on the candidate detail, use top-level lang or language_code; nested notes or title alone are not language evidence. Explicit runtime/cut conflict is a selection concern, not a new post-download local quality gate.\n4. Bind the selected candidate's visible ordinary #bt-dwl-bt href; uncheck optional downloader via ordinary UI if needed. In final scoped action verify matching ID/href and checkbox false/null; click once (not beta/preview/installer) and return {clicked:true,pageUrl,href,id,downloaderChecked}. Stop browser actions after click. Host verifies actual artifact, language, candidate and timeline; click alone is not download success.\n5. Return ONLY compact JSON {status,release_match,compatibility_uncertainties}; status DOWNLOAD_INITIATED, NO_PLAUSIBLE_CANDIDATE, ACCESS_BLOCKED, AUTH_REQUIRED, DOWNLOAD_FAILED, TOOL_UNAVAILABLE, UNKNOWN. Report NO_PLAUSIBLE_CANDIDATE only after checking the available multilingual results, not just EN. release_match EXACT_METADATA/EVIDENCED_COMPATIBLE/UNKNOWN/CONFLICT. No extra reporting tools, translation or TV effects. Input metadata: "
 
-# Reuse the existing compact evaluate_script detail read. Only an exact
-# host-observed call to this source-owned function can supply the new shape.
-# Never read a document/first-fieldset flag as subtitle metadata. Language
-# flags/values count only within an explicitly labelled candidate field.
-DETAIL_LANGUAGE_QUERY = "".join(line.strip() for line in r"""
-() => {
-const visible = n => n && n.getClientRects().length > 0 &&
-  getComputedStyle(n).visibility === "visible";
-const id = location.pathname.match(/\/subtitles\/(\d{1,18})(?:\/|$)/);
-const b = document.getElementById("bt-dwl-bt");
-const box = b && b.closest("fieldset");
-if (!id || !visible(b) || !box || !b.href) return null;
-const link = new URL(b.href);
-if (link.protocol !== "https:" ||
-    !["www.opensubtitles.org", "opensubtitles.org", "dl.opensubtitles.org"].includes(link.hostname) ||
-    link.pathname.match(/\/(?:download\/sub|subtitleserve\/sub|subtitles)\/(\d{1,18})(?:\/|$)/)?.[1] !== id[1]) return null;
-const slots = [...box.querySelectorAll('[data-field="subtitle-language"],[data-field="language"]')];
-for (const label of box.querySelectorAll("dt,th")) {
-  if (visible(label) && /^(?:subtitle )?language\s*:?$/i.test(label.innerText.trim())) {
-    const value = label.nextElementSibling;
-    if (value && ((label.tagName === "DT" && value.tagName === "DD") ||
-                  (label.tagName === "TH" && value.tagName === "TD"))) slots.push(value);
-  }
-}
-const tags = new Set();
-for (const slot of new Set(slots)) {
-  if (!visible(slot)) continue;
-  for (const n of [slot, ...slot.querySelectorAll("[data-language-code],.flag")]) {
-    if (!visible(n)) continue;
-    const flag = n.classList.contains("flag");
-    for (const value of [n.getAttribute("data-language-code"), flag ? n.getAttribute("title") : null,
-         flag ? n.getAttribute("alt") : null, n === slot ? n.innerText : null]) {
-      const v = (value || "").trim();
-      if (v && v.length <= 64) tags.add(v);
-    }
-    if (flag) for (const cls of n.classList)
-      if (/^[a-z]{2,3}(?:-[a-z0-9]{2,8})?$/i.test(cls)) tags.add(cls);
-  }
-}
-if (tags.size > 12) return null;
-const checks = [...box.querySelectorAll('input[type="checkbox"]')].filter(visible);
-return {url:location.href,candidate_id:id[1],title:document.title.slice(0,400),
-  btnVisible:true,fieldsetText:box.innerText.slice(0,8192),downloadHref:link.href,
-  downloaderChecked:checks.length === 1 ? checks[0].checked : null,
-  candidate_languages:[...tags],document_locale:(document.documentElement.lang || "").trim().slice(0,64)};
-}
-""".splitlines())
-DETAIL_LANGUAGE_QUERY_SHA256 = hashlib.sha256(DETAIL_LANGUAGE_QUERY.encode()).hexdigest()
-_DETAIL_LANGUAGE_KEYS = {
-    "url", "candidate_id", "title", "btnVisible", "fieldsetText", "downloadHref",
-    "downloaderChecked", "candidate_languages", "document_locale",
-}
-
-
-@dataclass(frozen=True)
-class HostPostClickDetail:
-    """Owner-created verification read after a completed ordinary click."""
-    click_event: int
-    page_id: int
-    document_epoch_ms: float
-    detail: dict
-
-
-def _fixed_detail_shape(d):
-    return (type(d) is dict and set(d) == _DETAIL_LANGUAGE_KEYS
-            and all(type(d[k]) is str and 0 < len(d[k]) <= cap for k, cap in (
-                ("url", 2048), ("candidate_id", 18),
-                ("fieldsetText", 8192), ("downloadHref", 2048)))
-            and type(d["title"]) is str and len(d["title"]) <= 400
-            and d["btnVisible"] is True
-            and (d["downloaderChecked"] is None or type(d["downloaderChecked"]) is bool)
-            and type(d["document_locale"]) is str and len(d["document_locale"]) <= 64
-            and type(d["candidate_languages"]) is list and len(d["candidate_languages"]) <= 12
-            and all(type(v) is str and 0 < len(v) <= 64 for v in d["candidate_languages"]))
-
-
-def filter_gate(outputs, artifacts, *, post_click=None):
+def filter_gate(outputs,artifacts):
     def url(v):
         if not isinstance(v,str) or not v:return None
         try:u=urllib.parse.urlsplit(urllib.parse.urljoin("https://www.opensubtitles.org/",v))
@@ -141,14 +67,14 @@ def filter_gate(outputs, artifacts, *, post_click=None):
                  "thai":"th","arabic":"ar","portuguese":"pt","italian":"it",
                  "vietnamese":"vi","dutch":"nl","polish":"pl","turkish":"tr",
                  "indonesian":"id","filipino":"fil","hindi":"hi",
-                 "ukrainian":"uk","czech":"cs","swedish":"sv","croatian":"hr","bulgarian":"bg",
+                 "ukrainian":"uk","czech":"cs","swedish":"sv","croatian":"hr",
                  "simplified chinese":"zh-Hans","traditional chinese":"zh-Hant"}
         aliases = {"eng":"en","fra":"fr","fre":"fr","deu":"de","ger":"de",
                    "spa":"es","rus":"ru","jpn":"ja","kor":"ko","zho":"zh",
                    "chi":"zh","tha":"th","ara":"ar","por":"pt","ita":"it",
                    "vie":"vi","vn":"vi","nld":"nl","dut":"nl","pol":"pl",
                    "tur":"tr","ind":"id","hin":"hi","ukr":"uk","ces":"cs","hrv":"hr",
-                   "cze":"cs","swe":"sv","bul":"bg","zh-hans":"zh-Hans","zh-hant":"zh-Hant",
+                   "cze":"cs","swe":"sv","zh-hans":"zh-Hans","zh-hant":"zh-Hant",
                    "zh-cn":"zh-Hans","zh-sg":"zh-Hans","zhs":"zh-Hans","chs":"zh-Hans",
                    "zh-tw":"zh-Hant","zh-hk":"zh-Hant","zht":"zh-Hant","cht":"zh-Hant",
                    "pob":"pt-BR","pb":"pt-BR","pt-br":"pt-BR"}
@@ -162,13 +88,12 @@ def filter_gate(outputs, artifacts, *, post_click=None):
         # or locale are consistent. Conflicting distinct specifics stay held.
         return {tag for tag in langs if not any(other.startswith(tag+"-") for other in langs)}
 
-    def observed_languages(d, href, *, listing=False, explicit=()):
+    def observed_languages(d, href, *, listing=False):
         # Only candidate-bound observations, never AGY's terminal summary.
         fields = ("lang", "language", "language_code", "languageCode")
         if listing:
             fields += ("code",)
-        langs = ({language_tag(d.get(k)) for k in fields} |
-                 {language_tag(value) for value in explicit}) - {None}
+        langs = {language_tag(d.get(k)) for k in fields} - {None}
         u = url(href)
         if u and re.search(r"/subtitles/\d+/", u.path):
             tail = re.search(r"-(?:([a-z]{2,3})(?:-(hans|hant|cn|tw|hk|sg|br))?)/?$", u.path, re.I)
@@ -210,66 +135,10 @@ def filter_gate(outputs, artifacts, *, post_click=None):
         years=set(re.findall(r"(?im)^\s*(?:(?:movie|release)\s+)?year\s*:\s*((?:19|20)\d{2})\s*$",text))
         if len(years)==1:return title+" "+next(iter(years))
         return title
-    def post_detail_release(d):
-        # Only this same-candidate host lane may use a whole visible fieldset
-        # release line. No token joining, URL-less list, notes, or request
-        # input. Keep a franchise colon as part of the film title.
-        labels = [detail_release(d)]
-        for line in set(d["fieldsetText"].splitlines()):
-            line = line.strip()
-            if not 4 <= len(line) <= 240:
-                continue
-            row = re.fullmatch(
-                r"([^()\[\]{}<>]{1,150})\s+\(((?:19|20)\d{2})\)(?:\s+(.+))?", line)
-            if not row:
-                continue
-            title, year, tail = row.groups()
-            if tail is not None:
-                descriptors = parse_release(tail)
-                display_release = (
-                    re.search(r"(?<!\w)(?:480|576|720|1080|1440|2160|4320)[pi](?!\w)",tail,re.I)
-                    and re.search(r"(?<!\d)\d{1,2}:[0-5]\d:[0-5]\d(?!\d)",tail))
-                if (re.search(r"\b(?:19|20)\d{2}\b",tail)
-                        or not (descriptors.source or descriptors.codec or display_release)):
-                    continue
-            parsed = parse_release(line)
-            if parsed.year == int(year) and parsed.title == parse_release(title).title:
-                labels.append(line)
-        consistent = {}
-        for text in labels:
-            parsed = parse_release(text)
-            if parsed.title and parsed.year is not None:
-                consistent.setdefault((parsed.title,parsed.year),[]).append(text)
-        if not consistent:
-            return ""  # No candidate-local title/year observed.
-        return min(next(iter(consistent.values()))) if len(consistent)==1 else None
-
-    located_rows={}
-    groups={};details={};detail_text={};detail_releases={};clicks=[];selected_rows={}; detail_languages={};row_languages={};detail_conflicts={}; scoped_details={}; generic_details={}
+    groups={};details={};detail_text={};detail_releases={};clicks=[];selected_rows={}; detail_languages={};row_languages={};detail_conflicts={}
     for out in outputs:
         if out.get("error") or out.get("tool")!="evaluate_script":continue
-        documents = docs(out.get("output"))
-        scope = out.get("host_detail_language")
-        if scope is not None:
-            # This is an outer Owner event field, not a tool-result assertion.
-            # An exact script call never emits other/multiple result documents.
-            if (not isinstance(scope, dict) or set(scope) != {"script_sha256", "page_id"}
-                    or scope["script_sha256"] != DETAIL_LANGUAGE_QUERY_SHA256
-                    or type(scope["page_id"]) is not int or scope["page_id"] != out.get("host_page_id")
-                    or len(documents) != 1):
-                continue
-            d = documents[0]
-            if not _fixed_detail_shape(d) or d["candidate_id"] != sid(d["url"]):
-                continue
-        for d in documents:
-            # This shape identifies the selected pre-click detail only. An
-            # unverified tool result never gets to assert candidate_languages.
-            generic_detail = (scope is None and _fixed_detail_shape(d)
-                              and d["candidate_id"] == sid(d["url"]))
-            if scope is None and ("candidate_languages" in d or "document_locale" in d):
-                if not generic_detail and not any(
-                        k in d for k in ("lang", "language", "language_code", "languageCode")):
-                    continue
+        for d in docs(out.get("output")):
             u=url(d.get("url"))
             event=out["event"]
             did=sid(d.get("url"))
@@ -277,22 +146,9 @@ def filter_gate(outputs, artifacts, *, post_click=None):
                     and re.search(r"/subtitles/\d+(?:/|$)", u.path)
                     and d.get("btnVisible") is True and isinstance(d.get("fieldsetText"),str)
                     and d["fieldsetText"] and sid(d.get("downloadHref"))==did):
-                if generic_detail:
-                    generic_details[(did,event)] = (out.get("host_page_id"), u.geturl(),
-                                                    url(d["downloadHref"]).geturl(),
-                                                    post_detail_release(d), d["fieldsetText"])
-                    # No candidate language, release, or detail proof from this
-                    # generic shape unless the independent later read matches.
-                    continue
                 details.setdefault(did,[]).append(event)
                 detail_text[(did,event)]=d["fieldsetText"]
-                if scope is not None:
-                    scoped_details[(did,event)] = (
-                        scope["page_id"], u.hostname, u.path.rstrip("/"), url(d["downloadHref"]).geturl())
-                # The separately labelled document locale is never a language
-                # observation. Preserve every legacy/row/candidate conflict.
-                langs = observed_languages(d, d.get("url"),
-                                           explicit=d["candidate_languages"] if scope is not None else ())
+                langs = observed_languages(d, d.get("url"))
                 if english_detail(d):
                     langs.add("en")
                 if langs:
@@ -304,8 +160,7 @@ def filter_gate(outputs, artifacts, *, post_click=None):
             if d.get("clicked") is True:
                 cid=sid(d.get("pageUrl"))
                 if cid and str(d.get("id"))==cid and sid(d.get("href"))==cid and "downloaderChecked" in d and d["downloaderChecked"] in (False,None):
-                    clicks.append((cid,event,d["pageUrl"],out.get("host_page_id"),url(d["href"]).geturl(),
-                                   d["downloaderChecked"] is False or d["downloaderChecked"] is None))
+                    clicks.append((cid,event,d["pageUrl"]))
             if not u:continue
             heading=str(d.get("heading",""))
             filtered=bool(re.search(r"(?:^|/)sublanguageid-eng(?:/|$)",u.path) and re.search(r"\benglish\b",heading,re.I))
@@ -329,14 +184,8 @@ def filter_gate(outputs, artifacts, *, post_click=None):
                         for field in ("release", "rel"):
                             release = row.get(field)
                             if isinstance(release, str) and release.strip().casefold() not in ("", "unknown", "null"):
-                                label = " ".join(release.casefold().split())
-                                selected_rows.setdefault(rid, []).append((event,label,bool(langs)))
-                                proof_url = url(row.get("href"))
-                                proof_page = out.get("host_page_id")
-                                if (type(proof_page) is int and proof_url.hostname in os_hosts
-                                        and re.search(r"/subtitles/\d+(?:/|$)",proof_url.path)):
-                                    located_rows.setdefault(rid,set()).add(
-                                        (event,label,proof_page,proof_url.geturl()))
+                                selected_rows.setdefault(rid, []).append(
+                                    (event, " ".join(release.casefold().split()), bool(langs)))
             if not filtered:continue
             if type(nxt) is not bool or not isinstance(rows,list) or not rows:continue
             found={sid(x.get("href")) for x in rows if isinstance(x,dict) and lang_en(x.get("lang"))}-{""}
@@ -387,7 +236,7 @@ def filter_gate(outputs, artifacts, *, post_click=None):
     chosen="";chosen_release="";chosen_page="";click_ok=False;selected_list_ok=False;compared_groups=0;compared_details=0;compared_labels=0;missing_group=0
     chosen_details=[]; release_rows={}; compared_ids=set()
     if len(clicks)==1:
-        chosen,event,chosen_page,click_page_id,click_href,strict_click=clicks[0]
+        chosen,event,chosen_page=clicks[0]
         matching=[g for g in groups.values() if chosen in g["ids"] and any(max(g["events"])<x<event for x in details.get(chosen,[]))]
         click_ok=len(matching)==1
         if click_ok:
@@ -405,88 +254,25 @@ def filter_gate(outputs, artifacts, *, post_click=None):
     # Bind the chosen language evidence to an observed detail and ordinary click.
     # No exhaustive scan, total count, terminal page or unique search group required.
     click_ok=False;chosen_release="";chosen_details=[];chosen_language=None
-    host_probe = None
-    post_release = None
-    ids={sid(x) for x in artifacts[0].get("candidate_refs",[])}-{""} if len(artifacts)==1 and artifacts[0].get("copied_to_job") is True else set()
     if len(clicks)==1:
-        chosen,event,chosen_page,click_page_id,click_href,strict_click=clicks[0]
+        chosen,event,chosen_page=clicks[0]
         rows=[(e,label,en) for e,label,en in selected_rows.get(chosen,[]) if e<event]
         labels={label for e,label,en in rows}
         observed = set().union(*(langs for e,langs in row_languages.get(chosen,[]) if e<event),
                                *(langs for (cid,e),langs in detail_languages.items() if cid==chosen and e<event))
         observed = compatible_languages(observed)
         from translator_gateway import valid_source_language
-        click_url = url(chosen_page)
-        exact_scopes = {w for (cid,e),w in scoped_details.items() if cid==chosen and e<event}
-        scoped_match = (not exact_scopes or exact_scopes ==
-                        {(click_page_id, click_url.hostname, click_url.path.rstrip("/"), click_href)})
-        selected_generic = {g for (cid,e),g in generic_details.items() if cid==chosen and e<event}
-        conflict = any(e<event for e in detail_conflicts.get(chosen,[]))
-        # Supplement missing candidate detail, not a normal accepted detail.
-        # Coherent row hints constrain the independent Host read; neither the
-        # row alone nor a contradictory hint can establish a source.
-        if (type(click_page_id) is int and strict_click and ids=={chosen} and scoped_match and not conflict
-                and len(observed)<=1 and len(labels)<=1 and len(selected_generic)==1
-                and not any(e<event for e in details.get(chosen,[]))
-                and not any(out["event"]>event for out in outputs)):
-            old_page, old_url, old_href, old_release, old_text = next(iter(selected_generic))
-            page_scope = (click_page_id,click_url.geturl())
-            pre_matches = ((old_page,old_url,old_href)==(*page_scope,click_href)
-                           and old_release is not None)
-            label = next(iter(labels)) if labels else ""
-            row_locations = {(page,href) for e,text,page,href in located_rows.get(chosen,())
-                             if e<event and text==label}
-            # When the detail omits movie metadata, only the already
-            # recognised row with the exact bound candidate URL/tab supplies
-            # the identity. It still cannot supply candidate-local language.
-            row_release = label if row_locations=={page_scope} else ""
-            anchor = old_release or row_release
-            identity = parse_release(anchor)
-            hint = parse_release(label) if labels else None
-            row_matches = (hint is None or
-                           (hint.title.removeprefix("the "),hint.year)==
-                           (identity.title.removeprefix("the "),identity.year))
-            if pre_matches and identity.title and identity.year is not None and row_matches:
-                host_probe = (event, click_page_id, click_url.geturl(), click_href, chosen)
-                if (type(post_click) is HostPostClickDetail
-                        and type(post_click.click_event) is int and type(post_click.page_id) is int
-                        and (post_click.click_event,post_click.page_id)==host_probe[:2]
-                        and type(post_click.document_epoch_ms) in (int,float)
-                        and 0 < post_click.document_epoch_ms < 10**15
-                        and _fixed_detail_shape(post_click.detail)):
-                    d = post_click.detail
-                    pu, ph = url(d["url"]), url(d["downloadHref"])
-                    if (pu and ph and (pu.geturl(),ph.geturl(),d["candidate_id"]) == host_probe[2:]
-                            and d["downloaderChecked"] in (False,None)):
-                        proof_release = post_detail_release(d)
-                        after = parse_release(proof_release or "")
-                        post_matches = (
-                            proof_release is not None and (
-                                (identity.title.removeprefix("the "),identity.year)==
-                                (after.title.removeprefix("the "),after.year)
-                                or (not proof_release and bool(row_release))))
-                        if post_matches:
-                            post_languages = observed_languages(d,d["url"],explicit=d["candidate_languages"])
-                            if (len(post_languages)==1
-                                    and len(compatible_languages(observed | post_languages))==1):
-                                observed = post_languages
-                                post_release = anchor
-                                post_texts = [old_text,d["fieldsetText"]]
-        if (len(labels)<=1 and len(observed)==1 and scoped_match
+        if (len(labels)<=1 and len(observed)==1
                 and not any(e<event for e in detail_conflicts.get(chosen,[]))):
             chosen_language=next(iter(observed))
             detail_events=[x for x in details.get(chosen,[]) if x<event]
             language_events=[x for x in detail_events if (chosen,x) in detail_languages]
             language_ok=valid_source_language(chosen_language)
             chosen_details=[detail_text[(chosen,x)] for x in detail_events]
-            if post_release is not None:
-                chosen_details.extend(post_texts)
             # List evidence is optional when the selected first-party detail
             # identifies the movie/language and binds the same ordinary download.
             # Still reject contradictory observed rows and explicit languages.
-            if post_release is not None:
-                chosen_release=post_release
-            elif labels:
+            if labels:
                 chosen_release=next(iter(labels))
             else:
                 observed={detail_releases[(chosen,x)] for x in language_events
@@ -496,8 +282,9 @@ def filter_gate(outputs, artifacts, *, post_click=None):
                 if len(identities)==1:
                     chosen_release=sorted(observed)[0]
             click_ok=bool(chosen_details and language_ok and chosen_release)
+    ids={sid(x) for x in artifacts[0].get("candidate_refs",[])}-{""} if len(artifacts)==1 and artifacts[0].get("copied_to_job") is True else set()
     download_ok=bool(click_ok and ids=={chosen})
-    return {"accepted":download_ok,"reason":("SELECTED_ENGLISH_AND_DOWNLOAD_BOUND" if chosen_language=="en" else "SELECTED_LANGUAGE_AND_DOWNLOAD_BOUND") if download_ok else "DOWNLOAD_UNVERIFIED" if click_ok else "SELECTED_CANDIDATE_UNBOUND","chosen_candidate":chosen,"chosen_language":chosen_language,"chosen_release":chosen_release,"chosen_page":chosen_page,"selected_list_verified":selected_list_ok,"english_list_verified":list_ok,"scoped_count_matches_unique_rows":count_ok,"pagination_terminal_verified":list_ok,"english_candidates":len(complete[0]["ids"]) if list_ok else 0,"english_rows_observed":len(next(iter(groups.values()))["ids"]) if len(groups)==1 else 0,"ordinary_click_bound":click_ok,"download_verified":download_ok,"host_post_click_probe":host_probe,"host_post_click_used":post_release is not None,"detail_candidates":len(details),"distinct_release_groups_compared":compared_groups,"candidate_details_compared_before_click":compared_details,"distinct_observed_release_labels_compared":compared_labels,"compared_candidates_missing_group":missing_group,"release_compatibility_verified":False,"chosen_detail_texts":chosen_details,"release_rows":release_rows,"compared_candidate_ids":sorted(compared_ids)}
+    return {"accepted":download_ok,"reason":("SELECTED_ENGLISH_AND_DOWNLOAD_BOUND" if chosen_language=="en" else "SELECTED_LANGUAGE_AND_DOWNLOAD_BOUND") if download_ok else "DOWNLOAD_UNVERIFIED" if click_ok else "SELECTED_CANDIDATE_UNBOUND","chosen_candidate":chosen,"chosen_language":chosen_language,"chosen_release":chosen_release,"chosen_page":chosen_page,"selected_list_verified":selected_list_ok,"english_list_verified":list_ok,"scoped_count_matches_unique_rows":count_ok,"pagination_terminal_verified":list_ok,"english_candidates":len(complete[0]["ids"]) if list_ok else 0,"english_rows_observed":len(next(iter(groups.values()))["ids"]) if len(groups)==1 else 0,"ordinary_click_bound":click_ok,"download_verified":download_ok,"detail_candidates":len(details),"distinct_release_groups_compared":compared_groups,"candidate_details_compared_before_click":compared_details,"distinct_observed_release_labels_compared":compared_labels,"compared_candidates_missing_group":missing_group,"release_compatibility_verified":False,"chosen_detail_texts":chosen_details,"release_rows":release_rows,"compared_candidate_ids":sorted(compared_ids)}
 
 class ConfirmedCandidateMismatch(AgyEnglishUnavailable):
     """A completed, independently bound candidate with conflicting evidence."""
@@ -543,13 +330,7 @@ class BrowserRequest:
             "release_origin": "TORRSERVER_VERIFIED",
             "duration": duration_seconds, "duration_unit": "seconds",
             "fps": fps,
-        }, ensure_ascii=True) + (
-            "\nFor step 3 pass the following JSON string unchanged as evaluate_script Arguments.function, "
-            "with the same observed numeric pageId. This detail’s candidate_languages can inform ranking; "
-            "document_locale is not a subtitle language. The function only reads the detail. "
-            "Use the existing separate ordinary Download action in step 4.\n"
-            + json.dumps(DETAIL_LANGUAGE_QUERY)
-        )
+        }, ensure_ascii=True)
 
 
 @dataclass(frozen=True)
@@ -564,9 +345,7 @@ class BrowserEvidence:
     # True only if the native producer independently observed a fresh download
     # tied to its unique invocation; not a field supplied by the model.
     fresh_download_verified: bool
-    # Set only by the Owner after the ordinary click and fresh artifact;
-    # never an evaluate_script/model output or a prior-run reconstruction.
-    host_post_click: HostPostClickDetail | None = None
+    allow_order_normalization: bool = False  # Trusted Owner, never model output.
 
 
 NativeRunner = Callable[[BrowserRequest, Path], BrowserEvidence]
@@ -617,12 +396,47 @@ _LEGACY_SRT_CODECS = {
     "zh": ("gb18030", "big5"),
 }
 
-def _normalize_external_srt(raw: bytes, language: str) -> tuple[bytes, str]:
+def _ordered_external_srt(contents: bytes) -> bytes:
+    """Only reorder complete cues; the shared provider helper may otherwise drop cues."""
+    try:
+        validate_timed_text(contents, "srt")
+        return contents
+    except SubtitleApiError as original_error:
+        def payloads(data):
+            text = data.decode("utf-8-sig").replace("\r\n", "\n").replace("\r", "\n")
+            # Remove blank separators, never whitespace from the last caption.
+            text = re.sub(r"\A(?:[ \t]*\n)+|(?:\n[ \t]*)+\Z", "", text)
+            result = []
+            for block in re.split(r"\n[ \t]*\n", text):
+                lines = block.split("\n")
+                timing = 1 if len(lines) > 1 and re.fullmatch(r"[0-9]+", lines[0].strip()) else 0
+                stamp = lines[timing].strip()
+                result.append((_milliseconds(stamp.split("-->", 1)[0].strip(), "srt"),
+                               stamp, tuple(lines[timing + 1:])))
+            return result
+
+        repaired = _repair_provider_srt(contents)
+        if repaired == contents:
+            raise original_error
+        try:
+            count = validate_timed_text(repaired, "srt")
+            source = payloads(contents)
+            if (count != len(source)
+                    or payloads(repaired) != sorted(source, key=lambda cue: cue[0])
+                    or all(a[0] <= b[0] for a, b in zip(source, source[1:]))):
+                raise original_error
+        except (UnicodeError, SubtitleApiError):
+            raise original_error from None
+        return repaired
+
+
+def _normalize_external_srt(raw: bytes, language: str, *,
+                            allow_order_normalization: bool = False) -> tuple[bytes, str]:
     """Decode only a bounded source with strict, reversible conversion.
 
     A language-specific legacy codec is a compatibility default, not proof
     of the original encoding. Ambiguous distinct valid decodings fail safely.
-    No replacement characters, retiming, cue repair or text normalization.
+    No replacement characters or retiming; optional order validation does not change the decoded bytes.
     """
     if not 0 < len(raw) <= MAX_SUBTITLE_BYTES:
         raise AgyEnglishUnavailable("AGY_EN_ARTIFACT_TIMELINE_INVALID")
@@ -652,7 +466,10 @@ def _normalize_external_srt(raw: bytes, language: str) -> tuple[bytes, str]:
                    or c == "\ufffd" for c in text):
                 continue
             candidate = text.encode("utf-8")
-            validate_timed_text(candidate, "srt")
+            if allow_order_normalization:
+                _ordered_external_srt(candidate)
+            else:
+                validate_timed_text(candidate, "srt")
         except (UnicodeError, SubtitleApiError):
             continue
         decoded.setdefault(candidate, codec)
@@ -766,7 +583,7 @@ def verify_evidence(request: BrowserRequest, proof: BrowserEvidence, *, observat
             or a.get("bytes") != len(proof.download_bytes)):
         raise AgyEnglishUnavailable("AGY_EN_ARTIFACT_HASH_MISMATCH")
     try:
-        gate = filter_gate(proof.outcomes, proof.artifacts, post_click=proof.host_post_click)
+        gate = filter_gate(proof.outcomes, proof.artifacts)
     except (TypeError, ValueError, KeyError, AttributeError):
         raise AgyEnglishUnavailable("AGY_EN_EVIDENCE_INVALID") from None
     if not gate["accepted"] or not gate["chosen_release"]:
@@ -774,11 +591,14 @@ def verify_evidence(request: BrowserRequest, proof: BrowserEvidence, *, observat
                                     if not gate["accepted"] else "AGY_EN_RELEASE_UNOBSERVED")
     if gate["chosen_candidate"] == request.excluded_candidate_id:
         raise AgyEnglishUnavailable("AGY_EN_EXCLUDED_CANDIDATE_SELECTED")
-    # AGY owns selection. The independently bound English download remains
-    # required; local metadata heuristics no longer veto the chosen artifact.
+    # AGY chooses the best translatable source, without preferring English.
     raw_srt = _subtitle_bytes(proof.download_bytes)
-    contents, encoding = _normalize_external_srt(raw_srt, gate["chosen_language"])
+    decoded, encoding = _normalize_external_srt(
+        raw_srt, gate["chosen_language"],
+        allow_order_normalization=proof.allow_order_normalization is True)
     try:
+        contents = (_ordered_external_srt(decoded) if proof.allow_order_normalization is True
+                    else decoded)
         count = validate_timed_text(contents, "srt")
     except SubtitleApiError:
         raise AgyEnglishUnavailable("AGY_EN_ARTIFACT_TIMELINE_INVALID") from None
@@ -805,17 +625,16 @@ def verify_evidence(request: BrowserRequest, proof: BrowserEvidence, *, observat
         warnings.append("AGY_EN_FULL_EXTERNAL_OPENING_ONLY")
     measured["quality_warnings"] = warnings
     measured["source_encoding"] = encoding
-    measured["encoding_normalized"] = contents != raw_srt
+    measured["encoding_normalized"] = decoded != raw_srt
+    measured["cue_order_normalized"] = contents != decoded
+    if measured["cue_order_normalized"]:
+        warnings.append("AGY_EN_EXTERNAL_CUE_ORDER_NORMALIZED")
     measured["raw_srt_sha256"] = hashlib.sha256(raw_srt).hexdigest()
     measured["normalized_srt_sha256"] = hashlib.sha256(contents).hexdigest()
     if measured["normalized_srt_sha256"] == request.excluded_source_sha256:
         raise AgyEnglishUnavailable("AGY_EN_EXCLUDED_SOURCE_SELECTED")
     if observation is not None:
         observation.update(measured)
-    host_release_mismatch = (
-        gate["host_post_click_used"] and "AGY_EN_MEDIA_RELEASE_MISMATCH" in warnings)
-    if host_release_mismatch and not reject_bound_conflict:
-        raise AgyEnglishUnavailable("AGY_EN_MEDIA_RELEASE_MISMATCH")
     if reject_bound_conflict:
         selected = parse_release(gate["chosen_release"])
         target = preferred_media_release(request.media)
@@ -828,7 +647,7 @@ def verify_evidence(request: BrowserRequest, proof: BrowserEvidence, *, observat
             measured_probe and "AGY_EN_MEDIA_RELEASE_MISMATCH" in warnings
             and measured["last_cue_ms"] - proof.duration_seconds * 1000 >= 60_000
         )
-        if (host_release_mismatch or explicit_wrong_year or "AGY_EN_EXPLICIT_RUNTIME_CONFLICT" in warnings
+        if (explicit_wrong_year or "AGY_EN_EXPLICIT_RUNTIME_CONFLICT" in warnings
                 or "AGY_EN_FULL_EXTERNAL_OPENING_ONLY" in warnings
                 or release_mismatch_with_overrun):
             raise ConfirmedCandidateMismatch(gate["chosen_candidate"],
