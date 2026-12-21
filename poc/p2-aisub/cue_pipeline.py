@@ -69,6 +69,16 @@ def parse_cues(data: bytes, fmt: str) -> tuple[Cue, ...]:
     if fmt not in ("srt", "vtt"):
         raise ValueError("UNSUPPORTED_FORMAT")
     s = _decode(data).strip("\n")
+    if fmt == "srt":
+        # Only SRT document padding; preserve caption whitespace and all interior lines.
+        lines = s.split("\n")
+        first, last = 0, len(lines)
+        while first < last and not lines[first].strip(" \t"):
+            first += 1
+        while last > first and not lines[last - 1].strip(" \t"):
+            last -= 1
+        if first or last != len(lines):
+            s = "\n".join(lines[first:last])
     blocks = re.split(r"\n[ \t]*\n+", s)
     if fmt == "vtt":
         if not blocks or not re.fullmatch(r"WEBVTT[^\n]*", blocks[0]):
