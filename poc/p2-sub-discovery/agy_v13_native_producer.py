@@ -25,6 +25,7 @@ from urllib.request import build_opener, ProxyHandler
 from agy_opensubtitles_acquisition import AgyEnglishUnavailable
 from agy_v13_browser_evidence import (
     BrowserEvidence, BrowserRequest, ConfirmedCandidateMismatch, MAX_DOWNLOAD_BYTES, _valid_probe, filter_gate,
+    DETAIL_LANGUAGE_QUERY, DETAIL_LANGUAGE_QUERY_SHA256,
     verify_evidence, VERIFICATION_REVISION, LEGACY_VERIFICATION_REVISION,
 )
 from matcher import Media
@@ -422,6 +423,10 @@ def _observed_outcomes(stdout, host):
     outcomes = []
     names = set()
     first = None
+    first_conversation = None
+    starts = {}
+    closed_steps = set()
+    scoped_calls = {}
     for i, line in enumerate(stdout.splitlines()):
         try:
             event = json.loads(line)
@@ -432,9 +437,43 @@ def _observed_outcomes(stdout, host):
         step = event.get("step_update")
         if not isinstance(step, dict) or step.get("tool_name") != "call_mcp_tool":
             continue
-        info = step.get("tool_info", {})
-        params = info.get("parameters", {})
+        conversation = step.get("conversation_id")
+        index = step.get("step_index")
+        step_key = ((conversation, index) if type(conversation) is str
+                    and 0 < len(conversation) <= 128 and type(index) is int
+                    and 0 <= index < 2**31 else None)
+        # Retain no attestation for a repeated completed step, even if a
+        # later duplicate has malformed payload/arguments or no result.
+        identifier_closed = step_key in closed_steps
+        if identifier_closed:
+            scoped_calls.pop(step_key, None)
+        info = step.get("tool_info")
+        params = info.get("parameters") if isinstance(info, dict) else None
+        if not isinstance(params, dict):
+            if step_key in starts:
+                starts[step_key] = None
+            continue
         name = params.get("ToolName")
+        # Exact observed call shape, not JSON from its output. Pin the pair
+        # before granting a new typed observation (legacy outcomes unchanged).
+        args = params.get("Arguments")
+        detail = None
+        if (step_key is not None and not identifier_closed
+                and name == "evaluate_script" and params.get("ServerName") == "ttv-browser"
+                and isinstance(args, dict) and set(args) == {"function", "pageId"}
+                and type(args["pageId"]) is int and 0 <= args["pageId"] < 2**31
+                and type(args["function"]) is str and 0 < len(args["function"]) <= 16384):
+            exact = (args["pageId"], args["function"])
+            if "output" not in info and "error" not in info:
+                starts[step_key] = (exact if step_key not in starts and step.get("state") == "ACTIVE"
+                                    else None)
+            else:
+                closed_steps.add(step_key)
+                if (starts.pop(step_key, None) == exact and step.get("state") == "DONE"
+                        and "output" in info and not info.get("error")):
+                    detail = (conversation, args["pageId"], args["function"] == DETAIL_LANGUAGE_QUERY)
+        elif step_key in starts:
+            starts[step_key] = None
         for key in ("ServerName", "Server", "serverName", "server"):
             if isinstance(params.get(key), str):
                 names.add(params[key])
@@ -442,12 +481,24 @@ def _observed_outcomes(stdout, host):
             row = {"event": i, "tool": name, "output": info.get("output", ""),
                    "error": info.get("error")}
             outcomes.append(row)
+            if detail is not None:
+                scoped_calls[step_key] = (row, *detail)
             if name == "list_pages" and first is None:
                 first = row["output"]
-    pages = re.findall(r"(?m)^\s*\d+:\s*(.+)$", str(first or ""))
+                if step.get("state") == "DONE" and not info.get("error"):
+                    first_conversation = step.get("conversation_id")
+    pages = re.findall(r"(?m)^\s*([0-9]{1,10}):\s*(.+)$", str(first or ""))
     if (names != {"ttv-browser"} or len(pages) != 1
-            or not re.search(r"https://" + re.escape(host) + r"(?:/|[)\s]|$)", pages[0], re.I)):
+            or not re.search(r"https://" + re.escape(host) + r"(?:/|[)\s]|$)", pages[0][1], re.I)):
         _hold("MCP_TAB_UNBOUND")
+    task_page = int(pages[0][0])
+    for row, conversation, page_id, fixed_detail in scoped_calls.values():
+        if conversation == first_conversation and page_id == task_page:
+            row["host_page_id"] = page_id
+            if fixed_detail:
+                row["host_detail_language"] = {
+                    "script_sha256": DETAIL_LANGUAGE_QUERY_SHA256, "page_id": page_id,
+                }
     # AGY permission denial is a tool error, not provider absence or navigation failure.
     # Keep it in the existing ACCESS_BLOCKED custody family, without retry.
     if any(re.search(r"\b(?:permission check failed|user denied permission)\b",

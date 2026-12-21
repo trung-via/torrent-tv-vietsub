@@ -1035,6 +1035,145 @@ class NativeProducerTests(unittest.TestCase):
                         execute.assert_not_called()
                         self.assertTrue(pending.exists())
 
+    def test_candidate_locale_provenance_from_exact_paired_MCP_calls(self):
+        from agy_v13_browser_evidence import DETAIL_LANGUAGE_QUERY, filter_gate, verify_evidence
+        from agy_v13_native_producer import _observed_outcomes
+        from test_agy_v13_browser_evidence import URL
+
+        index_for = {"list":0, "search":1, "detail":2, "independent-old":3, "click":4}
+
+        def event(tool, *, step_name, output=None, args=None, completed=True,
+                  converse="mcp-native-test", index_offset=0, state=None):
+            params = {"ServerName": "ttv-browser", "ToolName": tool}
+            if args is not None:
+                params["Arguments"] = args
+            info = {"parameters": params}
+            if completed:
+                info["output"] = output
+            return {"step_update": {"tool_name": "call_mcp_tool", "conversation_id": converse,
+                                    "step_index": index_for[step_name] + index_offset, "tool_info": info,
+                                    "state": state or ("DONE" if completed else "ACTIVE")}}
+
+        def evaluate(step, output, *, fn="() => {}", page_id=7, completion_fn=None, paired=True,
+                     wrong_conversation=False, wrong_index=False, duplicate=False, other_session=False,
+                     wrong_status=False):
+            args = {"function": fn, "pageId": page_id}
+            session = "different-session" if other_session else "mcp-native-test"
+            started = event("evaluate_script", step_name=step, args=args, completed=False, converse=session)
+            return ([started] * (2 if duplicate else 1) if paired else []) + [
+                event("evaluate_script", step_name=step, output=output,
+                      converse="unrelated" if wrong_conversation else session,
+                      index_offset=100 if wrong_index else 0,
+                      state="ACTIVE" if wrong_status else None,
+                      args=args | {"function": completion_fn} if completion_fn is not None else args)]
+
+        base = compact_croatian_proof()
+        original_list = base.outcomes[0]["output"]
+        original_detail = base.outcomes[1]["output"]
+        original_click = base.outcomes[2]["output"]
+
+        def collect(*, tags=("Bulgarian", "bul"), locale="en", suffix="bg", expected="bg",
+                    function=DETAIL_LANGUAGE_QUERY, paired=True, mismatch=False,
+                    detail_page=7, click_page=7, path_mismatch=False, id_mismatch=False,
+                    url_mismatch=False, augment=False, legacy=False, legacy_conflict=False,
+                    foreign_asset=False, detail_title="Example Film 2017", blob=None,
+                    wrong_conversation=False, wrong_index=False, duplicate=False, other_session=False,
+                    duplicate_after=None, wrong_status=False):
+            url = original_detail["url"].removesuffix("hr") + suffix
+            # Preserve the existing first-party release evidence separately.
+            listing = original_list | {"rows": [original_list["rows"][0] | {
+                "href": url, "lang": "", "code": "", "rel": base.media.filename,
+            }]}
+            detail = dict(url=url, candidate_id="111", title=detail_title,
+                          btnVisible=True, fieldsetText=original_detail["fieldsetText"],
+                          downloadHref=original_detail["downloadHref"], downloaderChecked=None,
+                          candidate_languages=list(tags), document_locale=locale)
+            if legacy:
+                detail = {k:v for k,v in detail.items() if k not in ("document_locale","candidate_languages")}
+                detail |= {"lang": "en", "language_code": "bg"}
+            elif augment:
+                detail["host_detail_language"] = {"script_sha256": "b"*64, "page_id": 7}
+            click = original_click | {
+                "pageUrl": url + ("-another" if url_mismatch else ""),
+                "href": (original_click["href"] + "?changed=1"
+                         if path_mismatch else original_click["href"]),
+                "id": "888" if id_mismatch else "111",
+            }
+            rec = [event("list_pages", step_name="list", completed=False),
+                   event("list_pages", step_name="list", output=f"## Pages\n7: {URL}/ [selected]")]
+            rec += evaluate("search", listing)
+            rec += evaluate("detail", detail, fn=function, page_id=detail_page, paired=paired,
+                            completion_fn=DETAIL_LANGUAGE_QUERY + " " if mismatch else None,
+                            wrong_conversation=wrong_conversation, wrong_index=wrong_index,
+                            duplicate=duplicate, other_session=other_session, wrong_status=wrong_status)
+            if duplicate_after:
+                duplicate_row = event(
+                    "evaluate_script", step_name="detail", output=detail,
+                    args={"pageId":7} if duplicate_after == "malformed-args" else {
+                        "pageId":7, "function":function,
+                    }, completed=duplicate_after != "start")
+                if duplicate_after == "malformed-envelope":
+                    duplicate_row["step_update"].pop("tool_info")
+                rec.append(duplicate_row)
+            if legacy_conflict:
+                rec += evaluate("independent-old", original_detail | {
+                    "url": url, "lang": "en", "language_code": expected})
+            rec += evaluate("click", click, page_id=click_page)
+            outcomes = _observed_outcomes("\n".join(json.dumps(e) for e in rec),
+                                          "www.opensubtitles.org")
+            artifact = base.artifacts
+            if foreign_asset:
+                artifact = (artifact[0] | {"candidate_refs": ["/en/download/sub/888"]},)
+            if blob is not None:
+                from hashlib import sha256
+                artifact = (artifact[0] | {"bytes":len(blob), "sha256":sha256(blob).hexdigest()},)
+            return replace(base, outcomes=outcomes, artifacts=artifact,
+                           download_bytes=base.download_bytes if blob is None else blob)
+
+        for changes, expected in (
+            ({}, "bg"), ({"locale":"", "tags":("bg",)}, "bg"),
+            ({"locale":"zh-Hant","tags":("Chinese","zh-CN"),"suffix":"zh-hans"}, "zh-Hans"),
+            ({"locale":"en","tags":("Chinese","zh-HK"),"suffix":"zh-hant"}, "zh-Hant"),
+            ({"tags":("Bulgarian","English")}, None),
+            ({"tags":("zh-CN","zh-HK"), "suffix":"zh-hans"}, None),
+            ({"tags":(), "locale":"bg"}, None),
+            ({"function":"() => ({})", "augment":True}, None),
+            ({"legacy":True, "function":"() => ({})"}, None),
+            ({"legacy_conflict":True}, None),
+            ({"augment":True}, None), ({"mismatch":True}, None), ({"paired":False}, None),
+            ({"wrong_conversation":True}, None), ({"wrong_index":True}, None),
+            ({"duplicate":True}, None), ({"other_session":True}, None), ({"wrong_status":True}, None),
+            ({"duplicate_after":"completion"}, None), ({"duplicate_after":"start"}, None),
+            ({"duplicate_after":"malformed-args"}, None), ({"duplicate_after":"malformed-envelope"}, None),
+            ({"detail_page":8}, None), ({"click_page":8}, None),
+            ({"id_mismatch":True}, None), ({"path_mismatch":True}, None),
+            ({"url_mismatch":True}, None), ({"foreign_asset":True}, None),
+        ):
+            with self.subTest(changes=changes):
+                candidate = collect(**changes)
+                result = filter_gate(candidate.outcomes, candidate.artifacts)
+                self.assertEqual(result["accepted"], expected is not None)
+                if expected:
+                    self.assertEqual(result["chosen_language"], expected)
+                    asset = verify_evidence(BrowserRequest(candidate.media), candidate, reject_bound_conflict=True)
+                    self.assertEqual(asset.language, expected)
+                else:
+                    with self.assertRaises(AgyEnglishUnavailable):
+                        verify_evidence(BrowserRequest(candidate.media), candidate, reject_bound_conflict=True)
+
+        for changes, error in (
+            ({"detail_title":"Example Film 2019"}, "AGY_EN_CONFIRMED_CANDIDATE_MISMATCH"),
+            ({"detail_title":"Different Film 2019", "blob":feature_srt(9500)},
+             "AGY_EN_CONFIRMED_CANDIDATE_MISMATCH"),
+            ({"blob":b"1\n00:10:00,000 --> 00:01:00,000\nSynthetic\n"},
+             "AGY_EN_ARTIFACT_TIMELINE_INVALID"),
+        ):
+            with self.subTest(changes=changes):
+                candidate = collect(**changes)
+                self.assertTrue(filter_gate(candidate.outcomes, candidate.artifacts)["accepted"])
+                with self.assertRaisesRegex(AgyEnglishUnavailable,error):
+                    verify_evidence(BrowserRequest(candidate.media), candidate, reject_bound_conflict=True)
+
     def test_navigation_access_denial_in_tool_error_is_not_recoverable_failure(self):
         import agy_v13_native_producer as native
         def event(tool, output, error=None):

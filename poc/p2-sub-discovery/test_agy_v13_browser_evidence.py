@@ -175,7 +175,7 @@ class V13EvidenceTests(unittest.TestCase):
         self.assertNotIn("a" * 40, prompt)
 
     def test_compact_recipe_keeps_verifier_contract_and_rollback(self):
-        self.assertEqual(RECIPE_VERSION, "V13.6-MULTI-COVERAGE-1")
+        self.assertEqual(RECIPE_VERSION, "V13.6-MULTI-DETAIL-PROVENANCE-1")
         self.assertEqual(VERIFICATION_REVISION, "V13.6-MULTI-2")
         self.assertLess(len(RECIPE), len(RECIPE_V13_1) * 0.75)
         self.assertLess(len(RECIPE), len(RECIPE_V13_4))
@@ -190,7 +190,7 @@ class V13EvidenceTests(unittest.TestCase):
                          "one more relevant visible results page",
                          "full-film match over an exact filename",
                          "return UNKNOWN, not NO_PLAUSIBLE_CANDIDATE",
-                         "top-level lang or language_code"):
+                         "separate from the document locale"):
             self.assertIn(guidance, RECIPE)
 
         for guidance in ("explicitly pass the observed numeric pageId", "even after select_page",
