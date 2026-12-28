@@ -339,7 +339,28 @@ class AutomaticVietsubFlow:
                  and (pending >= target or (not plans and pending > 0)
                       or saved.index_complete or sum(len(p.ordinals) for p in plans) > prior_vi))
 
+        def dvd_buffer(snapshot):
+            return explicit and snapshot is not None and snapshot.index.bitmap_compression in ("dvd-none","dvd-zlib")
+
         def adaptive(snapshot, limit):
+            if dvd_buffer(snapshot) and callable(adaptive_playback):
+                # One short near-playhead continuation alongside the existing
+                # startup and normal 120-cue plan; immutable past jobs intact.
+                plans=read_segments(self.cache_root,snapshot,self.worker)
+                if len(plans)==1:
+                    aggregate=aggregate_segments(self.cache_root,snapshot,self.worker)
+                    used=set(plans[0].ordinals)
+                    pending=pending_dialogue_ordinals(snapshot,used)
+                    try:
+                        hint=adaptive_playback()
+                        valid=(hint is not None and type(hint[0]) is int and hint[0]>=0
+                               and type(hint[1]) in (int,float) and 0<=hint[1]<=40000)
+                    except Exception:
+                        valid=False
+                    if (valid and aggregate is not None and set(aggregate.ordinals)==used
+                            and 0<len(pending)<=8
+                            and any(hint[0]-10000<=snapshot.index.points[i][0]<=hint[0]+120000 for i in pending)):
+                        return pending
             if text_buffer(snapshot) and limit in (SECOND_BUFFER_CUES, THIRD_BUFFER_CUES):
                 return ()
             return adaptive_membership(self.cache_root, snapshot, self.worker,
@@ -378,7 +399,7 @@ class AutomaticVietsubFlow:
         else:
             started = monotonic()
             try:
-                saved = capture_step(max(1, target-pending) if text_buffer(saved) else None)
+                saved = capture_step(max(1, target-pending) if text_buffer(saved) else 8 if dvd_buffer(saved) else None)
             except SmartSeekUnavailable as exc:
                 reason = exc.code
                 self.emit("AUTO_EMBEDDED_CAPTURE_REASON=" + reason)

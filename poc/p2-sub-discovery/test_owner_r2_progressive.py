@@ -380,6 +380,42 @@ class R2RollingTests(unittest.TestCase):
     def test_manual_pgs_sparse_ordinals_signed_p4_and_voice_resume(self):
         self._exercise_embedded_aggregate(manual=True, language="ja", bitmap=True)
 
+    def test_dvd_sparse_playhead_continuation_reuses_prior_segment(self):
+        from unittest.mock import Mock, patch
+        from owner_embedded_smart_seek import (EmbeddedIndex, EmbeddedCapture,
+            _dvd_fingerprint, save_capture, translate_segments, read_segments)
+        from owner_selected_file_resolver import TorrServerSelectedFile
+        from owner_torrserver_readonly import OwnerLocalTorrServer
+        from owner_torrserver_embedded_en import OwnerTorrServerEmbeddedEnglishReader
+        from automatic_vietsub_flow import AutomaticVietsubFlow, AutoPermissions
+        selected=TorrServerSelectedFile(MEDIA.file_index,MEDIA.filename,10000)
+        idx=EmbeddedIndex(_dvd_fingerprint(FP),10000,4,1000000,0,10000,"c"*64,
+            tuple((i*2000,i*10,0) for i in range(350)),bitmap_compression="dvd-zlib",dvd_codecprivate_sha256="d"*64)
+        def snapshot(ordinals):
+            return EmbeddedCapture(idx,tuple((i,i*2000,i*2000+1000,"Line %03d"%i) for i in ordinals),
+                "SMART_SEEK_PARTIAL",len(ordinals),dvd_packet_hashes=tuple(format(i,"064x") for i in ordinals))
+        first=snapshot((0,1,4,5,6,7));save_capture(self.cache,first)
+        prior=translate_segments(self.cache,first,self.worker,fast_start=True)
+        self.assertEqual(prior.ordinals,(0,1,4,5,6,7))
+        oldplan=read_segments(self.cache,first,self.worker)[0]
+        acquirer=Mock(side_effect=AssertionError("no acquisition"));acquirer.native_v13=True
+        flow=AutomaticVietsubFlow(worker=self.worker,cache_root=self.cache,
+            permissions=AutoPermissions(True,True),dual_mode=True,source_acquirer=acquirer)
+        rdr=OwnerTorrServerEmbeddedEnglishReader(OwnerLocalTorrServer(MEDIA.server_profile_id,8090))
+        flow.set_torrent_embedded_en(rdr)
+        next_saved=snapshot((0,1,4,5,6,7,*range(200,208)))
+        def capture(*args,**kwargs):
+            self.assertEqual(kwargs["capture_limit"],8)
+            self.assertEqual(kwargs["playback_position"],400000)
+            save_capture(self.cache,next_saved);return next_saved
+        with patch.object(rdr,"extract_warm",side_effect=capture):
+            result=flow._embedded_step(MEDIA,FP,selected,lambda agg:None,
+                manual_embedded=True,adaptive_playback=lambda:(400000,0.0))
+        self.assertEqual((result.embedded_state,result.translated_cues),("PARTIAL",14))
+        plans=read_segments(self.cache,next_saved,self.worker)
+        self.assertEqual(plans[0],oldplan);self.assertEqual(plans[1].ordinals,tuple(range(200,208)))
+        self.assertFalse(next_saved.index_complete)
+
     def test_ah04_ah05_manual_early_before_capture_and_signed_p4(self):
         self._exercise_adaptive_handoff(flow3=False)
 

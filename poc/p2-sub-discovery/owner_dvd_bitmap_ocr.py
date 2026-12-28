@@ -402,7 +402,19 @@ def recognize(private, rows, private_root, *, ocr=None, ffmpeg="ffmpeg",stop_cap
         return tuple(output)
 
 
-def capture_indexed_dvd(reader, private_root, *, prior=None, ocr=None, max_cues=MAX_CUES, stop_capture=None):
+def _point_local(exc):
+    # This predicate is used ONLY around one indexed packet, never around the
+    # index/track/CodecPrivate, authentication, or checkpoint validations.
+    import owner_embedded_smart_seek as s
+    if isinstance(exc,BitmapOCRUnavailable):
+        return str(exc).startswith("BITMAP_OCR_DVD_") and str(exc) not in (
+            "BITMAP_OCR_DVD_INDEX_IDENTITY", "BITMAP_OCR_DVD_ENCODING_UNSUPPORTED")
+    return isinstance(exc,s.SmartSeekUnavailable) and exc.code in (
+        "SMART_SEEK_ELEMENT_SIZE_UNSUPPORTED", "TRUNCATED_EBML", "INVALID_VINT",
+        "SMART_SEEK_SIZE_INVALID", "SMART_SEEK_PAYLOAD_UNSUPPORTED")
+
+
+def capture_indexed_dvd(reader, private_root, *, prior=None, ocr=None, max_cues=MAX_CUES, stop_capture=None, playback_position=None):
     import owner_embedded_smart_seek as s
     try:
         if type(max_cues) is not int or not 1 <= max_cues <= MAX_CUES:
@@ -420,12 +432,20 @@ def capture_indexed_dvd(reader, private_root, *, prior=None, ocr=None, max_cues=
                 fail("DVD_RESUME_INDEX_CHANGED")
             found=s._validate_capture(prior,reader.source_fingerprint,reader.size)
             hashes=dict(zip(found,prior.dvd_packet_hashes))
-        clusters={}
+        clusters={}; range_reason=None
         if found:
             last=max(found)
-            a,d,packet=indexed_packet(reader,index,last,canvas,clusters)
-            if (a,a+d)!=found[last][:2] or _sha(packet)!=hashes[last]:
-                fail("DVD_RESUME_PACKET_CHANGED")
+            try:
+                a,d,packet=indexed_packet(reader,index,last,canvas,clusters)
+            except (s.SmartSeekUnavailable,BitmapOCRUnavailable) as exc:
+                if not(reader.direct_ranges and _point_local(exc)):
+                    raise
+                # Keep prior exact validated bytes immutable; unreadable is not
+                # a contradiction or proof of a new packet. Re-read next step.
+                range_reason="SMART_SEEK_WAIT_CACHE"
+            else:
+                if (a,a+d)!=found[last][:2] or _sha(packet)!=hashes[last]:
+                    fail("DVD_RESUME_PACKET_CHANGED")
         if len(found)==len(index.points):
             return replace(prior,state="SMART_SEEK_INDEX_CAPTURED",new_cues=0,range_reason=None)
         # A cue-local invalid EBML block does not invalidate independently indexed
@@ -438,18 +458,26 @@ def capture_indexed_dvd(reader, private_root, *, prior=None, ocr=None, max_cues=
         # up to max_cues missing points. Each step remains bounded by max_cues.
         retry_count=min(len(holes),max(0,max_cues-1),2) if fresh else max_cues
         candidates=holes[:retry_count]+fresh[:max_cues-retry_count]
-        rows=[]; ordinals=[]; range_reason=None
+        if (reader.direct_ranges and type(playback_position) is int
+                and playback_position >= 0):
+            # Owner passes only signed advancing Redmi clock hints. Choose
+            # nearby valid indexed demand, not a guessed torrent offset.
+            near=[i for i,(t,_,_) in enumerate(index.points) if i not in found
+                  and playback_position-10000 <= t <= playback_position+120000]
+            near.sort(key=lambda i:(abs(index.points[i][0]-playback_position),i))
+            candidates=list(dict.fromkeys(near+candidates))[:max_cues]
+        rows=[]; ordinals=[]
         for ordinal in sorted(candidates):
             if stop_capture is not None and stop_capture():
                 break
             try:
                 rows.append(indexed_packet(reader,index,ordinal,canvas,clusters))
                 ordinals.append(ordinal)
-            except s.SmartSeekUnavailable as exc:
-                if reader.direct_ranges and exc.code in ("SMART_SEEK_ELEMENT_SIZE_UNSUPPORTED", "TRUNCATED_EBML", "INVALID_VINT", "SMART_SEEK_SIZE_INVALID"):
+            except (s.SmartSeekUnavailable,BitmapOCRUnavailable) as exc:
+                if reader.direct_ranges and _point_local(exc):
                     range_reason="SMART_SEEK_WAIT_CACHE"
                     continue
-                if s.is_range_transient(exc.code):
+                if isinstance(exc,s.SmartSeekUnavailable) and s.is_range_transient(exc.code):
                     range_reason=exc.code
                     if rows:
                         break
@@ -458,16 +486,42 @@ def capture_indexed_dvd(reader, private_root, *, prior=None, ocr=None, max_cues=
             if prior is not None:
                 return replace(prior,state="SMART_SEEK_PARTIAL",new_cues=0,range_reason=range_reason)
             raise s.SmartSeekUnavailable("SMART_SEEK_WAIT_CACHE")
-        recognized=recognize(private,rows,private_root,ocr=ocr,stop_capture=stop_capture)
-        if len(recognized)>len(rows):
-            fail("DVD_CUE_COUNT")
-        if len(recognized)<len(rows) and (stop_capture is None or not stop_capture()):
-            fail("DVD_CUE_COUNT")
+        # Preserve the ordinary single decode; if a local image/timing defect
+        # invalidates the batch, isolate at most eight individual displays.
+        # Global FFmpeg/OCR runtime, canvas or identity errors remain failures.
+        local_ocr={"BITMAP_OCR_DVD_DECODER_TIMING_UNVERIFIED",
+                   "BITMAP_OCR_DVD_DECODER_UNEXPECTED_DISPLAY",
+                   "BITMAP_OCR_DVD_DECODER_FRAME_MAP",
+                   "BITMAP_OCR_TEXT_EMPTY_OR_INVALID"}
+        try:
+            recognized=recognize(private,rows,private_root,ocr=ocr,stop_capture=stop_capture)
+        except BitmapOCRUnavailable as exc:
+            if not(reader.direct_ranges and str(exc) in local_ocr):
+                raise
+            recognized=[]; range_reason="SMART_SEEK_WAIT_CACHE"
+            for i,row in enumerate(rows):
+                if stop_capture is not None and stop_capture():
+                    break
+                try:
+                    one=recognize(private,[row],private_root,ocr=ocr,stop_capture=stop_capture)
+                except BitmapOCRUnavailable as local:
+                    if str(local) in local_ocr:
+                        continue
+                    raise
+                if len(one)==1:
+                    recognized.append((i,one[0]))
+                elif not (len(one)==0 and stop_capture is not None and stop_capture()):
+                    fail("DVD_CUE_COUNT")
+        else:
+            if len(recognized)>len(rows) or (len(recognized)<len(rows) and
+                    (stop_capture is None or not stop_capture())):
+                fail("DVD_CUE_COUNT")
+            recognized=list(enumerate(recognized))
         if not recognized:
             if prior is not None:
                 return replace(prior,state="SMART_SEEK_PARTIAL",new_cues=0,range_reason=range_reason)
             raise s.SmartSeekUnavailable("SMART_SEEK_WAIT_CACHE")
-        for i,(a,b,text) in enumerate(recognized):
+        for i,(a,b,text) in recognized:
             if (a,b)!=(rows[i][0],rows[i][0]+rows[i][1]):
                 fail("DVD_CUE_TIMING")
             ordinal=ordinals[i]

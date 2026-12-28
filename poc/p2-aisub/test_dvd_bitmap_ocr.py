@@ -98,10 +98,14 @@ class DVDTests(unittest.TestCase):
 
     def test_compressed_duration_and_resume_rejections_before_ocr(self):
         for kw in ({"bad_duration":True},{"bad_zlib":True}):
-            with tempfile.TemporaryDirectory() as tmp, patch("owner_dvd_bitmap_ocr.recognize") as ocr:
-                with self.assertRaises(s.SmartSeekUnavailable):
-                    d.capture_indexed_dvd(reader(mkv(**kw)),Path(tmp).resolve())
-                ocr.assert_not_called()
+            with tempfile.TemporaryDirectory() as tmp, patch("owner_dvd_bitmap_ocr.recognize",side_effect=lambda p,rows,r,**kw:tuple((a,a+b,"Synthetic EN") for a,b,_ in rows)):
+                if "bad_duration" in kw: # all points invalid: no fake text
+                    with self.assertRaisesRegex(s.SmartSeekUnavailable,"SMART_SEEK_WAIT_CACHE"):
+                        d.capture_indexed_dvd(reader(mkv(**kw)),Path(tmp).resolve())
+                else:
+                    partial=d.capture_indexed_dvd(reader(mkv(**kw)),Path(tmp).resolve())
+                    self.assertEqual(tuple(o for o,*_ in partial.cues),(1,))
+                    self.assertFalse(partial.index_complete)
         raw=mkv(); calls=[]
         def recognize(private,rows,root,**_):
             calls.extend(rows)
@@ -155,6 +159,43 @@ class DVDTests(unittest.TestCase):
             self.assertEqual(s.load_manual_capture(root,"a"*64,len(raw),allow_pgs=True).cues,final.cues)
             with self.assertRaisesRegex(s.SmartSeekUnavailable,"CHECKPOINT_CONFLICT"):
                 s.save_capture(root,replace(final,dvd_packet_hashes=("b"*64,*final.dvd_packet_hashes[1:])))
+
+    def test_isolate_bitmap_cue_errors_and_prioritize_signed_playhead_hint(self):
+        raw=mkv(60); original=d.indexed_packet
+        def recognize(private,rows,root,**_):
+            return tuple((a,a+dur,"Synthetic EN") for a,dur,_ in rows)
+        def corrupt(rd,idx,ordinal,canvas,clusters):
+            if ordinal in (1,2): d.fail("DVD_BLOCK_TYPE")
+            return original(rd,idx,ordinal,canvas,clusters)
+        with tempfile.TemporaryDirectory() as tmp, patch("owner_dvd_bitmap_ocr.recognize",side_effect=recognize):
+            root=Path(tmp).resolve()
+            with patch("owner_dvd_bitmap_ocr.indexed_packet",side_effect=corrupt):
+                first=d.capture_indexed_dvd(reader(raw),root,max_cues=4)
+                self.assertEqual(tuple(o for o,*_ in first.cues),(0,3))
+                resumed=d.capture_indexed_dvd(reader(raw,first.index.source_fingerprint),root,prior=first,max_cues=8,playback_position=88505+4000*30)
+            self.assertEqual(resumed.new_cues,8)
+            self.assertTrue(all(28<=o<=35 for o,*_ in resumed.cues if o not in (0,3)))
+            self.assertFalse(resumed.index_complete)
+            s.save_capture(root,first);s.save_capture(root,resumed)
+            self.assertEqual(s.load_manual_capture(root,"a"*64,len(raw),allow_pgs=True).cues,resumed.cues)
+            with patch("owner_dvd_bitmap_ocr.indexed_packet",side_effect=BitmapOCRUnavailable("BITMAP_OCR_DVD_INDEX_IDENTITY")):
+                with self.assertRaisesRegex(s.SmartSeekUnavailable,"DVD_INDEX_IDENTITY"):
+                    d.capture_indexed_dvd(reader(raw),root)
+
+    def test_bad_image_isolation_keeps_valid_displays_and_runtime_failure(self):
+        raw=mkv(3)
+        def recognize(private,rows,root,**_):
+            if len(rows)>1 or rows[0][0]==92505:
+                d.fail("TEXT_EMPTY_OR_INVALID")
+            return tuple((a,a+b,"Synthetic EN") for a,b,_ in rows)
+        with tempfile.TemporaryDirectory() as tmp, patch("owner_dvd_bitmap_ocr.recognize",side_effect=recognize):
+            result=d.capture_indexed_dvd(reader(raw),Path(tmp).resolve())
+            self.assertEqual(tuple(o for o,*_ in result.cues),(0,2))
+            self.assertFalse(result.index_complete)
+            self.assertEqual(result.range_reason,"SMART_SEEK_WAIT_CACHE")
+        with tempfile.TemporaryDirectory() as tmp, patch("owner_dvd_bitmap_ocr.recognize",side_effect=BitmapOCRUnavailable("BITMAP_OCR_DVD_OCR_RUNTIME_UNAVAILABLE")):
+            with self.assertRaisesRegex(s.SmartSeekUnavailable,"DVD_OCR_RUNTIME_UNAVAILABLE"):
+                d.capture_indexed_dvd(reader(raw),Path(tmp).resolve())
 
     def test_muxer_one_ms_ceiling_not_general_mismatch(self):
         raw=mkv(); self.assertIn(integer(0x9b,2082),raw)
