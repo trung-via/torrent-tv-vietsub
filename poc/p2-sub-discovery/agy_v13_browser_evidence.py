@@ -663,7 +663,12 @@ def make_v13_acquirer(runner: NativeRunner) -> Callable[[Media, Path], Asset]:
 
     def acquire(media: Media, cache_root: Path) -> Asset:
         request = BrowserRequest(media)
-        return verify_evidence(request, runner(request, cache_root))
+        proof = runner(request, cache_root)
+        asset = verify_evidence(request, proof)
+        synchronize = getattr(runner, "synchronized_asset", None)
+        if callable(synchronize):
+            return synchronize(media, cache_root, asset, proof)
+        return asset
 
     acquire.native_v13 = True
     reconcile = getattr(runner, "reconcile_reset_pending", None)

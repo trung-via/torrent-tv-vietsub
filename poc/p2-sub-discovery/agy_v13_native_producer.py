@@ -304,6 +304,9 @@ def native_cache_verified(root, media, sha, cues, *, language="en"):
         if isinstance(row, dict) and all(row.get(k) == expected[k] for k in ("filename", "sha256", "cues")):
             _, asset = _retained_verified(job, media)
             return (asset.sha256, asset.cues, asset.language) == (sha, cues, language)
+        if (job / "external-sync.json").is_file():
+            aligned = _read_external_sync(root, media, job)
+            return (aligned.sha256, aligned.cues, aligned.language) == (sha, cues, language)
     except (OSError, ValueError, TypeError, KeyError, AgyEnglishUnavailable):
         pass
     from brain_english_inbox import acquire_brain_english
@@ -312,6 +315,24 @@ def native_cache_verified(root, media, sha, cues, *, language="en"):
         return language == "en" and staged.sha256 == sha and staged.cues == cues
     except (OSError, ValueError):
         return False
+
+
+def _read_external_sync(root, media, job):
+    """Recompute a derivative from its original bound download and reference."""
+    from external_subtitle_sync import reference_alignment
+    row = _json(job / "external-sync.json", 4096)
+    proof, asset = _retained_verified(job, media)
+    if (not isinstance(row, dict) or type(row.get("file_size")) is not int
+            or row["file_size"] <= 0 or proof.duration_seconds is None
+            or not isinstance(row.get("reference_fingerprint"), str)
+            or row.get("duration_ms") != round(proof.duration_seconds * 1000)):
+        _hold("EXTERNAL_SYNC_RECEIPT_INVALID")
+    result = reference_alignment(root, media, asset, file_size=row["file_size"],
+                                 duration_ms=row["duration_ms"],
+                                 reference_fingerprint=row["reference_fingerprint"])
+    if result is None or result[1] != row:
+        _hold("EXTERNAL_SYNC_RECEIPT_INVALID")
+    return result[0]
 
 
 def measured_metadata(raw):
@@ -1028,13 +1049,66 @@ class NativeBrowserProducer:
     but before catalog/checkpoint creation does not trigger another AGY request.
     Browser serialization does not serialize the separate LEAN120 workers.
     """
-    def __init__(self, *, profile, probe, execute=run_windows):
+    def __init__(self, *, profile, probe, execute=run_windows, sync_selected=None):
         self.profile = profile
         self.probe = probe
         self.execute = execute
+        self.sync_selected = sync_selected
         self._browser_lock = Lock()
+        self._sync_lock = Lock()
         self._priority_lock = Lock()
         self._g1_waiting = 0
+
+    def synchronized_asset(self, media, root, original, proof):
+        """Optional local correction, before first P2 handoff, no new download."""
+        with self._sync_lock:
+            return self._synchronized_asset(media, root, original, proof)
+
+    def _selected_reference(self, media, root, asset):
+        """Select the already-captured reference bound to the exact file."""
+        if self.sync_selected is None:
+            return None
+        from external_subtitle_sync import inspect_reference
+        try:
+            selected = self.sync_selected(media)
+            if (selected.id != media.file_index or _one_basename(selected.path) != media.filename
+                    or type(selected.length) is not int or selected.length <= 0
+                    or not selected.path.lower().endswith(".mkv")):
+                return None
+            inspected = inspect_reference(root, media, asset, file_size=selected.length)
+            if inspected is None or self.sync_selected(media) != selected:
+                return None
+            return selected, inspected[1]
+        except (OSError, ValueError):
+            return None
+
+    def _synchronized_asset(self, media, root, original, proof):
+        job = _job(root, media)
+        path = job / "external-sync.json"
+        # Once written, the derived identity is stable on recovery.
+        if path.exists() or path.is_symlink():
+            return _read_external_sync(root, media, job)
+        if self.sync_selected is None or proof.duration_seconds is None:
+            return original
+        from external_subtitle_sync import reference_alignment
+        try:
+            selected = self.sync_selected(media)
+            if (selected.id != media.file_index or _one_basename(selected.path) != media.filename
+                    or type(selected.length) is not int or selected.length <= 0
+                    or not selected.path.lower().endswith(".mkv")):
+                return original
+            aligned = reference_alignment(root, media, original,
+                file_size=selected.length, duration_ms=round(proof.duration_seconds * 1000))
+            if aligned is None or self.sync_selected(media) != selected:
+                return original
+        except (OSError, ValueError):
+            # Optional evidence, not a new acquisition gate. Preserve prior behavior.
+            return original
+        _, row = aligned
+        # Same durable immutable-create primitive as the reference snapshots.
+        from automatic_lean120_worker import _commit_new, _json_bytes
+        _commit_new(path, _json_bytes(row))
+        return _read_external_sync(root, media, job)
 
     def __call__(self, request, cache_root):
         # Announce G1 before waiting for the single browser.
@@ -1186,8 +1260,22 @@ class NativeBrowserProducer:
             _write(run / "evidence.json", evidence)
             ordered_proof = replace(proof, allow_order_normalization=True)
             asset = verify_evidence(request, ordered_proof, observation=observation, reject_bound_conflict=True)
+            reference = self._selected_reference(request.media, cache_root, asset)
+            if reference is not None:
+                decision = reference[1]
+                observation["selected_file_sync"] = asdict(decision)
             evidence["timeline_observation"] = observation
             _write(run / "evidence.json", evidence)
+            # A proven correctable shift never consumes the replacement.
+            # Only whole-reference contradictions use the existing one-shot
+            # candidate rejection. Partial, ambiguous and unavailable stay
+            # as observations, not new acquisition gates.
+            if (reference is not None and decision.reference_complete
+                    and (decision.status == "MISSING_DIALOGUE"
+                         or (decision.dialogue_equal and decision.status in
+                             ("NONCONSTANT", "OFFSET_OUT_OF_RANGE")))):
+                gate = filter_gate(proof.outcomes, proof.artifacts)
+                raise ConfirmedCandidateMismatch(gate["chosen_candidate"], asset.sha256)
             reordered = observation.get("cue_order_normalized") is True
             _write(run / "verified.json", _receipt(request.media, asset, cue_order_normalized=reordered))
             if self.execute is run_windows:
@@ -1249,4 +1337,5 @@ class NativeBrowserProducer:
 def owner_native_runner(reader):
     """BT26's dedicated enrolled profile; no new browser or scheduled task."""
     root = Path(os.environ["LOCALAPPDATA"]) / "TorrentTVVietsub/NativeBrowserTest/CDP9555Profile"
-    return NativeBrowserProducer(profile=root, probe=lambda media: probe_selected(reader, media))
+    return NativeBrowserProducer(profile=root, probe=lambda media: probe_selected(reader, media),
+                                 sync_selected=lambda media: reader(*media.key))
