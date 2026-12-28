@@ -50,7 +50,7 @@ def mkv(count=2,*,private=PRIVATE,language=None,bcp=None,compression=True,extra_
         body=zlib.compress(raw) if compression else raw
         if bad_zlib and ordinal==0:body+=b"trailing"
         payload=b"\x84\0\0\0"+body
-        block=(elem(0xa3,payload) if simple else elem(0xa0,elem(0xa1,payload)+integer(0x9b,2083 if bad_duration else 2082)))
+        block=(elem(0xa3,payload) if simple else elem(0xa0,elem(0xa1,payload)+integer(0x9b,2084 if bad_duration else 2082)))
         cluster=elem(0x1F43B675,stamp+block)
         points.append(elem(0xbb,integer(0xb3,start)+elem(0xb7,integer(0xf7,4)+integer(0xf1,at)+integer(0xf0,len(stamp)))))
         clusters.append(cluster);at+=len(cluster)
@@ -129,6 +129,40 @@ class DVDTests(unittest.TestCase):
                 s.save_capture(root,replace(final,dvd_packet_hashes=("b"*64,*final.dvd_packet_hashes[1:])))
             payload=(s._checkpoint_dir(root,final.index.source_fingerprint)/"capture-00002.json").read_text()
             self.assertIn("TTV-EMBEDDED-DVD-CAPTURE-V1",payload)
+
+    def test_sparse_cue_local_deferral_backfill_and_hash_custody(self):
+        raw=mkv(8); original=d.indexed_packet
+        def recognize(private,rows,root,**_):
+            return tuple((a,a+dur,"Synthetic EN") for a,dur,_ in rows)
+        def damaged(rd,idx,ordinal,canvas,clusters):
+            if ordinal==2: raise s.SmartSeekUnavailable("SMART_SEEK_ELEMENT_SIZE_UNSUPPORTED")
+            if ordinal==3: raise s.SmartSeekUnavailable("TRUNCATED_EBML")
+            return original(rd,idx,ordinal,canvas,clusters)
+        with tempfile.TemporaryDirectory() as tmp, patch("owner_dvd_bitmap_ocr.recognize",side_effect=recognize):
+            root=Path(tmp).resolve()
+            with patch("owner_dvd_bitmap_ocr.indexed_packet",side_effect=damaged):
+                first=d.capture_indexed_dvd(reader(raw),root,max_cues=8)
+            self.assertEqual(tuple(o for o,*_ in first.cues),(0,1,4,5,6,7))
+            self.assertEqual(first.range_reason,"SMART_SEEK_WAIT_CACHE")
+            self.assertFalse(first.index_complete)
+            s.save_capture(root,first)
+            prior=s.load_manual_capture(root,"a"*64,len(raw),allow_pgs=True)
+            final=d.capture_indexed_dvd(reader(raw,prior.index.source_fingerprint),root,prior=prior,max_cues=8)
+            self.assertTrue(final.index_complete)
+            self.assertEqual(tuple(o for o,*_ in final.cues),tuple(range(8)))
+            self.assertEqual([final.dvd_packet_hashes[o] for o in (0,1,4,5,6,7)],list(first.dvd_packet_hashes))
+            s.save_capture(root,final)
+            self.assertEqual(s.load_manual_capture(root,"a"*64,len(raw),allow_pgs=True).cues,final.cues)
+            with self.assertRaisesRegex(s.SmartSeekUnavailable,"CHECKPOINT_CONFLICT"):
+                s.save_capture(root,replace(final,dvd_packet_hashes=("b"*64,*final.dvd_packet_hashes[1:])))
+
+    def test_muxer_one_ms_ceiling_not_general_mismatch(self):
+        raw=mkv(); self.assertIn(integer(0x9b,2082),raw)
+        rounded=raw.replace(integer(0x9b,2082),integer(0x9b,2083))
+        with tempfile.TemporaryDirectory() as tmp, patch("owner_dvd_bitmap_ocr.recognize",side_effect=lambda p,rows,r,**kw:tuple((a,a+b,"Synthetic EN") for a,b,_ in rows)):
+            result=d.capture_indexed_dvd(reader(rounded),Path(tmp).resolve())
+            self.assertTrue(result.index_complete)
+            self.assertEqual([b-a for _,a,b,_ in result.cues],[2082,2082])
 
     @unittest.skipUnless(shutil.which("ffmpeg"),"FFmpeg not present")
     def test_actual_ffmpeg_decoder_and_english_handoff(self):
