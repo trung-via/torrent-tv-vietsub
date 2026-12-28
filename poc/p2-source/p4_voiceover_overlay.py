@@ -79,7 +79,7 @@ VOICE_FIELDS = """    private var p4VoiceController: P4VoiceoverController? = nu
     // Keep it across P4 rebinds; never carry it to another film.
     private var p4DelayRequest: PlayRequest? = null
     private var p4DelayIndex = -1
-    private var p4DelayMs = 0L
+    private val p4Delay = P4VoiceoverTimeline.PresentationDelay()
 
     private fun p4CurrentDelay(): Long {
         val r = if (::session.isInitialized) session.request else null
@@ -87,9 +87,14 @@ VOICE_FIELDS = """    private var p4VoiceController: P4VoiceoverController? = nu
         if (r == null || r !== p4DelayRequest || i != p4DelayIndex) {
             p4DelayRequest = r
             p4DelayIndex = i
-            p4DelayMs = 0L
+            p4Delay.resetMedia()
         }
-        return p4DelayMs
+        return p4Delay.value
+    }
+
+    private fun p4SetVerifiedPresentationOffset(sourceSha: String, offsetMs: Long) {
+        p4CurrentDelay()
+        p4Delay.applyVerified(sourceSha, offsetMs)
     }
 
     private fun p4DelayLabel(): String =
@@ -121,8 +126,8 @@ VOICE_FIELDS = """    private var p4VoiceController: P4VoiceoverController? = nu
                         1 -> old + P4VoiceoverTimeline.DELAY_STEP_MS
                         else -> 0L
                     }
-                    p4DelayMs = P4VoiceoverTimeline.clampDelay(next)
-                    p4VoiceController?.setDelayMs(p4DelayMs)
+                    p4Delay.setManual(next)
+                    p4VoiceController?.setDelayMs(p4Delay.value)
                     dialog.setTitle(p4DelayLabel())
                 }
             }
@@ -900,6 +905,50 @@ def patch_vlc(text: str) -> str:
                 "            p4ApplyVolumeOnVlcThread(0)\n            p.stop()\n            p.release()")
     return text
 
+def patch_presentation_activity(text: str) -> str:
+    text = once(text,
+        "        sourceSha256: String, secret: ByteArray, certPinSha256: String,\n    ): Boolean {",
+        "        sourceSha256: String, secret: ByteArray, certPinSha256: String,\n        presentationOffsetMs: Long = 0L,\n    ): Boolean {")
+    # Apply only after bindP4Session and automatic opt-in have succeeded.
+    text = once(text,
+        "        p4LanScope = P4LanScope(host, port, sessionId, secret.clone(), certPinSha256)",
+        "        p4SetVerifiedPresentationOffset(sourceSha256, presentationOffsetMs)\n"
+        "        p4LanScope = P4LanScope(host, port, sessionId, secret.clone(), certPinSha256)")
+    import re
+    pattern = r"(result\.sourceSha256,\s*result\.sessionSecret,\s*device\.certPinSha256)(\))"
+    text, count = re.subn(pattern, r"\1, result.presentationOffsetMs\2", text)
+    if count != 2:
+        raise ValueError("P4_PRESENTATION_ACTIVATION_CALL_DRIFT " + str(count))
+    return text
+
+
+def patch_activation_client(text: str) -> str:
+    text = once(text, "        val sessionSecret: ByteArray,\n", "        val sessionSecret: ByteArray,\n        val presentationOffsetMs: Long = 0L,\n")
+    text = once(text, '            conn.setRequestProperty("Content-Type","application/json")',
+        '            conn.setRequestProperty("Content-Type","application/json")\n'
+        '            if (variant == null) conn.setRequestProperty("X-P4-Presentation-Offset", "v1")')
+    old = """            val responseKeys = setOf("schema","media_key","nonce","session_id","source_sha256","auth") +
+                (if (variant == null) emptySet() else setOf("variant"))
+            if (keys != responseKeys ||
+                data.getString("schema") != (if (variant == null) "TTV-P4-ACTIVATED-V1" else "TTV-P4-ACTIVATED-V2") ||"""
+    new = """            val presentation = variant == null && data.optString("schema") == "TTV-P4-ACTIVATED-V3"
+            val responseKeys = setOf("schema","media_key","nonce","session_id","source_sha256","auth") +
+                (if (presentation) setOf("presentation_offset_ms") else if (variant == null) emptySet() else setOf("variant"))
+            if (keys != responseKeys ||
+                data.getString("schema") != (if (presentation) "TTV-P4-ACTIVATED-V3" else if (variant == null) "TTV-P4-ACTIVATED-V1" else "TTV-P4-ACTIVATED-V2") ||"""
+    text = once(text, old, new)
+    text = once(text, '            val responseCanonical = if (variant == null)', r"""            val offset = if (!presentation) 0L else when (val value = data.get("presentation_offset_ms")) {
+                is Int -> value.toLong()
+                is Long -> value
+                else -> throw IllegalArgumentException("P4_PRESENTATION_OFFSET_INVALID")
+            }
+            if (offset !in -30_000L..30_000L) throw IllegalArgumentException("P4_PRESENTATION_OFFSET_INVALID")
+            val responseCanonical = if (presentation)
+                "TTV-P4-ACTIVATED-V3\n$mediaKey\n$nonce\n$session\n$source\n$offset"
+            else if (variant == null)""")
+    return once(text, "return Activated(session,source,derived)", "return Activated(session,source,derived,offset)")
+
+
 def apply(root: Path) -> None:
     package = root / "android/app/src/main/java/com/spacesarmat/omp/player"
     activity, vlc = package / "PlayerActivity.kt", package / "VlcEngine.kt"
@@ -907,7 +956,9 @@ def apply(root: Path) -> None:
     g1 = package / "P1ProductionSubtitles.kt"
     publisher = package / "P3SelectedMediaPublisher.kt"
     player_session = package / "PlayerSession.kt"
-    patched = [(activity, patch_playback_activity(patch_manual_activity(patch_embedded_activity(patch_activity(activity.read_text(encoding="utf-8")))))),
+    activation = package / "P4ActivationClient.kt"
+    patched = [(activity, patch_presentation_activity(patch_playback_activity(patch_manual_activity(patch_embedded_activity(patch_activity(activity.read_text(encoding="utf-8"))))))),
+               (activation, patch_activation_client(activation.read_text(encoding="utf-8"))),
                (g1, patch_manual_cache(patch_embedded_cache(g1.read_text(encoding="utf-8")))),
                (publisher, patch_playback_publisher(patch_manual_publisher(publisher.read_text(encoding="utf-8")))),
                (vlc, patch_vlc(vlc.read_text(encoding="utf-8"))),

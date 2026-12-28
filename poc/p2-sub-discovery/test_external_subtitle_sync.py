@@ -165,6 +165,44 @@ class ExternalSyncTests(unittest.TestCase):
             self.assertEqual(acquire(MEDIA, root), derived)
             self.assertEqual(calls, [None, "111"])
 
+    def test_cached_native_original_uses_later_complete_reference_without_reacquire(self):
+        from agy_v13_browser_evidence import make_v13_acquirer
+        from agy_v13_native_producer import NativeBrowserProducer, _job, retained_presentation_offset
+        from owner_selected_file_resolver import _fingerprint, TorrServerSelectedFile
+        from owner_embedded_smart_seek import EmbeddedIndex, EmbeddedCapture, save_capture
+        from test_agy_v13_browser_evidence import MEDIA, proof
+        import hashlib
+        ref = example()
+        downloaded = proof(render(shift(ref, 24_023), "srt"))
+        calls = []
+        with TemporaryDirectory() as td:
+            root = Path(td)
+            idx = EmbeddedIndex(_fingerprint(*MEDIA.key), 10_000, 1, 1_000_000, 0, 10_000,
+                         "b" * 64, tuple((c.start_ms, i*10, 0) for i,c in enumerate(ref)))
+            partial = EmbeddedCapture(idx, tuple((i,c.start_ms,c.end_ms,c.text) for i,c in enumerate(ref[:10])), "PARTIAL", 10)
+            save_capture(root, partial)
+            selected = TorrServerSelectedFile(MEDIA.file_index, MEDIA.filename, idx.file_size)
+            def execute(*_): calls.append(1); return downloaded
+            acquirer = make_v13_acquirer(NativeBrowserProducer(profile=root, probe=lambda _: (7200,24),
+                                         execute=execute, sync_selected=lambda _: selected))
+            original = acquirer(MEDIA, root)
+            job = _job(root, MEDIA)
+            def offset(sha=original.sha256, record=selected):
+                return retained_presentation_offset(root, MEDIA, source_sha=sha, selected=record)
+            self.assertEqual(offset(), 0)
+            complete = EmbeddedCapture(idx, tuple((i,c.start_ms,c.end_ms,c.text) for i,c in enumerate(ref)), "COMPLETE", len(ref))
+            save_capture(root, complete)
+            before = {str(p.relative_to(root)): hashlib.sha256(p.read_bytes()).hexdigest()
+                      for p in root.rglob("*") if p.is_file()}
+            self.assertEqual(offset(), -24023)
+            self.assertEqual(offset(hashlib.sha256(render(ref,"srt")).hexdigest()), 0) # already aligned derivative
+            self.assertEqual(offset(record=replace(selected,length=9000)), 0)
+            self.assertEqual(offset(record=replace(selected,id=selected.id+1)), 0)
+            self.assertEqual(before, {str(p.relative_to(root)): hashlib.sha256(p.read_bytes()).hexdigest()
+                                     for p in root.rglob("*") if p.is_file()})
+            self.assertFalse((job/"external-sync.json").exists())
+            self.assertEqual(calls,[1])
+
     def test_partial_reference_retains_original_and_measured_offset(self):
         from agy_v13_browser_evidence import make_v13_acquirer
         from agy_v13_native_producer import NativeBrowserProducer, _job

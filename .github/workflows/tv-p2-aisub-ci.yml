@@ -62,7 +62,16 @@ jobs:
           python3 poc/p2-source/p4_applied_cursor.py --baseline-root "$p4_root"
           kotlinc "$p4_root/poc/p4-auto-sub/P4SignedReceiver.kt" "$p4_root/poc/p4-auto-sub/P4SignedReceiverSmoke.kt" -include-runtime -d "$RUNNER_TEMP/p4-signed-receiver.jar"
           java -jar "$RUNNER_TEMP/p4-signed-receiver.jar"
+          # Compile the negotiated response reader from the exact pinned client.
+          PYTHONPATH=poc/p2-source python3 - "$p4_root" <<'PY'
+          import sys
+          from pathlib import Path
+          from p4_voiceover_overlay import patch_activation_client
+          p = Path(sys.argv[1]) / "poc/p4-auto-sub/P4ActivationClient.kt"
+          p.write_text(patch_activation_client(p.read_text()))
+          PY
           kotlinc -classpath "$android_jar" \
+            "$p4_root/poc/p4-auto-sub/P4ActivationClient.kt" \
             "$p4_root/poc/p4-auto-sub/P4LanClient.kt" \
             "$p4_root/poc/p4-auto-sub/P4PinnedTls.kt" \
             "$p4_root/poc/p4-auto-sub/P4SignedReceiver.kt" \
@@ -119,6 +128,10 @@ jobs:
           assert "Dịch phụ đề có sẵn trong phim" in manual and "manualEmbedded = true" in manual
           assert "Dịch phụ đề EN trong phim" not in manual
           assert "if (!explicit || p3LastDelivery == true)" in manual
+          presentation = voice.patch_presentation_activity(manual + p3["P4_SWITCH_SOURCE"])
+          assert presentation.count("result.presentationOffsetMs") == 2
+          assert "p4SetVerifiedPresentationOffset(sourceSha256, presentationOffsetMs)" in presentation
+          assert "p4Delay.applyVerified(sourceSha, offsetMs)" in presentation
 
           PY
           # Exercise the newly changed PlayerSession overlay against exact OMP v0.30.4.

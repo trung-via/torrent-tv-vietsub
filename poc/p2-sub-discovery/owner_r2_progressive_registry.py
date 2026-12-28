@@ -755,12 +755,13 @@ class R2OwnerProgressiveRegistry(P3OwnerReadyRegistry):
         source_mode = current.source_mode
 
         bound_feed = None
+        selected_for_offset = None
         voice_requested = False
         requested_voice = None
         requested_at = None
 
         def subscribe(feed: SessionRevisionFeed) -> None:
-            nonlocal bound_feed
+            nonlocal bound_feed, selected_for_offset
             if (not isinstance(feed, SessionRevisionFeed)
                     or feed.media_key != media_key
                     or feed.source_sha256 != receipt.source_sha256):
@@ -780,6 +781,7 @@ class R2OwnerProgressiveRegistry(P3OwnerReadyRegistry):
                     feed.publish(live.latest)
                 live.feeds.append(feed)
                 bound_feed = feed
+                selected_for_offset = current.selected_file
 
         def validate_current() -> None:
             # Verified WAVs are scoped by the original EN receipt. Each
@@ -828,6 +830,19 @@ class R2OwnerProgressiveRegistry(P3OwnerReadyRegistry):
             if p4_key_from_verified_current(receipt.media, latest) != media_key:
                 raise P3ReadyRejected("P4_ROLLING_NATIVE_MEDIA_KEY_CHANGED")
 
+        # Reuse the immutable existing source and its completed exact embedded
+        # reference, if present. With no proof, present as before (zero delay).
+        # This is computed once per activation, not within a running revision.
+        def presentation_offset():
+            # CurrentPlaying already contains the trusted selected-file record.
+            # Never add another TorrServer network read to an activation.
+            selected = selected_for_offset
+            if selected is None:
+                return 0
+            from agy_v13_native_producer import retained_presentation_offset
+            return retained_presentation_offset(receipt.source_root, receipt.media,
+                source_sha=receipt.source_sha256, selected=selected)
         return AuthenticatedProgressiveSource(
             media_key=media_key, source_sha256=receipt.source_sha256,
-            subscribe=subscribe, refresh=refresh, validate_voice=validate_voice)
+            subscribe=subscribe, refresh=refresh, validate_voice=validate_voice,
+            presentation_offset=presentation_offset)

@@ -143,3 +143,35 @@ translated revisions stay byte-identical. The next consumer must apply any
 verified correction only as a separately authenticated per-session presentation
 offset shared by subtitles and voice (or a new immutable source before P2),
 not rewrite an already published revision or trigger translation again.
+
+### Reuse an already translated subtitle without a new download or translation
+
+Native cache receipt, selected MKV metadata and complete same-language embedded
+reference are read-only inputs. `retained_presentation_offset` verifies the
+cached EN job's exact source SHA against the original retained native source;
+a different or already aligned derivative is not shifted twice. The existing
+`reference_alignment` recomputes the correction and validates all shifted cue
+bounds, but the derivative is discarded. Partial/conflicting/unavailable
+references yield zero (prior playback behavior), not a new required gate.
+
+The existing P4 activation request and session-key derivation are unchanged.
+New TV clients request `X-P4-Presentation-Offset: v1` on normal AI activation;
+new Owner responds with a domain-separated HMAC `TTV-P4-ACTIVATED-V3` binding
+media key, nonce, session, exact source hash and integer ±30,000ms offset.
+Old Owner returns existing V1 (zero); old TV receives V1, and downloaded-VI
+V2 is separate/unmodified. No negotiation retry, new provider or new queue.
+The offset is calculated only for the opted-in response, once at activation;
+revision payloads, timestamps, source hashes, checkpoints and WAVs are not
+changed. Both visual and narration clocks use the same offset. Manual edits
+(including explicit reset to 0) override automatic delay across same-source
+rebinds, and a different source or media item clears the old choice.
+
+Local/synthetic coverage: acquire once with partial reference, later complete
+that same immutable capture and read -24,023ms without any write, download or
+translation; incorrect media/size and derived hash return zero. The existing
+rolling registry/P4 test checks exact same revision payload and unchanged
+provider-call count on a new signed activation. Offline source compilation and
+actual APK/device evaluation are separate. If TV only restores a saved local
+subtitle without contacting paired Owner, no fresh signed offset is available.
+The audio adapter of #349 remains advisory; it does not silently turn ASR
+results into a signed automatic correction or claim completeness on live streams.

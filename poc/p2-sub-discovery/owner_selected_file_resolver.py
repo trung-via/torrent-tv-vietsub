@@ -59,6 +59,8 @@ class CurrentPlaying:
     native_p4_media_key: str | None = None
     source_mode: str = "auto"
     playback: PlaybackObservation | None = None
+    # Existing freshly verified owner metadata, never supplied by TV JSON.
+    selected_file: TorrServerSelectedFile | None = None
 
 
 @dataclass(frozen=True)
