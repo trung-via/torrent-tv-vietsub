@@ -165,6 +165,38 @@ class ExternalSyncTests(unittest.TestCase):
             self.assertEqual(acquire(MEDIA, root), derived)
             self.assertEqual(calls, [None, "111"])
 
+    def test_partial_reference_retains_original_and_measured_offset(self):
+        from agy_v13_browser_evidence import make_v13_acquirer
+        from agy_v13_native_producer import NativeBrowserProducer, _job
+        from owner_selected_file_resolver import _fingerprint, TorrServerSelectedFile
+        from owner_embedded_smart_seek import EmbeddedIndex, EmbeddedCapture, save_capture
+        from test_agy_v13_browser_evidence import MEDIA, proof
+        ref = example()
+        downloaded = proof(render(shift(ref, 24_023), "srt"))
+        calls = []
+        with TemporaryDirectory() as td:
+            root = Path(td)
+            idx = EmbeddedIndex(_fingerprint(*MEDIA.key), 10_000, 1, 1_000_000, 0,
+                                10_000, "b" * 64, tuple((c.start_ms, i * 10, 0)
+                                                       for i, c in enumerate(ref)))
+            save_capture(root, EmbeddedCapture(idx, tuple((i, c.start_ms, c.end_ms, c.text)
+                         for i, c in enumerate(ref[:10])), "PARTIAL", 10))
+            selected = TorrServerSelectedFile(MEDIA.file_index, MEDIA.filename, idx.file_size)
+            def execute(*_):
+                calls.append(1)
+                return downloaded
+            runner = NativeBrowserProducer(profile=root, probe=lambda _: (7200, 24),
+                                           execute=execute, sync_selected=lambda _: selected)
+            original = make_v13_acquirer(runner)(MEDIA, root)
+            self.assertEqual(original.contents, downloaded.download_bytes)
+            self.assertEqual(calls, [1])
+            job = _job(root, MEDIA)
+            self.assertFalse((job / "external-sync.json").exists())
+            observation = json.loads((job / "evidence.json").read_bytes())["timeline_observation"]
+            self.assertEqual(observation["selected_file_sync"]["status"], "OFFSET_ESTIMATED")
+            self.assertEqual(observation["selected_file_sync"]["offset_ms"], -24_023)
+            self.assertFalse(observation["selected_file_sync"]["reference_complete"])
+
 
 if __name__ == "__main__":
     unittest.main()

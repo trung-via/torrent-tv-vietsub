@@ -162,15 +162,23 @@ def inspect_reference(root, media, asset, *, file_size, reference_fingerprint=No
     """
     from owner_selected_file_resolver import _fingerprint, history_key
     from owner_embedded_smart_seek import (
-        load_manual_capture, load_capture, _manual_fallback_fingerprint,
-        _pgs_fingerprint, _dvd_fingerprint,
+        load_capture, _manual_fallback_fingerprint, _pgs_fingerprint,
+        _dvd_fingerprint, SmartSeekUnavailable,
     )
     fp = history_key(root, _fingerprint(*media.key))
+    allowed = (fp, _manual_fallback_fingerprint(fp), _pgs_fingerprint(fp), _dvd_fingerprint(fp))
     if reference_fingerprint is None:
-        saved = load_manual_capture(root, fp, file_size, allow_pgs=True)
+        candidates = []
+        for key in allowed:
+            try:
+                captured = load_capture(root, key, file_size)
+            except SmartSeekUnavailable:
+                continue
+            if captured is not None and captured.index.source_language == asset.language:
+                candidates.append(captured)
+        saved = max(candidates, key=lambda c: (c.index_complete, len(c.cues)), default=None)
     else:
-        if reference_fingerprint not in (fp, _manual_fallback_fingerprint(fp),
-                                         _pgs_fingerprint(fp), _dvd_fingerprint(fp)):
+        if reference_fingerprint not in allowed:
             raise ValueError("EXTERNAL_SYNC_REFERENCE_IDENTITY")
         saved = load_capture(root, reference_fingerprint, file_size)
     if saved is None or not saved.cues:
