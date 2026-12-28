@@ -688,8 +688,7 @@ def _validate_capture(saved, fingerprint, size):
                 or len(saved.dvd_packet_hashes)!=len(found)
                 or any(not isinstance(x,str) or not re.fullmatch(r"[0-9a-f]{64}",x)
                        for x in saved.dvd_packet_hashes)
-                or tuple(found)!=tuple(range(len(found)))
-                or any(found[i][1]>found[i+1][0] for i in range(len(found)-1))):
+                or any(found[a][1]>found[b][0] for a,b in zip(found,tuple(found)[1:]))):
             raise SmartSeekUnavailable("SMART_SEEK_DVD_CHECKPOINT_INVALID")
     else:
         if idx.dvd_codecprivate_sha256 is not None or saved.dvd_packet_hashes:
@@ -809,7 +808,8 @@ def save_capture(root, saved):
     old = load_capture(root, fingerprint, size)
     if old is not None:
         if (old.index != saved.index or not set(old.cleared).issubset(saved.cleared)
-                or saved.dvd_packet_hashes[:len(old.dvd_packet_hashes)]!=old.dvd_packet_hashes
+                or any(dict(zip(found,saved.dvd_packet_hashes)).get(o)!=h
+                       for (o,_,_,_),h in zip(old.cues,old.dvd_packet_hashes))
                 or any(found.get(n) != (a, b, text) for n, a, b, text in old.cues)):
             raise SmartSeekUnavailable("SMART_SEEK_CHECKPOINT_CONFLICT")
         if old.classified_count == saved.classified_count:

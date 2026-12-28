@@ -269,7 +269,9 @@ def indexed_packet(reader, index, ordinal, canvas, clusters):
     elif index.bitmap_compression!="dvd-none":
         fail("DVD_ENCODING_UNSUPPORTED")
     stop=spu_timing(packet,canvas)
-    if duration is not None and duration != stop:
+    # Matroska muxers may round the DVD 1024/90ms clock up by one ms.
+    # Preserve the independently decoded SPU floor; larger disagreements fail.
+    if duration is not None and duration not in (stop, stop+1):
         fail("DVD_DURATION_MISMATCH")
     if ordinal+1 < len(index.points) and index.points[ordinal+1][0] < ct+stop:
         fail("DVD_OVERLAP_UNSUPPORTED")
@@ -409,7 +411,7 @@ def capture_indexed_dvd(reader, private_root, *, prior=None, ocr=None, max_cues=
         if prior is None:
             index=replace(raw_index,source_fingerprint=s._dvd_fingerprint(raw_index.source_fingerprint),
                           bitmap_compression="dvd-"+compression,dvd_codecprivate_sha256=_sha(private))
-            found={}; hashes=[]
+            found={}; hashes={}
             reader.source_fingerprint=index.source_fingerprint
         else:
             index=prior.index
@@ -417,24 +419,40 @@ def capture_indexed_dvd(reader, private_root, *, prior=None, ocr=None, max_cues=
             if actual!=index:
                 fail("DVD_RESUME_INDEX_CHANGED")
             found=s._validate_capture(prior,reader.source_fingerprint,reader.size)
-            hashes=list(prior.dvd_packet_hashes)
-        cursor=len(found); clusters={}
-        if cursor:
-            a,d,packet=indexed_packet(reader,index,cursor-1,canvas,clusters)
-            if (a,a+d)!=found[cursor-1][:2] or _sha(packet)!=hashes[cursor-1]:
+            hashes=dict(zip(found,prior.dvd_packet_hashes))
+        clusters={}
+        if found:
+            last=max(found)
+            a,d,packet=indexed_packet(reader,index,last,canvas,clusters)
+            if (a,a+d)!=found[last][:2] or _sha(packet)!=hashes[last]:
                 fail("DVD_RESUME_PACKET_CHANGED")
-        if cursor==len(index.points):
+        if len(found)==len(index.points):
             return replace(prior,state="SMART_SEEK_INDEX_CAPTURED",new_cues=0,range_reason=None)
-        rows=[]; range_reason=None
-        for ordinal in range(cursor,min(len(index.points),cursor+max_cues)):
+        # A cue-local invalid EBML block does not invalidate independently indexed
+        # valid cues. Keep holes unclassified and attempt them again alongside
+        # later ordinals, rather than repeatedly blocking the whole movie.
+        frontier=max(found,default=-1)+1
+        holes=[i for i in range(frontier) if i not in found]
+        fresh=list(range(frontier,min(len(index.points),frontier+max_cues)))
+        # At least one new point can advance each normal step; at the end retry
+        # up to max_cues missing points. Each step remains bounded by max_cues.
+        retry_count=min(len(holes),max(0,max_cues-1),2) if fresh else max_cues
+        candidates=holes[:retry_count]+fresh[:max_cues-retry_count]
+        rows=[]; ordinals=[]; range_reason=None
+        for ordinal in sorted(candidates):
             if stop_capture is not None and stop_capture():
                 break
             try:
                 rows.append(indexed_packet(reader,index,ordinal,canvas,clusters))
+                ordinals.append(ordinal)
             except s.SmartSeekUnavailable as exc:
-                if rows and s.is_range_transient(exc.code):
+                if reader.direct_ranges and exc.code in ("SMART_SEEK_ELEMENT_SIZE_UNSUPPORTED", "TRUNCATED_EBML", "INVALID_VINT", "SMART_SEEK_SIZE_INVALID"):
+                    range_reason="SMART_SEEK_WAIT_CACHE"
+                    continue
+                if s.is_range_transient(exc.code):
                     range_reason=exc.code
-                    break
+                    if rows:
+                        break
                 raise
         if not rows:
             if prior is not None:
@@ -452,11 +470,12 @@ def capture_indexed_dvd(reader, private_root, *, prior=None, ocr=None, max_cues=
         for i,(a,b,text) in enumerate(recognized):
             if (a,b)!=(rows[i][0],rows[i][0]+rows[i][1]):
                 fail("DVD_CUE_TIMING")
-            found[cursor+i]=(a,b,text)
-            hashes.append(_sha(rows[i][2]))
+            ordinal=ordinals[i]
+            found[ordinal]=(a,b,text)
+            hashes[ordinal]=_sha(rows[i][2])
         state="SMART_SEEK_INDEX_CAPTURED" if len(found)==len(index.points) else "SMART_SEEK_PARTIAL"
         saved=s.EmbeddedCapture(index,tuple((o,*found[o]) for o in sorted(found)),state,len(recognized),
-                                 range_reason=range_reason,dvd_packet_hashes=tuple(hashes))
+                                 range_reason=range_reason,dvd_packet_hashes=tuple(hashes[o] for o in sorted(found)))
         s._validate_capture(saved,index.source_fingerprint,index.file_size)
         return saved
     except BitmapOCRUnavailable as exc:
