@@ -112,3 +112,34 @@ bound verified correction separate from the immutable P2 source/translation
 hashes, with manual override; never rewrite an already-published same-version
 P4 payload or replay a paid translation. Runtime adapter, real media
 acceptance and deployment remain separate next steps.
+
+### Local selected-file audio adapter (offline, not a streaming path)
+
+The next step reuses `OwnerPinnedFiles` and the existing verified selected-file
+reader. `owner_local_audio_sync.scan_pinned_audio` admits only an explicit
+complete private file whose basename and byte count match the selected record.
+No pin, an incomplete stream, multiple audio tracks, non-English metadata,
+unknown/nonzero origin, or a duration disagreement leaves the reference
+unavailable. The decoder is local file/pipe only, uses the sole explicitly
+English audio stream, zero-origin resampling, a media-duration and wall-time
+bound, and independently rechecks file identity and the selected/pinned
+record before returning. `LocalWhisper` uses existing enrolled executable and
+model hashes, private temporary WAV/JSON and CPU budget. It does not install
+or call any remote model. VAD/ASR completeness is relative to recognition;
+no automatic correction or candidate rejection follows from this adapter yet.
+Personal-stream mode has no local complete pin, so it remains unavailable;
+there is deliberately no new remote read or torrent refetch.
+
+Actual offline Windows lab: muxed **the same** previously authored speech
+into a neutral MKV (6,296,681 bytes), 195.047s, one English PCM audio track,
+FFmpeg/ffprobe and local whisper.cpp tiny.en + WebRTC VAD. Measured 18/18
+utterances, 16.522s wall, 0 failed windows, 18 anchors, residual 52ms;
+known shift -24023ms, model estimate -24224ms (201ms error). Deleting two
+source cues gave MISSING_DIALOGUE with 16 anchors and two missing windows.
+This verifies the actual local-container/decode/ASR seam, not an independent
+new speech corpus or actual commercial film. Mixed audio, multiple tracks,
+long duration and real stream integration remain unverified. Existing
+translated revisions stay byte-identical. The next consumer must apply any
+verified correction only as a separately authenticated per-session presentation
+offset shared by subtitles and voice (or a new immutable source before P2),
+not rewrite an already published revision or trigger translation again.
