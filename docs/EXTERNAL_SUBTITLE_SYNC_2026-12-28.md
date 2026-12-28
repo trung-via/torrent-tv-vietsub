@@ -65,3 +65,50 @@ acquisition, immutable receipt/cache consumer and existing bounded replacement.
 3. Current Windows/Redmi installations are not modified by this source PR.
    Confirm native acquisition and actual playback separately after deployment
    authority; no replay of earlier ambiguous requests.
+
+## Follow-up: local audio reference experiment (22:40 ICT)
+
+Actual isolated Windows CPU benchmark, authored speech only: 18 original
+sentences (161 words), 195.047 s mono PCM, two local TTS voices, varied gaps
+and rates. No private movie, external subtitle text, cloud inference, runtime
+installation or new provider. WebRTC VAD wheels 2.0.14.post1 cp314 win_amd64
+MIT, wheel SHA-256 81299c26ea7eacc9bef03320150a6a71437bdfca0fe7056637918fd93f0176f4.
+The official whisper.cpp b5907 x64 binary archive had SHA-256
+ecca07b277d943e9b9f4712856a144b857271a6b333104e511e1988e80db582b; independently
+downloaded model tiny.en MIT SHA-256
+921e4cf8686fdd993dcd081a5da5b6c365bfde1162e72b08d75ac75289920b1f,
+matching the published hashes. All tools were isolated from the installed
+Owner.
+
+| Method | Actual synthetic result |
+|---|---|
+| VAD-only global offset, known late 24.023 s | estimate −24.510 s; already-aligned control incorrectly suggests −0.480 s |
+| VAD-only two omitted captions | still estimates −24.510 s with Dice 0.8286; cannot certify completeness |
+| VAD-only split timing | distributed estimates −8.520/−16.500/−24.540 s |
+| Windows local dictation | 18/161 word edits (11.18% WER), individual utterances |
+| Whisper tiny.en whole clip | 7/161 edits (4.35% WER), one omitted sentence, 23.040 s wall |
+| WebRTC VAD windows → same Whisper | 18/18 windows, 2/161 edits (1.24% WER), both digit/word orthography; 0 edits after only those normalizations, 28.161 s wall |
+
+The new provider-neutral offline audio reference adapter consumes exact PCM
+and independent VAD/ASR outputs, preserving physical audio positions, partial
+coverage, and failed/empty windows. Its actual experimental replay confirmed
+18/18 exact SHA-matched ASR input windows from the local execution. The same
+text alignment algorithm measured −24.224 s versus known −24.023 s (201 ms
+error), 18 anchors, residual 52 ms; removing two subtitle captions returned
+MISSING_DIALOGUE, 16 anchors, two corroborating windows. No automatic
+authority from this research adapter. Synthetic clean speech cannot establish
+real film accuracy, especially with overlapping dialogue, score, noise,
+accent, different language or VAD false negatives.
+
+Next integration: exact selected file/audio track and trusted local PCM
+origin; use short distributed windows for quick offset evidence, then full
+available audio/independent ASR for text coverage before asserting intact
+dialogue. A sampled offset is not completeness. Avoid full-file network
+refetch, fall back to existing manual delay when unresolved. An audio-specific
+small zero-offset deadband and boundary uncertainty require real validation.
+The existing signed P4 presentation clock applies one offset to both visual
+subtitle and paired voice. For already translated jobs, prefer a new-session
+bound verified correction separate from the immutable P2 source/translation
+hashes, with manual override; never rewrite an already-published same-version
+P4 payload or replay a paid translation. Runtime adapter, real media
+acceptance and deployment remain separate next steps.
