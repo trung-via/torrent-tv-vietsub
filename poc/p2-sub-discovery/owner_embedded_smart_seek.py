@@ -1655,7 +1655,7 @@ def selected_capture(config, media, selected, *, private_root=None, prior=None,
             if prior.index.bitmap_compression in ("dvd-none","dvd-zlib"):
                 from owner_dvd_bitmap_ocr import capture_indexed_dvd
                 saved=capture_indexed_dvd(rd,private_root,prior=prior,
-                    max_cues=min(8,capture_limit) if capture_limit is not None else 8,stop_capture=stop_capture)
+                    max_cues=min(8,capture_limit) if capture_limit is not None else 8,stop_capture=stop_capture,playback_position=playback_position)
             else:
                 from owner_bitmap_ocr import capture_indexed_pgs
                 saved = capture_indexed_pgs(rd, private_root, prior=prior)
@@ -1683,7 +1683,7 @@ def selected_capture(config, media, selected, *, private_root=None, prior=None,
                         raise
                     from owner_dvd_bitmap_ocr import capture_indexed_dvd
                     saved=capture_indexed_dvd(rd,private_root,
-                        max_cues=min(8,capture_limit) if capture_limit is not None else 8,stop_capture=stop_capture)
+                        max_cues=min(8,capture_limit) if capture_limit is not None else 8,stop_capture=stop_capture,playback_position=playback_position)
         if private_root is not None:
             save_capture(private_root, saved)
         return saved
