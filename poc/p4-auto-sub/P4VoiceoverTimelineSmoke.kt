@@ -52,8 +52,16 @@ fun main() {
     check(c.cuePosition(10_000L, 500L) == 9_500L)
     check(c.cuePosition(10_000L, -500L) == 10_500L)
     check(c.cuePosition(0L, 500L) == -500L) // no early cue at film start
-    check(c.clampDelay(10_250L) == 10_000L)
-    check(c.clampDelay(-10_250L) == -10_000L)
+    check(c.DELAY_STEP_MS == 250L)
+    check(c.clampDelay(10_250L) == 10_250L)
+    check(c.clampDelay(-10_250L) == -10_250L)
+    check(c.clampDelay(20_000L) == 20_000L)
+    check(c.clampDelay(-20_000L) == -20_000L)
+    check(c.clampDelay(20_250L) == 20_000L)
+    check(c.clampDelay(-20_250L) == -20_000L)
+    check(c.cuePosition(30_000L, 20_000L) == 10_000L)
+    check(c.cuePosition(30_000L, -20_000L) == 50_000L)
+    check(c.cuePosition(0L, 20_000L) == -20_000L)
     for (delay in listOf(-500L, 0L, 500L)) {
         val raw = 2_000L + delay
         val clock = c.cuePosition(raw, delay)
