@@ -377,6 +377,7 @@ class EmbeddedIndex:
     points: tuple[tuple[int, int, int], ...]
     source_language: str = "en"
     bitmap_compression: str | None = None
+    dvd_codecprivate_sha256: str | None = None
 
 
 @dataclass(frozen=True)
@@ -388,6 +389,7 @@ class EmbeddedCapture:
     new_cues: int
     range_reason: str | None = None  # per-step diagnostic; not a checkpoint field
     cleared: tuple[int, ...] = ()
+    dvd_packet_hashes: tuple[str, ...] = ()
 
     @property
     def classified_count(self):
@@ -678,12 +680,26 @@ def _validate_capture(saved, fingerprint, size):
             any(type(o) is not int or not 0 <= o < len(idx.points) for o in cleared) or
             tuple(sorted(set(cleared))) != cleared or set(cleared).intersection(found)):
         raise SmartSeekUnavailable("SMART_SEEK_CHECKPOINT_CLEAR_INVALID")
-    if idx.bitmap_compression is None:
-        if cleared:
-            raise SmartSeekUnavailable("SMART_SEEK_CHECKPOINT_CLEAR_INVALID")
-    elif (idx.bitmap_compression not in ("none", "zlib") or idx.source_language != "ja"
-          or set(found).union(cleared) != set(range(saved.classified_count))):
-        raise SmartSeekUnavailable("SMART_SEEK_PGS_CHECKPOINT_INVALID")
+    if idx.bitmap_compression in ("dvd-none", "dvd-zlib"):
+        if (idx.source_language != "en" or cleared
+                or not isinstance(idx.dvd_codecprivate_sha256,str)
+                or not re.fullmatch(r"[0-9a-f]{64}",idx.dvd_codecprivate_sha256)
+                or not isinstance(saved.dvd_packet_hashes,tuple)
+                or len(saved.dvd_packet_hashes)!=len(found)
+                or any(not isinstance(x,str) or not re.fullmatch(r"[0-9a-f]{64}",x)
+                       for x in saved.dvd_packet_hashes)
+                or tuple(found)!=tuple(range(len(found)))
+                or any(found[i][1]>found[i+1][0] for i in range(len(found)-1))):
+            raise SmartSeekUnavailable("SMART_SEEK_DVD_CHECKPOINT_INVALID")
+    else:
+        if idx.dvd_codecprivate_sha256 is not None or saved.dvd_packet_hashes:
+            raise SmartSeekUnavailable("SMART_SEEK_DVD_CHECKPOINT_INVALID")
+        if idx.bitmap_compression is None:
+            if cleared:
+                raise SmartSeekUnavailable("SMART_SEEK_CHECKPOINT_CLEAR_INVALID")
+        elif (idx.bitmap_compression not in ("none","zlib") or idx.source_language != "ja"
+              or set(found).union(cleared) != set(range(saved.classified_count))):
+            raise SmartSeekUnavailable("SMART_SEEK_PGS_CHECKPOINT_INVALID")
     return found
 
 
@@ -725,17 +741,22 @@ def load_capture(root, fingerprint, size):
         if (hashlib.sha256(_json_bytes(payload)).hexdigest() != doc["sha256"] or
                 (payload["schema"], frozenset(payload)) not in (
                     ("TTV-EMBEDDED-EN-CAPTURE-V1", frozenset(("schema","index","cues"))),
-                    ("TTV-EMBEDDED-PGS-CAPTURE-V1", frozenset(("schema","index","cues","cleared"))))):
+                    ("TTV-EMBEDDED-PGS-CAPTURE-V1", frozenset(("schema","index","cues","cleared"))),
+                    ("TTV-EMBEDDED-DVD-CAPTURE-V1", frozenset(("schema","index","cues","dvd_packet_hashes"))))):
             raise ValueError()
         d = dict(payload["index"])
         d["points"] = tuple(tuple(x) for x in d["points"])
         idx = EmbeddedIndex(**d)
         cues = tuple(tuple(x) for x in payload["cues"])
         cleared = tuple(payload.get("cleared", ()))
-        if ((idx.bitmap_compression is not None) != (payload["schema"] == "TTV-EMBEDDED-PGS-CAPTURE-V1")
-                or len(cues) + len(cleared) != count):
+        dvd_hashes=tuple(payload.get("dvd_packet_hashes",()))
+        expected_schema=("TTV-EMBEDDED-DVD-CAPTURE-V1" if idx.bitmap_compression in ("dvd-none","dvd-zlib")
+                         else "TTV-EMBEDDED-PGS-CAPTURE-V1" if idx.bitmap_compression is not None
+                         else "TTV-EMBEDDED-EN-CAPTURE-V1")
+        if payload["schema"]!=expected_schema or len(cues)+len(cleared)!=count:
             raise ValueError()
-        saved = EmbeddedCapture(idx, cues, "SMART_SEEK_RESTORED", 0, cleared=cleared)
+        saved = EmbeddedCapture(idx, cues, "SMART_SEEK_RESTORED", 0, cleared=cleared,
+                                 dvd_packet_hashes=dvd_hashes)
         _validate_capture(saved, fingerprint, size)
         return saved
     except SmartSeekUnavailable:
@@ -752,11 +773,20 @@ def _pgs_fingerprint(fingerprint):
     return hashlib.sha256(("TTV-EMBEDDED-PGS-JPN-V1:" + fingerprint).encode("ascii")).hexdigest()
 
 
+def _dvd_fingerprint(fingerprint):
+    return hashlib.sha256(("TTV-EMBEDDED-DVD-ENG-V1:" + fingerprint).encode("ascii")).hexdigest()
+
+
 def load_manual_capture(root, fingerprint, size, *, allow_pgs=False):
     if allow_pgs:
         saved = load_capture(root, _pgs_fingerprint(fingerprint), size)
         if saved is not None:
-            if saved.index.bitmap_compression is None:
+            if saved.index.bitmap_compression not in ("none","zlib"):
+                raise SmartSeekUnavailable("SMART_SEEK_CHECKPOINT_IDENTITY")
+            return saved
+        saved=load_capture(root,_dvd_fingerprint(fingerprint),size)
+        if saved is not None:
+            if saved.index.bitmap_compression not in ("dvd-none","dvd-zlib"):
                 raise SmartSeekUnavailable("SMART_SEEK_CHECKPOINT_IDENTITY")
             return saved
     saved = load_capture(root, _manual_fallback_fingerprint(fingerprint), size)
@@ -779,6 +809,7 @@ def save_capture(root, saved):
     old = load_capture(root, fingerprint, size)
     if old is not None:
         if (old.index != saved.index or not set(old.cleared).issubset(saved.cleared)
+                or saved.dvd_packet_hashes[:len(old.dvd_packet_hashes)]!=old.dvd_packet_hashes
                 or any(found.get(n) != (a, b, text) for n, a, b, text in old.cues)):
             raise SmartSeekUnavailable("SMART_SEEK_CHECKPOINT_CONFLICT")
         if old.classified_count == saved.classified_count:
@@ -786,10 +817,15 @@ def save_capture(root, saved):
     index_data = asdict(saved.index)
     if saved.index.source_language == "en":
         index_data.pop("source_language")
+    if saved.index.dvd_codecprivate_sha256 is None:
+        index_data.pop("dvd_codecprivate_sha256")
     if saved.index.bitmap_compression is None:
         index_data.pop("bitmap_compression")
         payload = {"schema": "TTV-EMBEDDED-EN-CAPTURE-V1",
                    "index": index_data, "cues": saved.cues}
+    elif saved.index.bitmap_compression in ("dvd-none","dvd-zlib"):
+        payload={"schema":"TTV-EMBEDDED-DVD-CAPTURE-V1","index":index_data,
+                 "cues":saved.cues,"dvd_packet_hashes":saved.dvd_packet_hashes}
     else:
         payload = {"schema": "TTV-EMBEDDED-PGS-CAPTURE-V1",
                    "index": index_data, "cues": saved.cues, "cleared": saved.cleared}
@@ -1168,7 +1204,8 @@ def prepare_segments(root, saved, worker, *, fast_start=False, early_ordinals=()
     durable = load_capture(root, saved.index.source_fingerprint,
                            saved.index.file_size)
     if (durable is None or durable.index != saved.index or durable.cues != saved.cues
-            or durable.cleared != saved.cleared):
+            or durable.cleared != saved.cleared
+            or durable.dvd_packet_hashes != saved.dvd_packet_hashes):
         raise SmartSeekUnavailable("SMART_SEEK_SEGMENT_CAPTURE_NOT_COMMITTED")
     found = _validate_capture(saved, saved.index.source_fingerprint,
                               saved.index.file_size)
@@ -1571,7 +1608,8 @@ def selected_capture(config, media, selected, *, private_root=None, prior=None,
         if prior.index.bitmap_compression is not None:
             if not allow_pgs or not direct_ranges or not multilingual:
                 raise SmartSeekUnavailable("SMART_SEEK_CHECKPOINT_IDENTITY")
-            expected = _pgs_fingerprint(fingerprint)
+            expected = (_dvd_fingerprint(fingerprint) if prior.index.bitmap_compression in ("dvd-none","dvd-zlib")
+                        else _pgs_fingerprint(fingerprint))
         else:
             expected = (_manual_fallback_fingerprint(fingerprint)
                         if multilingual and prior.index.source_language != "en" else fingerprint)
@@ -1614,8 +1652,13 @@ def selected_capture(config, media, selected, *, private_root=None, prior=None,
     failure = None
     try:
         if prior is not None and prior.index.bitmap_compression is not None:
-            from owner_bitmap_ocr import capture_indexed_pgs
-            saved = capture_indexed_pgs(rd, private_root, prior=prior)
+            if prior.index.bitmap_compression in ("dvd-none","dvd-zlib"):
+                from owner_dvd_bitmap_ocr import capture_indexed_dvd
+                saved=capture_indexed_dvd(rd,private_root,prior=prior,
+                    max_cues=min(8,capture_limit) if capture_limit is not None else 8,stop_capture=stop_capture)
+            else:
+                from owner_bitmap_ocr import capture_indexed_pgs
+                saved = capture_indexed_pgs(rd, private_root, prior=prior)
         else:
             try:
                 limit = STARTUP_CUES if startup else 120
@@ -1633,7 +1676,14 @@ def selected_capture(config, media, selected, *, private_root=None, prior=None,
                         or private_root is None or exc.code != "SMART_SEEK_EN_TEXT_TRACK_NOT_FOUND"):
                     raise
                 from owner_bitmap_ocr import capture_indexed_pgs
-                saved = capture_indexed_pgs(rd, private_root)
+                try:
+                    saved = capture_indexed_pgs(rd, private_root)
+                except SmartSeekUnavailable as bitmap_error:
+                    if bitmap_error.code!="SMART_SEEK_BITMAP_OCR_DVD_SUBTITLE_UNSUPPORTED":
+                        raise
+                    from owner_dvd_bitmap_ocr import capture_indexed_dvd
+                    saved=capture_indexed_dvd(rd,private_root,
+                        max_cues=min(8,capture_limit) if capture_limit is not None else 8,stop_capture=stop_capture)
         if private_root is not None:
             save_capture(private_root, saved)
         return saved

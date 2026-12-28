@@ -24,3 +24,63 @@ R1 is a narrow experimental candidate, not production integration. Current limit
 ## R3 candidate (2026-12-09)
 
 Manual Embedded only; PGS gets a distinct fingerprint namespace and the existing immutable capture snapshots with a PGS-only `cleared` ordinal field. Old text captures keep exactly their serialized schema. Packet ordinals are contiguous classified coverage, while only visible, closed OCR text is admitted into existing LEAN120 segment jobs. On resume, bounded previous-epoch decode provides context and previously committed OCR is not repeated. Existing signed P4 identity is stable, raw index count remains an upper bound and clear-only progress does not reoffer a revision. Complete indexed classification flushes the last LEAN120 segment, without full-film coverage claims. No new queue or worker. Current PGS scope: Japanese single-track SimpleBlock, no arbitrary TV playhead prioritization; chronological resume. Unsupported/corrupt or unclosed tail is not guessed. Real OCR accuracy remains unscored.
+
+## DVD bitmap track diagnostic (2026-12-28)
+
+Selected-file observation: three DVD subtitle tracks (declared English,
+French, Spanish), no PGS. Existing indexed PGS acquisition only supports a
+single verified Japanese PGS track; it previously reported generic
+BITMAP_OCR_TRACK_UNVERIFIED when presented eligible S_VOBSUB tracks.
+The PGS selector now reports BITMAP_OCR_DVD_SUBTITLE_UNSUPPORTED for that
+exact codec if no supported Japanese PGS candidate exists. This is track
+metadata evidence, not a selected DVD track or an OCR/translation result.
+
+A DVD implementation needs the existing matched-file index, verified
+language and unique track policy, bounded CodecPrivate palette/size,
+bounded SPU control-chain and packet timing verification (not PGS
+epochs or next-display duration), actual FFmpeg DVD subtitle-plane
+decoding, a pinned local language OCR model, and a distinct source and
+checkpoint fingerprint. Preserve declared language and reject missing
+or conflicting track identity or duration. Reuse the existing LEAN120
+and P4 timed-cue consumer only after synthetic decoder, resume and
+consumer checks. No DVD decoder or deployed change is claimed by this
+diagnostic; existing external/text and Japanese PGS routes are unchanged.
+
+## Manual Embedded English VobSub implementation (2026-12-28)
+
+Separate DVD source/checkpoint namespace and immutable decoded SPU hashes.
+Only explicit Manual Embedded may enter this lane after no text and no
+verified Japanese PGS candidate. Exact enabled, non-forced English
+S_VOBSUB (including the Matroska eng default only where both language
+elements are absent; explicit BCP47 retains precedence). Bound CodecPrivate
+canvas and neutral IDX options, palette, existing frame-scoped zlib, exact
+index/block track, SPU start/stop control and duration agree before OCR.
+Temporary subtitle-only Matroska remux is decoded by existing FFmpeg;
+no video frames, external source lookup, new service or provider. Explicit
+adjacent stop/start may be a verified visible transition, never inferred
+from the following cue. Resume re-reads metadata/index, compares
+CodecPrivate and last immutable packet/time, and appends at most eight
+chronological visible cues; no PGS clear ordinals or cross-track reuse.
+Old EN and PGS serialization omit the new optional fields exactly.
+
+OCR reuses the verified Tesseract 5.5.3 runtime and requires separately
+provisioned pinned English tessdata_fast model: upstream commit
+87416418657359cb625c412a48b6e1d6d41c29bd, Git blob
+bbef4675053b5b468cdb477053e28b1c698ba08e, 4113088 bytes, SHA256
+7d4322bd2a7749724879683fc3912cb542f19906c83bcc1a52132556427170b2,
+Apache-2.0. Runtime installation/deployment is separate.
+
+Synthetic actual-convention fixture (1920x1080, absent language default,
+default zlib, English/French/Spanish tracks) produced both authored English
+sentences exactly through actual FFmpeg and pinned OCR, with two separate
+capture steps and one OCR per immutable cue. The exact selected local
+movie read-only first-two-cue trial used 8 requests/493164 bytes, verified
+track4 and 1814-point index; cue times 88505–90587 and 93051–95463ms,
+nonempty OCR 35 and 22 characters. No dialogue, bitmap or raw media
+retained in repository; no translation or TV operation. The adjacent
+boundary test subsequently closed the exact stop/next-start decoder
+transition. Real OCR accuracy beyond these nonempty cues, full indexed
+coverage, current-playhead latency, actual P4/TV acceptance are unverified.
+First startup segment remains eight chronological cues; later capture
+steps use the existing bitmap/nonbuffered progressive flow (120-cue
+segment membership, no extra provider or sparse checkpoint policy).
