@@ -244,6 +244,7 @@ def read_indexed_pgs(reader):
 
     def choose(raw, **_):
         choices = []
+        dvd_bitmap_present = False
         seen = set()
         for ident, body, _ in s.children(raw):
             if ident != 0xAE:
@@ -253,14 +254,22 @@ def read_indexed_pgs(reader):
             if not n or n in seen:
                 fail("TRACK_IDENTITY")
             seen.add(n)
-            if (s.number(f.get(0x83, b"\0")) == 17
-                    and f.get(0x86) == b"S_HDMV/PGS"
-                    and s.number(f.get(0xB9, b"\1")) == 1
-                    and s.number(f.get(0x55AA, b"\0")) == 0
-                    and s._source_language(f.get(0x22B59D, f.get(0x22B59C, b"und"))) == "ja"):
+            if (s.number(f.get(0x83, b"\0")) != 17
+                    or s.number(f.get(0xB9, b"\1")) != 1
+                    or s.number(f.get(0x55AA, b"\0")) != 0):
+                continue
+            codec = f.get(0x86)
+            if codec == b"S_VOBSUB":
+                # DVD bitmap packets use a different decoder, palette/CodecPrivate
+                # and display duration semantics. Never treat them as SUP/PGS.
+                # This is codec presence evidence, not selection or language proof.
+                dvd_bitmap_present = True
+            elif (codec == b"S_HDMV/PGS"
+                  and s._source_language(f.get(0x22B59D, f.get(0x22B59C, b"und"))) == "ja"):
                 choices.append((n, f))
-        # R2 deliberately scopes to the observed Japanese source. Native
-        # language selection and other bitmap codecs remain unchanged.
+        # Keep the verified Japanese PGS scope and ambiguity rules intact.
+        if not choices and dvd_bitmap_present:
+            fail("DVD_SUBTITLE_UNSUPPORTED")
         if len(choices) != 1:
             fail("TRACK_UNVERIFIED")
         n, f = choices[0]

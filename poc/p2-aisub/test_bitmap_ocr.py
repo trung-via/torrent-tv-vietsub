@@ -46,6 +46,54 @@ def fixture():
 
 
 class BitmapOCRTests(unittest.TestCase):
+
+    def test_vobsub_reports_actual_unsupported_codec_before_ocr(self):
+        from test_embedded_smart_seek import fixture as mkv, elem, integer, H
+        from owner_embedded_smart_seek import WarmRangeReader, SmartSeekUnavailable
+        from owner_bitmap_ocr import capture_indexed_pgs, read_indexed_pgs
+        def extra(n, codec, lang, *, enabled=1, forced=0):
+            return elem(0xAE, integer(0xD7,n)+integer(0x83,17)+
+                        elem(0x86,codec)+elem(0x22B59C,lang)+
+                        integer(0xB9,enabled)+integer(0x55AA,forced))
+        def reader(raw):
+            size=65536
+            return WarmRangeReader(size=len(raw),torrent_hash=H,torrent_size=len(raw),
+                source_fingerprint="a"*64,direct_ranges=True,
+                cache_fetch=lambda:{"Hash":H,"PiecesLength":size,"PiecesCount":1,"Pieces":{}},
+                range_fetch=lambda lo,hi:raw[lo:hi+1])
+        # Exact codec family, multiple declared languages. We do not choose
+        # or infer one of these tracks, decode DVD packets or create text.
+        raw=mkv(codec=b"S_VOBSUB",language=b"eng",extra_tracks=
+                extra(4,b"S_VOBSUB",b"fre")+extra(5,b"S_VOBSUB",b"spa"))
+        with tempfile.TemporaryDirectory() as folder, patch("owner_bitmap_ocr._local_ocr") as ocr:
+            root=Path(folder).resolve()
+            with self.assertRaisesRegex(SmartSeekUnavailable,"^SMART_SEEK_BITMAP_OCR_DVD_SUBTITLE_UNSUPPORTED$"):
+                capture_indexed_pgs(reader(raw),root)
+            ocr.assert_not_called()
+            self.assertEqual(list(root.iterdir()),[])
+        # Existing supported Japanese PGS wins even when other DVD tracks exist.
+        raw=mkv(codec=b"S_HDMV/PGS",language=b"jpn",extra_tracks=extra(4,b"S_VOBSUB",b"eng"))
+        selected=read_indexed_pgs(reader(raw))
+        self.assertEqual(selected.index.track,7)
+        self.assertEqual(selected.index.source_language,"ja")
+        # An unsupported English-only PGS is not mistaken for a DVD subtitle.
+        with self.assertRaisesRegex(BitmapOCRUnavailable,"^BITMAP_OCR_TRACK_UNVERIFIED$"):
+            read_indexed_pgs(reader(mkv(codec=b"S_HDMV/PGS",language=b"eng")))
+        # Forced/disabled VobSub does not masquerade as an eligible full track.
+        raw=mkv(codec=b"S_HDMV/PGS",language=b"eng",extra_tracks=
+                extra(4,b"S_VOBSUB",b"eng",enabled=0)+extra(5,b"S_VOBSUB",b"fre",forced=1))
+        with self.assertRaisesRegex(BitmapOCRUnavailable,"^BITMAP_OCR_TRACK_UNVERIFIED$"):
+            read_indexed_pgs(reader(raw))
+        # Ambiguous Japan PGS remains unverified despite the DVD presence.
+        raw=mkv(codec=b"S_HDMV/PGS",language=b"jpn",extra_tracks=
+                extra(4,b"S_HDMV/PGS",b"jpn")+extra(5,b"S_VOBSUB",b"eng"))
+        with self.assertRaisesRegex(BitmapOCRUnavailable,"^BITMAP_OCR_TRACK_UNVERIFIED$"):
+            read_indexed_pgs(reader(raw))
+        # Track identity collision takes precedence over any codec diagnostic.
+        raw=mkv(codec=b"S_VOBSUB",language=b"eng",extra_tracks=extra(7,b"S_VOBSUB",b"fre"))
+        with self.assertRaisesRegex(BitmapOCRUnavailable,"^BITMAP_OCR_TRACK_IDENTITY$"):
+            read_indexed_pgs(reader(raw))
+
     def test_closed_display_timing_and_limit(self):
         raw = fixture()
         self.assertEqual(closed_prefix(raw)[1], ((90000,270000),(360000,540000)))

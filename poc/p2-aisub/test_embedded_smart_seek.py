@@ -23,11 +23,11 @@ def integer(tag, n, width=4):
     return elem(tag, n.to_bytes(width, "big"))
 
 
-def fixture(count=3, language=b"eng", *, tracks_padding=0, cues_padding=0):
+def fixture(count=3, language=b"eng", *, tracks_padding=0, cues_padding=0, codec=b"S_TEXT/UTF8", extra_tracks=b""):
     info = elem(0x1549A966, integer(0x2AD7B1, 1000000))
     track = elem(0xAE, integer(0xD7, 7) + integer(0x83, 17)
-                 + elem(0x86, b"S_TEXT/UTF8") + elem(0x22B59C, language))
-    tracks = elem(0x1654AE6B, track + (elem(0xEC, b"\0" * tracks_padding) if tracks_padding else b""))
+                 + elem(0x86, codec) + elem(0x22B59C, language))
+    tracks = elem(0x1654AE6B, track + extra_tracks + (elem(0xEC, b"\0" * tracks_padding) if tracks_padding else b""))
     def seek(at):
         return elem(0x114D9B74, elem(0x4DBB, elem(0x53AB, bytes.fromhex("1c53bb6b"))
                                       + integer(0x53AC, at)))
