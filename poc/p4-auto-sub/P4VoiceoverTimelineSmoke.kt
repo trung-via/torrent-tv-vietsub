@@ -76,6 +76,25 @@ fun main() {
         check(c.canStart(2_000L, 3_000L, clock))
         check(c.adaptiveRate(1200, clock, 3000) == 1.2f)
     }
+    val presentation = P4VoiceoverTimeline.PresentationDelay()
+    presentation.applyVerified("source-a", -24_023L)
+    check(presentation.value == -24_023L)
+    check(c.cuePosition(15_977L, presentation.value) == 40_000L)
+    presentation.setManual(-24_250L)
+    presentation.applyVerified("source-a", -24_023L)
+    check(presentation.value == -24_250L)
+    presentation.setManual(0L)
+    presentation.applyVerified("source-a", -24_023L)
+    check(presentation.value == 0L) // explicit reset is a manual override
+    presentation.applyVerified("source-b", 0L)
+    check(presentation.value == 0L)
+    presentation.applyVerified("source-b", 24_000L)
+    check(presentation.value == 24_000L)
+    presentation.resetMedia()
+    check(presentation.value == 0L)
+    presentation.applyVerified("source-a", -24_023L)
+    check(presentation.value == -24_023L)
+    println("P4_PRESENTATION_DELAY_STATE_PASS_NOT_TV_AUDIO")
     println("P4_VOICEOVER_SHARED_DELAY_CLOCK_PASS_NOT_TV_AUDIO")
     // Same expired cue is retained during continuous playback but excluded
     // immediately after seek/resume; bounded history reaches existing manifest.

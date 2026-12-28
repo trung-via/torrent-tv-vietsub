@@ -133,11 +133,18 @@ class EmbeddedSmartSeekTests(unittest.TestCase):
         self.assertEqual(v3.playback.sample_age_ms, 1200)
         self.assertEqual(v3.playback.received_monotonic, 101)
         self.assertEqual(v3.playback.send_wall_delta_ms, 100)
+        from unittest.mock import Mock
+        from owner_selected_file_resolver import TorrServerSelectedFile
         reader = object.__new__(OwnerCurrentRedmiReader)
-        reader._ts = SimpleNamespace(profile_id="owner")
-        reader._current = lambda: (cache.read_fresh(monotonic_s=102),
-                                    "Synthetic.mkv", True, True, "ABSENT")
+        selected = TorrServerSelectedFile(1, "Synthetic.mkv", 10000)
+        reader._ts = Mock(return_value=selected)
+        reader._ts.profile_id = "owner"
+        reader._cache = SimpleNamespace(read_fresh=lambda: cache.read_fresh(monotonic_s=102))
+        reader._owner, reader._rights, reader._vi = lambda: True, lambda *_: True, lambda *_: "ABSENT"
+        reader._selected_file_inspector = None
         current = reader.read_v3()
+        reader._ts.assert_called_once_with("owner", "c"*40, 1)
+        self.assertIs(current.selected_file, selected)
         self.assertEqual(current.playback, v3.playback)
         self.assertEqual(current.source_mode, "embedded")
         self.assertEqual(current.tv_session_id, "b"*32)

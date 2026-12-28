@@ -335,6 +335,29 @@ def _read_external_sync(root, media, job):
     return result[0]
 
 
+def retained_presentation_offset(root, media, *, source_sha, selected):
+    """Optional delay for a cached original native source. Never write or reacquire.
+
+    Only the source actually used by the existing EN→VI job may be adjusted.
+    An already shifted derivative has a different hash and is never shifted twice.
+    """
+    from external_subtitle_sync import reference_alignment
+    from owner_selected_file_resolver import TorrServerSelectedFile
+    try:
+        if (not isinstance(selected, TorrServerSelectedFile) or selected.id != media.file_index or _one_basename(selected.path) != media.filename
+                or type(selected.length) is not int or selected.length <= 0
+                or not selected.path.lower().endswith(".mkv")):
+            return 0
+        proof, asset = _retained_verified(_job(root, media), media)
+        if asset.sha256 != source_sha or proof.duration_seconds is None:
+            return 0
+        aligned = reference_alignment(root, media, asset, file_size=selected.length,
+                                       duration_ms=round(proof.duration_seconds * 1000))
+        return aligned[1]["offset_ms"] if aligned is not None else 0
+    except (OSError, ValueError, TypeError, AttributeError, AgyEnglishUnavailable):
+        return 0
+
+
 def measured_metadata(raw):
     """Use actual container duration and a single real video stream's FPS."""
     try:

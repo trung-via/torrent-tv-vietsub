@@ -21,7 +21,7 @@ if _p3_dir not in sys.path:
     sys.path.insert(0, _p3_dir)
 
 from activation_gate import PlaybackSelected
-from owner_selected_file_resolver import CurrentPlaying, _one_basename
+from owner_selected_file_resolver import CurrentPlaying, TorrServerSelectedFile, _one_basename
 from owner_torrserver_readonly import OwnerTorrServerReader
 from p3_redmi_current_state import SignedRedmiStateCache, RedmiStateRejected
 
@@ -62,7 +62,7 @@ class OwnerCurrentRedmiReader:
             raise OwnerTvStateUnavailable("P3_SELECTED_INSPECTOR_INVALID")
         self._selected_file_inspector = inspector
 
-    def _current(self) -> tuple[object, str, bool, bool, str]:
+    def _current(self) -> tuple[object, str, bool, bool, str, TorrServerSelectedFile]:
         try:
             first = self._cache.read_fresh()
             # Only the configured owner TorrServer can supply authoritative
@@ -91,7 +91,7 @@ class OwnerCurrentRedmiReader:
             if type(allowed) is not bool or type(rights) is not bool or vi not in (
                     "ABSENT", "PRESENT", "UNKNOWN"):
                 raise OwnerTvStateUnavailable("P3_OWNER_POLICY_UNVERIFIED")
-            return second, name, allowed, rights, vi
+            return second, name, allowed, rights, vi, chosen
         except (RedmiStateRejected, OwnerTvStateUnavailable):
             raise OwnerTvStateUnavailable("P3_TV_STATE_NOT_CURRENT_OR_ON") from None
         except Exception:
@@ -117,7 +117,7 @@ class OwnerCurrentRedmiReader:
         return state.playback.position_ms, age_ms
 
     def read_playback(self) -> PlaybackSelected:
-        state, name, allowed, rights, vi = self._current()
+        state, name, allowed, rights, vi, chosen = self._current()
         return PlaybackSelected(
             kind=state.kind, attested=True, active=state.active,
             server_id=self._ts.profile_id,
@@ -150,7 +150,7 @@ class OwnerCurrentRedmiReader:
             raise OwnerTvStateUnavailable("P3_RESET_TV_STATE_NOT_CURRENT") from None
 
     def read_v3(self) -> CurrentPlaying:
-        state, name, allowed, rights, vi = self._current()
+        state, name, allowed, rights, vi, chosen = self._current()
         return CurrentPlaying(
             kind=state.kind, attested=True, active=state.active,
             server_id=self._ts.profile_id,
@@ -161,4 +161,4 @@ class OwnerCurrentRedmiReader:
             media_rights_approved=rights, local_vi_state=vi,
             native_p4_media_key=state.native_p4_media_key,
             source_mode=_source_mode(state.subtitle_choice),
-            playback=state.playback)
+            playback=state.playback, selected_file=chosen)

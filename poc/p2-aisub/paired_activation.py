@@ -68,6 +68,7 @@ class AuthenticatedProgressiveSource:
     subscribe: Callable[[SessionRevisionFeed], None]
     refresh: Callable[[], None] | None = None
     validate_voice: Callable[..., None] | None = None
+    presentation_offset: Callable[[], int] | None = None
 
 
 def derive_session_secret(device_secret: bytes, session_id: str,
@@ -122,6 +123,19 @@ def activation_response_mac(device_secret: bytes, media_key: str, nonce: str,
     return hmac.new(device_secret,
                     ("TTV-P4-ACTIVATED-V1\n"+media_key+"\n"+nonce+"\n"+
                      session_id+"\n"+source_sha256).encode("ascii"),
+                    hashlib.sha256).hexdigest()
+
+
+def presentation_activation_response_mac(device_secret: bytes, media_key: str, nonce: str,
+                                         session_id: str, source_sha256: str, offset_ms: int) -> str:
+    # Domain-separated, signed presentation metadata; the revision/source key
+    # and its immutable bytes remain identical to V1.
+    derive_session_secret(device_secret, session_id, media_key, source_sha256)
+    if (not NONCE_RX.fullmatch(nonce) or type(offset_ms) is not int
+            or not -30_000 <= offset_ms <= 30_000):
+        raise ValueError("P4_PRESENTATION_OFFSET_INVALID")
+    return hmac.new(device_secret, ("TTV-P4-ACTIVATED-V3\n" + media_key + "\n" + nonce + "\n"
+                     + session_id + "\n" + source_sha256 + "\n" + str(offset_ms)).encode("ascii"),
                     hashlib.sha256).hexdigest()
 
 
@@ -207,7 +221,7 @@ class PairedActivation:
             self.__voice_nonces = {k: v for k, v in self.__voice_nonces.items()
                                   if k[0] not in victims}
 
-    def activate(self, request: dict[str, object]) -> dict[str, object]:
+    def activate(self, request: dict[str, object], *, presentation_offset: bool = False) -> dict[str, object]:
         if not isinstance(request, dict):
             raise ValueError("P4_ACTIVATE_SCHEMA_INVALID")
         variant_mode = request.get("schema") == "TTV-P4-ACTIVATE-V2"
@@ -268,6 +282,8 @@ class PairedActivation:
                             or not re.fullmatch(r"[0-9a-f]{64}",
                                                 candidate.source_sha256)
                             or not callable(candidate.subscribe)
+                            or (candidate.presentation_offset is not None
+                                and not callable(candidate.presentation_offset))
                             or (candidate.refresh is not None
                                 and not callable(candidate.refresh))
                             or (candidate.validate_voice is not None
@@ -350,6 +366,16 @@ class PairedActivation:
                     self.__feeds.pop(sid, None)
                     self.__last_used.pop(sid, None)
                 raise ValueError("P4_TRANSLATION_START_FAILED") from None
+        offset = 0
+        if presentation_offset and progressive is not None and progressive.presentation_offset is not None:
+            # Subscription has already validated the exact current selection.
+            # Optional local evidence is outside the gateway's global lock.
+            try:
+                proposed = progressive.presentation_offset()
+                if type(proposed) is int and -30_000 <= proposed <= 30_000:
+                    offset = proposed
+            except (OSError, ValueError):
+                pass
         response = {
             "schema":"TTV-P4-ACTIVATED-V2" if variant_mode else "TTV-P4-ACTIVATED-V1",
             "media_key":media,"nonce":nonce,
@@ -361,6 +387,10 @@ class PairedActivation:
         }
         if variant_mode:
             response["variant"] = variant
+        elif presentation_offset:
+            response.update(schema="TTV-P4-ACTIVATED-V3", presentation_offset_ms=offset,
+                            auth=presentation_activation_response_mac(
+                                self.__key, media, nonce, sid, source_sha, offset))
         return response
 
     def authorize_voice_read(self, session_id: str, nonce: str | None,
@@ -513,7 +543,11 @@ def make_paired_handler(
                 raw=self.rfile.read(length)
                 if len(raw)!=length:raise ValueError("SHORT_REQUEST")
                 body=json.loads(raw)
-                result=controller.activate(body)
+                # Existing TLS-pinned V1 request/MAC and one activation effect.
+                # Optional header negotiates only the response shape; an old
+                # Owner ignores it and an old TV omits it. No retry required.
+                result=controller.activate(body, presentation_offset=(
+                    self.headers.get("X-P4-Presentation-Offset") == "v1"))
                 data=json.dumps(result,sort_keys=True,separators=(",",":")).encode("ascii")
             except Exception as exc:
                 reason = (exc.args[0] if isinstance(exc, ValueError)

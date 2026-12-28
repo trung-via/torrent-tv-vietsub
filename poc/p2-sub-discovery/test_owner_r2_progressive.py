@@ -350,6 +350,29 @@ class R2RollingTests(unittest.TestCase):
                 self.handoff, max_new_windows=max_new_windows)
 
 
+    def test_cached_rollup_presentation_offset_does_not_retranslate(self):
+        from unittest.mock import patch
+        from owner_selected_file_resolver import TorrServerSelectedFile
+        old = self.activate("1"*32)
+        self.run_worker(max_new_windows=1)
+        old_wire = old.latest()
+        calls = list(self.provider.calls)
+        record = TorrServerSelectedFile(MEDIA.file_index, MEDIA.filename, 10000)
+        self.current = replace(self.current, selected_file=record)
+        self.registry._embedded_selected = lambda *_: self.fail("extra TorrServer read")
+        nonce = "2"*32
+        request = dict(schema="TTV-P4-ACTIVATE-V1",media_key=MEDIA_KEY,nonce=nonce,
+                       auth=activation_request_mac(KEY,MEDIA_KEY,nonce))
+        with patch("agy_v13_native_producer.retained_presentation_offset", return_value=-24023) as correction:
+            reply = self.p4.activate(request,presentation_offset=True)
+        correction.assert_called_once_with(self.cache, MEDIA, source_sha=self.handoff.source_sha256, selected=record)
+        self.assertEqual(reply["presentation_offset_ms"], -24023)
+        self.assertEqual(reply["source_sha256"], self.handoff.source_sha256)
+        self.assertEqual(json.loads(old_wire)["payload_sha256"],
+                         json.loads(self.p4.feed_for(reply["session_id"]).latest())["payload_sha256"])
+        self.assertEqual(old.latest(), old_wire)
+        self.assertEqual(self.provider.calls, calls)
+
     def test_manual_embedded_pending_never_uses_ordinary_cached_feed(self):
         ordinary = self.activate("1"*32)
         self.run_worker(max_new_windows=1)

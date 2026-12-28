@@ -95,6 +95,62 @@ class PCActivationTests(unittest.TestCase):
         self.assertIsInstance(feed,SessionRevisionFeed)
         self.assertNotEqual(session_key,MASTER)
 
+    def test_presentation_header_negotiates_one_signed_offset_without_revision_rewrite(self):
+        from io import BytesIO
+        from paired_activation import presentation_activation_response_mac
+        from progressive_handoff import ProgressiveSubtitleSession
+        job = ProgressiveSubtitleSession(src(), "srt", MEDIA)
+        window = job.next_window()
+        revision = job.commit(window, {i: "Synthetic VI" for i in window.ids},
+                              expected_version=0, source_sha256=job.source_sha256, media_key=MEDIA)
+        reads = []
+        offset = [-24023]
+        def resolve():
+            reads.append(1)
+            return offset[0]
+        gateway = PairedActivation(device_secret=MASTER, supplied={},
+            authenticated_progressive_factory=lambda key: AuthenticatedProgressiveSource(
+                key, job.source_sha256, lambda feed: feed.publish(revision), presentation_offset=resolve))
+        old = gateway.activate(self.request())
+        self.assertEqual(old["schema"], "TTV-P4-ACTIVATED-V1")
+        self.assertEqual(reads, [])
+        self.assertNotIn("presentation_offset_ms", old)
+        cls = make_paired_handler(gateway)
+        handler = object.__new__(cls)
+        responses = []
+        handler.send_response = responses.append
+        handler.send_error = responses.append
+        handler.send_header = lambda *_: None
+        handler.end_headers = lambda: None
+        handler.path = "/p4/activate"
+        body = json.dumps(self.request(nonce="2"*32)).encode("ascii")
+        handler.headers = {"Content-Type":"application/json", "Content-Length":str(len(body)),
+                           "X-P4-Presentation-Offset":"v1"}
+        handler.rfile, handler.wfile = BytesIO(body), BytesIO()
+        handler.do_POST()
+        new = json.loads(handler.wfile.getvalue())
+        self.assertEqual(responses, [200])
+        self.assertEqual(new["schema"], "TTV-P4-ACTIVATED-V3")
+        self.assertEqual(new["presentation_offset_ms"], -24023)
+        self.assertEqual(new["source_sha256"], old["source_sha256"])
+        self.assertEqual(new["auth"], presentation_activation_response_mac(MASTER, MEDIA,
+            "2"*32, new["session_id"], job.source_sha256, -24023))
+        self.assertNotEqual(new["auth"], presentation_activation_response_mac(MASTER, MEDIA,
+            "2"*32, new["session_id"], job.source_sha256, -24022))
+        self.assertNotEqual(new["auth"], presentation_activation_response_mac(MASTER, OTHER,
+            "2"*32, new["session_id"], job.source_sha256, -24023))
+        a = json.loads(gateway.feed_for(old["session_id"]).latest())
+        b = json.loads(gateway.feed_for(new["session_id"]).latest())
+        self.assertEqual(a["payload_sha256"], b["payload_sha256"])
+        self.assertEqual(reads, [1])
+        with self.assertRaisesRegex(ValueError, "REPLAY"):
+            gateway.activate(self.request(nonce="2"*32), presentation_offset=True)
+        self.assertEqual(reads, [1])
+        offset[0] = 30001
+        unsupported = gateway.activate(self.request(nonce="3"*32), presentation_offset=True)
+        self.assertEqual(unsupported["presentation_offset_ms"], 0)
+        self.assertEqual(new["presentation_offset_ms"], -24023)  # existing session unchanged
+
     def test_reset_revokes_only_matching_media_sessions(self):
         other = AssumedEnglishSubtitle.from_supplied(
             media_key=OTHER, fmt="srt", source_bytes=src())

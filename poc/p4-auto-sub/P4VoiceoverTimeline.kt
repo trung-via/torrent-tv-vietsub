@@ -12,6 +12,23 @@ internal object P4VoiceoverTimeline {
     fun clampDelay(delayMs: Long): Long = delayMs.coerceIn(-MAX_DELAY_MS, MAX_DELAY_MS)
     fun cuePosition(positionMs: Long, delayMs: Long): Long = positionMs - clampDelay(delayMs)
 
+    // One selected media item owns this transient state. The caller resets
+    // it on a request/item change. Neither signed revisions nor saved files
+    // are rewritten; manual override always wins for the same source.
+    class PresentationDelay {
+        var value = 0L
+            private set
+        private var manual = false
+        private var source: String? = null
+        fun resetMedia() { value = 0L; manual = false; source = null }
+        fun applyVerified(sourceSha: String, offsetMs: Long) {
+            if (source != null && source != sourceSha) manual = false
+            source = sourceSha
+            if (!manual) value = clampDelay(offsetMs)
+        }
+        fun setManual(offsetMs: Long) { manual = true; value = clampDelay(offsetMs) }
+    }
+
     fun discontinuity(previousMs: Long?, currentMs: Long): Boolean =
         previousMs != null &&
         (currentMs + 500L < previousMs || currentMs - previousMs > 2_500L)
