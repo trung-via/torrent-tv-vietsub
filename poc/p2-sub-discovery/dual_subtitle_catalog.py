@@ -249,7 +249,8 @@ class DualSubtitleCatalog:
                                      manual_embedded=manual_embedded, flow3=flow3)
         if (not isinstance(saved, EmbeddedCapture) or durable is None
                 or saved.index != durable.index or saved.cues != durable.cues
-                or saved.cleared != durable.cleared):
+                or saved.cleared != durable.cleared
+                or saved.dvd_packet_hashes != durable.dvd_packet_hashes):
             raise SubtitleApiError("DUAL_EMBEDDED_CAPTURE_UNCOMMITTED")
         return saved
 
