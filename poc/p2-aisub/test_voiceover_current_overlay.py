@@ -108,7 +108,9 @@ class VoiceCurrentOverlayTests(unittest.TestCase):
         self.assertIn('add(p4DelayLabel(), "AD01.25") { openP4Delay() }', out)
         self.assertIn("state.timeline.textAt(P4VoiceoverTimeline.cuePosition(engine.positionMs, p4CurrentDelay()))", out)
         self.assertIn("p4VoiceController?.setDelayMs(p4CurrentDelay())", out)
-        self.assertIn("p4VoiceController?.setDelayMs(p4DelayMs)", out)
+        self.assertIn("p4Delay.setManual(next)", out)
+        self.assertIn("p4VoiceController?.setDelayMs(p4Delay.value)", out)
+        self.assertIn("p4Delay.resetMedia()", out)
         self.assertIn("r !== p4DelayRequest || i != p4DelayIndex", out)
         native = Path(__file__).resolve().parents[1] / "p4-auto-sub"
         ctl = (native / "P4VoiceoverController.kt").read_text(encoding="utf-8")
