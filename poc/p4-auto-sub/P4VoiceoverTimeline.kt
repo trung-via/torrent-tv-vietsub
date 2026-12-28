@@ -7,7 +7,7 @@ package com.spacesarmat.omp.player
  */
 internal object P4VoiceoverTimeline {
     // Positive delay = later presentation. Keep signed source times unchanged.
-    const val MAX_DELAY_MS = 20_000L
+    const val MAX_DELAY_MS = 30_000L
     const val DELAY_STEP_MS = 250L
     fun clampDelay(delayMs: Long): Long = delayMs.coerceIn(-MAX_DELAY_MS, MAX_DELAY_MS)
     fun cuePosition(positionMs: Long, delayMs: Long): Long = positionMs - clampDelay(delayMs)
