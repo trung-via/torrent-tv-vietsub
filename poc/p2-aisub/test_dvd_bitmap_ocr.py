@@ -87,6 +87,15 @@ class DVDTests(unittest.TestCase):
             with self.assertRaises(BitmapOCRUnavailable):
                 d.spu_timing(raw,(1920,1080))
 
+    def test_oversized_decimal_rejected_before_ocr(self):
+        private=PRIVATE.replace(b"1920x1080",b"9"*5000+b"x1080")
+        with self.assertRaisesRegex(BitmapOCRUnavailable,"DVD_PRIVATE_PALETTE_OR_CANVAS"):
+            d.private_canvas(private)
+        with tempfile.TemporaryDirectory() as tmp, patch("owner_dvd_bitmap_ocr.recognize") as ocr:
+            with self.assertRaisesRegex(s.SmartSeekUnavailable,"DVD_PRIVATE_PALETTE_OR_CANVAS"):
+                d.capture_indexed_dvd(reader(mkv(private=private)),Path(tmp).resolve())
+            ocr.assert_not_called()
+
     def test_compressed_duration_and_resume_rejections_before_ocr(self):
         for kw in ({"bad_duration":True},{"bad_zlib":True}):
             with tempfile.TemporaryDirectory() as tmp, patch("owner_dvd_bitmap_ocr.recognize") as ocr:

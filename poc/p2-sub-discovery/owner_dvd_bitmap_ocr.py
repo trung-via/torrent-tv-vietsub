@@ -48,6 +48,9 @@ def private_canvas(raw):
     palettes = re.findall(r"(?im)^\s*palette\s*:\s*(.*?)\s*$", text)
     if len(sizes) != 1 or len(palettes) != 1:
         fail("DVD_PRIVATE_FIELDS")
+    # Reject oversized decimal strings before Python int conversion.
+    if any(len(x)>4 or not x.isascii() for x in sizes[0]):
+        fail("DVD_PRIVATE_PALETTE_OR_CANVAS")
     w, h = map(int, sizes[0])
     palette = [x.strip() for x in palettes[0].split(",")]
     if (not 0 < w <= MAX_WIDTH or not 0 < h <= MAX_HEIGHT or len(palette) != 16
